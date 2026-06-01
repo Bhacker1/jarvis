@@ -1,0 +1,19 @@
+node_modules/
+.pnpm-store/
+# build outputs
+out/
+dist/
+.next/
+*.tsbuildinfo
+# runtime data (also lives outside the repo in ~/.jarvis2)
+*.db
+*.db-shm
+*.db-wal
+secrets*
+.env
+.env.*
+worktrees/
+uploads/
+# os / logs
+.DS_Store
+*.log

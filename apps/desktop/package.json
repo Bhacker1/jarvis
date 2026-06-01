@@ -1,0 +1,36 @@
+{
+  "name": "@jarvis/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "electron .",
+    "mac:dir": "electron-builder --mac --dir --config.directories.output=dist",
+    "mac": "electron-builder --mac --config.directories.output=dist"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.benimisenti.jarvis",
+    "productName": "JARVIS",
+    "asar": true,
+    "files": ["electron/**/*", "package.json"],
+    "extraResources": [
+      { "from": "../daemon", "to": "daemon", "filter": ["src/**/*", "package.json"] },
+      { "from": "../control-center/out", "to": "control-center/out" },
+      { "from": "../../packages/shared", "to": "packages/shared", "filter": ["src/**/*", "package.json"] }
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [{ "target": "dir", "arch": ["arm64"] }],
+      "hardenedRuntime": true,
+      "entitlements": "electron/entitlements.mac.plist",
+      "entitlementsInherit": "electron/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "JARVIS uses your microphone for voice commands. Audio is processed locally."
+      }
+    }
+  }
+}

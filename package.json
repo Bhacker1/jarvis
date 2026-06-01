@@ -1,0 +1,18 @@
+{
+  "name": "jarvis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "JARVIS — personal agentic assistant for Mac + iPhone (Claude Code orchestration, business, health, tasks).",
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@10.33.2",
+  "scripts": {
+    "daemon": "bun run apps/daemon/src/index.ts",
+    "daemon:dev": "bun --watch run apps/daemon/src/index.ts",
+    "ui:build": "pnpm --filter @jarvis/control-center build",
+    "desktop": "pnpm --filter @jarvis/desktop dev",
+    "start": "pnpm ui:build && pnpm daemon"
+  }
+}
