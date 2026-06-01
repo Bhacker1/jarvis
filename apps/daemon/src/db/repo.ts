@@ -295,6 +295,10 @@ export function updateTask(id: string, patch: Partial<typeof tasks.$inferSelect>
   db.update(tasks).set(patch).where(eq(tasks.id, id)).run();
 }
 
+export function deleteTask(id: string) {
+  db.delete(tasks).where(eq(tasks.id, id)).run();
+}
+
 // ---- push subscriptions ------------------------------------------------
 
 export function addPushSubscription(s: {
@@ -368,6 +372,13 @@ export function setChatTitle(id: string, title: string) {
 
 export function addChatMessage(sessionId: string, role: ChatRole, content: ChatMessageContent) {
   db.insert(chatMessages).values({ sessionId, role, content, createdAt: now() }).run();
+}
+
+export function deleteChatSession(id: string) {
+  db.transaction((tx) => {
+    tx.delete(chatMessages).where(eq(chatMessages.sessionId, id)).run();
+    tx.delete(chatSessions).where(eq(chatSessions.id, id)).run();
+  });
 }
 
 export function listChatMessages(sessionId: string): ChatMessage[] {

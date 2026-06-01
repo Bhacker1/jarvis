@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import type { Job, JobDiffFile, JobEvent } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useJobEvents } from "@/lib/ws";
+import { useChannelEvents } from "@/lib/ws";
 import { Card, StatusPill, Button, Input, Badge, Spinner } from "@/components/ui";
 import { duration, money } from "@/lib/format";
 
@@ -23,7 +23,7 @@ export default function JobDetailPage() {
   const [diffs, setDiffs] = useState<JobDiffFile[]>([]);
   const [replyText, setReplyText] = useState("");
   const [acting, setActing] = useState(false);
-  const events = useJobEvents(id);
+  const events = useChannelEvents(id);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

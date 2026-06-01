@@ -95,27 +95,28 @@ export function getSocket(): Socket {
   return socket;
 }
 
-/** Live + replayed events for one job, de-duped and ordered by seq. */
-export function useJobEvents(jobId: string | null) {
+/** Live + replayed events for a job OR channel (e.g. chat:<id>, health:ingest),
+ *  de-duped and ordered by seq. */
+export function useChannelEvents(channel: string | null) {
   const [events, setEvents] = useState<JobEvent[]>([]);
   useEffect(() => {
-    if (!jobId) return;
+    if (!channel) return;
     setEvents([]);
     const s = getSocket();
     const seen = new Set<number>();
     const off = s.on((m) => {
-      if (m.type === "job_event" && m.event.jobId === jobId) {
+      if (m.type === "job_event" && m.event.jobId === channel) {
         if (seen.has(m.event.seq)) return;
         seen.add(m.event.seq);
         setEvents((prev) => [...prev, m.event].sort((a, b) => a.seq - b.seq));
       }
     });
-    s.subscribeJob(jobId, 0);
+    s.subscribeJob(channel, 0);
     return () => {
       off();
-      s.unsubscribeJob(jobId);
+      s.unsubscribeJob(channel);
     };
-  }, [jobId]);
+  }, [channel]);
   return events;
 }
 

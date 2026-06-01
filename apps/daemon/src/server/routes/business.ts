@@ -30,6 +30,7 @@ r.patch("/contacts/:id", async (c) => {
     if (typeof b[k] === "string") patch[k] = b[k];
   }
   if (Array.isArray(b.tags)) patch.tags = b.tags;
+  if (!repo.getContact(c.req.param("id"))) return c.json({ error: "not found" }, 404);
   repo.updateContact(c.req.param("id"), patch);
   return c.json(repo.getContact(c.req.param("id")));
 });
@@ -66,6 +67,7 @@ r.patch("/deals/:id", async (c) => {
   }
   if (typeof b.value === "number") patch.value = b.value;
   if (typeof b.nextActionAt === "number") patch.nextActionAt = b.nextActionAt;
+  if (!repo.getDeal(c.req.param("id"))) return c.json({ error: "not found" }, 404);
   repo.updateDeal(c.req.param("id"), patch);
   return c.json(repo.getDeal(c.req.param("id")));
 });

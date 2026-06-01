@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Upload, Sparkles, HeartPulse, Activity } from "lucide-react";
 import { HEALTH_CHANNEL, type HealthSummary, type HealthSeries } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useJobEvents } from "@/lib/ws";
+import { useChannelEvents } from "@/lib/ws";
 import { Card, PageTitle, Button, Empty, Spinner } from "@/components/ui";
 
 export default function HealthPage() {
@@ -14,7 +14,7 @@ export default function HealthPage() {
   const [loadingInsights, setLoadingInsights] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const handled = useRef(0);
-  const events = useJobEvents(HEALTH_CHANNEL);
+  const events = useChannelEvents(HEALTH_CHANNEL);
 
   const load = useCallback(() => {
     api.healthSummary(30).then(setSummary).catch(() => {});

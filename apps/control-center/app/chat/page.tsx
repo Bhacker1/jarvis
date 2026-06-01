@@ -1,14 +1,15 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Send, Mic, Volume2, VolumeX, Plus, Wrench, Sparkles } from "lucide-react";
-import { chatChannel, type ChatMessage } from "@jarvis/shared";
+import { Send, Mic, Volume2, VolumeX, Plus, Wrench, Sparkles, Trash2 } from "lucide-react";
+import { chatChannel, type ChatMessage, type ChatSession } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useJobEvents } from "@/lib/ws";
+import { useChannelEvents } from "@/lib/ws";
 import { speechInputSupported, speak, stopSpeaking, createRecognizer } from "@/lib/voice";
-import { Card, Button, Input, Spinner, cn } from "@/components/ui";
+import { Card, Button, Input, Select, Spinner, cn } from "@/components/ui";
 
 export default function ChatPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -19,15 +20,21 @@ export default function ChatPage() {
   const endRef = useRef<HTMLDivElement>(null);
 
   const channel = sessionId ? chatChannel(sessionId) : null;
-  const events = useJobEvents(channel);
+  const events = useChannelEvents(channel);
+
+  const loadSessions = useCallback(async () => {
+    const s = await api.chatSessions().catch(() => [] as ChatSession[]);
+    setSessions(s);
+    return s;
+  }, []);
 
   // Pick or create a session on mount.
   useEffect(() => {
-    api.chatSessions().then((s) => {
+    loadSessions().then((s) => {
       if (s.length) setSessionId(s[0].id);
-      else api.createChatSession().then((ns) => setSessionId(ns.id));
+      else api.createChatSession().then((ns) => { setSessionId(ns.id); loadSessions(); }).catch(() => {});
     });
-  }, []);
+  }, [loadSessions]);
 
   const loadMessages = useCallback(() => {
     if (!sessionId) return;
@@ -67,9 +74,10 @@ export default function ChatPage() {
         const finalText = turn.text;
         if (speakOn && finalText) speak(finalText);
         loadMessages();
+        loadSessions(); // refresh titles (first message names the session)
       }
     }
-  }, [events, turn.text, speakOn, loadMessages]);
+  }, [events, turn.text, speakOn, loadMessages, loadSessions]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -97,8 +105,28 @@ export default function ChatPage() {
 
   async function newChat() {
     stopSpeaking();
-    const ns = await api.createChatSession();
-    setSessionId(ns.id);
+    try {
+      const ns = await api.createChatSession();
+      await loadSessions();
+      setSessionId(ns.id);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function deleteSession() {
+    if (!sessionId) return;
+    stopSpeaking();
+    await api.deleteChatSession(sessionId).catch(() => {});
+    const s = await loadSessions();
+    if (s.length) setSessionId(s[0].id);
+    else {
+      const ns = await api.createChatSession().catch(() => null);
+      if (ns) {
+        setSessionId(ns.id);
+        loadSessions();
+      }
+    }
   }
 
   function toggleMic() {
@@ -133,9 +161,27 @@ export default function ChatPage() {
             <p className="text-xs text-zinc-500">Ask me anything · I can launch jobs & manage tasks</p>
           </div>
         </div>
-        <Button variant="ghost" size="sm" onClick={newChat}>
-          <Plus size={14} className="mr-1 inline" /> New
-        </Button>
+        <div className="flex items-center gap-2">
+          {sessions.length > 1 && (
+            <Select
+              value={sessionId ?? ""}
+              onChange={(e) => setSessionId(e.target.value)}
+              className="h-8 w-40 py-0 text-xs"
+            >
+              {sessions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title || "New chat"}
+                </option>
+              ))}
+            </Select>
+          )}
+          <Button variant="ghost" size="sm" onClick={deleteSession} title="Delete this chat">
+            <Trash2 size={14} />
+          </Button>
+          <Button variant="ghost" size="sm" onClick={newChat}>
+            <Plus size={14} className="mr-1 inline" /> New
+          </Button>
+        </div>
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto pr-1">

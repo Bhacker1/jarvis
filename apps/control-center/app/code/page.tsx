@@ -49,6 +49,17 @@ export default function CodePage() {
   useEffect(() => refresh(), [refresh]);
   useGlobal(() => api.jobs().then(setJobs).catch(() => {}));
 
+  // Seed the form from the saved defaults (Settings).
+  useEffect(() => {
+    api
+      .settings()
+      .then((s) => {
+        setModel(s.defaultModel ?? "");
+        setPermissionMode(s.defaultPermissionMode || "bypassPermissions");
+      })
+      .catch(() => {});
+  }, []);
+
   async function scan() {
     setScanning(true);
     try {

@@ -107,10 +107,10 @@ export default function Dashboard() {
         <div>
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">Modules</h2>
           <div className="flex flex-col gap-2">
-            <ModuleLink href="/code" icon={TerminalSquare} title="Claude Code" desc="Run agents on your repos" live />
-            <ModuleLink href="/chat" icon={MessageSquareText} title="Chat & Voice" desc="Talk to JARVIS" soon />
-            <ModuleLink href="/business" icon={Briefcase} title="Business" desc="CRM & outreach" soon />
-            <ModuleLink href="/health" icon={HeartPulse} title="Health" desc="Sleep & recovery" soon />
+            <ModuleLink href="/code" icon={TerminalSquare} title="Claude Code" desc="Run agents on your repos" />
+            <ModuleLink href="/chat" icon={MessageSquareText} title="Chat & Voice" desc="Talk to JARVIS" />
+            <ModuleLink href="/business" icon={Briefcase} title="Business" desc="CRM & outreach" />
+            <ModuleLink href="/health" icon={HeartPulse} title="Health" desc="Sleep & recovery" />
             <ModuleLink href="/tasks" icon={ListChecks} title="Tasks" desc={`${todo.length} open`} live />
           </div>
         </div>

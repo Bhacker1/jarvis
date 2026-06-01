@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Plus, Check } from "lucide-react";
+import { Plus, Check, Trash2, Pencil } from "lucide-react";
 import type { Task } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { Card, PageTitle, Button, Input, Empty } from "@/components/ui";
@@ -8,6 +8,7 @@ import { Card, PageTitle, Button, Input, Empty } from "@/components/ui";
 export default function TasksPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [title, setTitle] = useState("");
+  const [err, setErr] = useState("");
 
   const load = () => api.tasks().then(setTasks).catch(() => {});
   useEffect(() => {
@@ -17,13 +18,26 @@ export default function TasksPage() {
   async function add(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
-    await api.createTask({ title: title.trim() });
-    setTitle("");
-    load();
+    setErr("");
+    try {
+      await api.createTask({ title: title.trim() });
+      setTitle("");
+      load();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
   }
 
   async function toggle(t: Task) {
-    await api.updateTask(t.id, { status: t.status === "done" ? "todo" : "done" });
+    await api.updateTask(t.id, { status: t.status === "done" ? "todo" : "done" }).catch(() => {});
+    load();
+  }
+  async function remove(t: Task) {
+    await api.deleteTask(t.id).catch(() => {});
+    load();
+  }
+  async function rename(t: Task, newTitle: string) {
+    if (newTitle.trim() && newTitle !== t.title) await api.updateTask(t.id, { title: newTitle.trim() }).catch(() => {});
     load();
   }
 
@@ -34,18 +48,19 @@ export default function TasksPage() {
     <div className="mx-auto max-w-2xl">
       <PageTitle title="Tasks" subtitle="Your daily command list. JARVIS can add tasks from chat and jobs." />
 
-      <form onSubmit={add} className="mb-6 flex gap-2">
+      <form onSubmit={add} className="mb-2 flex gap-2">
         <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Add a task…" />
         <Button type="submit">
           <Plus size={16} />
         </Button>
       </form>
+      {err && <div className="mb-4 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
 
       {open.length === 0 && done.length === 0 && <Empty>No tasks yet.</Empty>}
 
       <div className="flex flex-col gap-2">
         {open.map((t) => (
-          <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} />
+          <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} onDelete={() => remove(t)} onRename={(v) => rename(t, v)} />
         ))}
       </div>
 
@@ -56,7 +71,7 @@ export default function TasksPage() {
           </div>
           <div className="flex flex-col gap-2 opacity-60">
             {done.map((t) => (
-              <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} />
+              <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} onDelete={() => remove(t)} onRename={(v) => rename(t, v)} />
             ))}
           </div>
         </>
@@ -65,8 +80,21 @@ export default function TasksPage() {
   );
 }
 
-function TaskRow({ t, onToggle }: { t: Task; onToggle: () => void }) {
+function TaskRow({
+  t,
+  onToggle,
+  onDelete,
+  onRename,
+}: {
+  t: Task;
+  onToggle: () => void;
+  onDelete: () => void;
+  onRename: (v: string) => void;
+}) {
   const done = t.status === "done";
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(t.title);
+
   return (
     <Card className="flex items-center gap-3 p-3.5">
       <button
@@ -77,7 +105,47 @@ function TaskRow({ t, onToggle }: { t: Task; onToggle: () => void }) {
       >
         {done && <Check size={13} className="text-white" />}
       </button>
-      <span className={`text-sm ${done ? "text-zinc-500 line-through" : "text-zinc-100"}`}>{t.title}</span>
+
+      {editing ? (
+        <Input
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            setEditing(false);
+            onRename(draft);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              setEditing(false);
+              onRename(draft);
+            }
+            if (e.key === "Escape") {
+              setEditing(false);
+              setDraft(t.title);
+            }
+          }}
+          className="h-7 py-0 text-sm"
+        />
+      ) : (
+        <span className={`flex-1 text-sm ${done ? "text-zinc-500 line-through" : "text-zinc-100"}`}>{t.title}</span>
+      )}
+
+      {!editing && (
+        <button
+          onClick={() => {
+            setDraft(t.title);
+            setEditing(true);
+          }}
+          className="text-zinc-600 hover:text-zinc-300"
+          title="Edit"
+        >
+          <Pencil size={14} />
+        </button>
+      )}
+      <button onClick={onDelete} className="text-zinc-600 hover:text-red-400" title="Delete">
+        <Trash2 size={14} />
+      </button>
     </Card>
   );
 }

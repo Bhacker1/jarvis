@@ -1,17 +1,27 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bell, Smartphone, Cpu, ShieldCheck, Copy, Mail, Sun } from "lucide-react";
+import { Bell, Smartphone, Cpu, ShieldCheck, Copy, Mail, Sun, Check } from "lucide-react";
 import type { SystemInfo, GoogleStatus } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { enablePush } from "@/lib/push";
-import { Card, PageTitle, Button, Input, Label, Badge } from "@/components/ui";
+import { Card, PageTitle, Button, Input, Select, Label, Badge } from "@/components/ui";
 import { gb } from "@/lib/format";
+
+const MODELS = [
+  { value: "", label: "Default (inherit)" },
+  { value: "claude-opus-4-8", label: "Opus 4.8" },
+  { value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
+  { value: "claude-haiku-4-5-20251001", label: "Haiku 4.5" },
+];
 
 export default function SettingsPage() {
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [concurrency, setConcurrency] = useState(2);
   const [briefingHour, setBriefingHour] = useState(8);
+  const [defaultModel, setDefaultModel] = useState("");
+  const [defaultPermissionMode, setDefaultPermissionMode] = useState("bypassPermissions");
   const [pushMsg, setPushMsg] = useState("");
+  const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
   const [clientId, setClientId] = useState("");
@@ -22,12 +32,21 @@ export default function SettingsPage() {
       setSys(s);
       setConcurrency(s.concurrency);
     });
-    api.settings().then((s) => setBriefingHour((s as any).briefingHour ?? 8)).catch(() => {});
+    api
+      .settings()
+      .then((s) => {
+        setBriefingHour(s.briefingHour ?? 8);
+        setDefaultModel(s.defaultModel ?? "");
+        setDefaultPermissionMode(s.defaultPermissionMode ?? "bypassPermissions");
+      })
+      .catch(() => {});
     api.googleStatus().then(setGoogle).catch(() => {});
   }, []);
 
   async function save() {
-    await api.updateSettings({ concurrency, briefingHour });
+    await api
+      .updateSettings({ concurrency, briefingHour, defaultModel: defaultModel || null, defaultPermissionMode })
+      .catch(() => {});
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
   }
@@ -102,8 +121,30 @@ export default function SettingsPage() {
             </div>
             <Button onClick={save}>{saved ? "Saved ✓" : "Save"}</Button>
           </div>
+          <div className="mt-3 flex items-end gap-3">
+            <div className="flex-1">
+              <Label>Default model (new jobs)</Label>
+              <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+                {MODELS.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="flex-1">
+              <Label>Default permissions</Label>
+              <Select value={defaultPermissionMode} onChange={(e) => setDefaultPermissionMode(e.target.value)}>
+                <option value="bypassPermissions">Autonomous</option>
+                <option value="acceptEdits">Accept edits</option>
+                <option value="plan">Plan only</option>
+                <option value="default">Ask</option>
+              </Select>
+            </div>
+          </div>
           <p className="mt-2 text-xs text-zinc-500">
-            <Sun size={12} className="mr-1 inline" /> A daily briefing pushes at {briefingHour}:00.
+            <Sun size={12} className="mr-1 inline" /> A daily briefing pushes at {briefingHour}:00. New Claude Code jobs
+            default to the model + permissions above.
           </p>
         </Card>
 
@@ -160,7 +201,15 @@ export default function SettingsPage() {
             <Button variant="ghost" onClick={doEnablePush}>
               Enable notifications
             </Button>
-            <Button variant="ghost" onClick={() => api.testPush()}>
+            <Button
+              variant="ghost"
+              onClick={() =>
+                api
+                  .testPush()
+                  .then(() => setPushMsg("Test sent ✓"))
+                  .catch((e) => setPushMsg(`⚠️ ${(e as Error).message}`))
+              }
+            >
               Send test
             </Button>
             {pushMsg && <span className="text-xs text-zinc-400">{pushMsg}</span>}
@@ -179,8 +228,20 @@ export default function SettingsPage() {
                 <code className="mono flex-1 truncate rounded-lg bg-black/30 px-3 py-2 text-xs text-emerald-300">
                   {tsUrl}
                 </code>
-                <Button variant="ghost" size="sm" onClick={() => navigator.clipboard?.writeText(tsUrl)}>
-                  <Copy size={14} />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    navigator.clipboard
+                      ?.writeText(tsUrl)
+                      .then(() => {
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 1500);
+                      })
+                      .catch(() => {})
+                  }
+                >
+                  {copied ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
                 </Button>
               </div>
             </div>

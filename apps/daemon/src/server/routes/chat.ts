@@ -35,4 +35,21 @@ r.post("/:id/cancel", (c) => {
   return c.json({ ok: true });
 });
 
+r.patch("/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!repo.getChatSession(id)) return c.json({ error: "not found" }, 404);
+  const body = await c.req.json().catch(() => ({}));
+  if (typeof body.title === "string" && body.title.trim()) repo.setChatTitle(id, body.title.trim());
+  const s = repo.getChatSession(id)!;
+  return c.json({ id: s.id, title: s.title, createdAt: s.createdAt });
+});
+
+r.delete("/:id", (c) => {
+  const id = c.req.param("id");
+  if (!repo.getChatSession(id)) return c.json({ error: "not found" }, 404);
+  if (isChatBusy(id)) return c.json({ error: "session is busy" }, 409);
+  repo.deleteChatSession(id);
+  return c.json({ ok: true });
+});
+
 export default r;

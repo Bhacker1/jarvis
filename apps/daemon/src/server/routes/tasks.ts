@@ -32,8 +32,15 @@ r.patch("/:id", async (c) => {
     patch.status = body.status;
     patch.completedAt = body.status === "done" ? now() : null;
   }
+  if (!repo.getTask(c.req.param("id"))) return c.json({ error: "not found" }, 404);
   repo.updateTask(c.req.param("id"), patch);
   return c.json(repo.getTask(c.req.param("id")));
+});
+
+r.delete("/:id", (c) => {
+  if (!repo.getTask(c.req.param("id"))) return c.json({ error: "not found" }, 404);
+  repo.deleteTask(c.req.param("id"));
+  return c.json({ ok: true });
 });
 
 export default r;

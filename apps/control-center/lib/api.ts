@@ -62,17 +62,23 @@ export const api = {
     http<Task>("/api/tasks", { method: "POST", body: JSON.stringify(b) }),
   updateTask: (id: string, b: Record<string, unknown>) =>
     http<Task>(`/api/tasks/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  deleteTask: (id: string) => http(`/api/tasks/${id}`, { method: "DELETE" }),
 
   settings: () =>
-    http<{ concurrency: number; defaultModel: string | null; defaultPermissionMode: string }>(
-      "/api/settings",
-    ),
+    http<{
+      concurrency: number;
+      defaultModel: string | null;
+      defaultPermissionMode: string;
+      briefingHour: number;
+    }>("/api/settings"),
   updateSettings: (b: Record<string, unknown>) =>
     http("/api/settings", { method: "PUT", body: JSON.stringify(b) }),
 
   contacts: () => http<Contact[]>("/api/contacts"),
   createContact: (b: Partial<Contact>) =>
     http<Contact>("/api/contacts", { method: "POST", body: JSON.stringify(b) }),
+  updateContact: (id: string, b: Record<string, unknown>) =>
+    http<Contact>(`/api/contacts/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   deleteContact: (id: string) => http(`/api/contacts/${id}`, { method: "DELETE" }),
 
   deals: () => http<Deal[]>("/api/deals"),
@@ -111,6 +117,9 @@ export const api = {
   sendChatMessage: (id: string, text: string) =>
     http(`/api/chat/${id}/message`, { method: "POST", body: JSON.stringify({ text }) }),
   cancelChat: (id: string) => http(`/api/chat/${id}/cancel`, { method: "POST" }),
+  renameChatSession: (id: string, title: string) =>
+    http<ChatSession>(`/api/chat/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
+  deleteChatSession: (id: string) => http(`/api/chat/${id}`, { method: "DELETE" }),
 
   vapid: () => http<{ publicKey: string }>("/api/push/vapid"),
   subscribePush: (b: { endpoint: string; keys: { p256dh: string; auth: string }; deviceLabel?: string }) =>
