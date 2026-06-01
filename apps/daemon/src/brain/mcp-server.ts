@@ -172,5 +172,159 @@ server.registerTool(
   },
 );
 
+// ---- business / CRM ----------------------------------------------------
+
+server.registerTool(
+  "list_contacts",
+  { description: "List the user's CRM contacts.", inputSchema: {} },
+  async () => {
+    try {
+      const contacts = await apiGet("/api/contacts");
+      if (!contacts.length) return text("No contacts yet.");
+      return text(
+        contacts
+          .map((c: any) => `- ${c.name}${c.company ? ` (${c.company})` : ""}${c.email ? ` <${c.email}>` : ""} id:${c.id}`)
+          .join("\n"),
+      );
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
+server.registerTool(
+  "add_contact",
+  {
+    description: "Add a contact to the CRM.",
+    inputSchema: {
+      name: z.string(),
+      email: z.string().optional(),
+      company: z.string().optional(),
+      notes: z.string().optional(),
+    },
+  },
+  async (a) => {
+    try {
+      const c = await apiSend("POST", "/api/contacts", a);
+      return text(`Added contact: ${c.name} (id:${c.id}).`);
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
+server.registerTool(
+  "list_deals",
+  { description: "List deals in the sales pipeline with their stage.", inputSchema: {} },
+  async () => {
+    try {
+      const deals = await apiGet("/api/deals");
+      if (!deals.length) return text("No deals yet.");
+      return text(
+        deals
+          .map((d: any) => `- [${d.stage}] ${d.title}${d.contactName ? ` — ${d.contactName}` : ""}${d.value ? ` ($${d.value})` : ""} id:${d.id}`)
+          .join("\n"),
+      );
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
+server.registerTool(
+  "add_deal",
+  {
+    description: "Create a deal in the pipeline.",
+    inputSchema: {
+      title: z.string(),
+      stage: z.enum(["lead", "contacted", "proposal", "won", "lost"]).optional(),
+      value: z.number().optional(),
+      contactId: z.string().optional(),
+    },
+  },
+  async (a) => {
+    try {
+      const d = await apiSend("POST", "/api/deals", a);
+      return text(`Created deal "${d.title}" (stage: ${d.stage}, id:${d.id}).`);
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
+server.registerTool(
+  "update_deal",
+  {
+    description: "Update a deal's stage or next action.",
+    inputSchema: {
+      dealId: z.string(),
+      stage: z.enum(["lead", "contacted", "proposal", "won", "lost"]).optional(),
+      nextAction: z.string().optional(),
+    },
+  },
+  async ({ dealId, ...patch }) => {
+    try {
+      const d = await apiSend("PATCH", `/api/deals/${dealId}`, patch);
+      return text(`Updated "${d.title}" → stage ${d.stage}.`);
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
+// ---- email / calendar / briefing --------------------------------------
+
+server.registerTool(
+  "draft_email",
+  {
+    description:
+      "Create a DRAFT email in the user's Gmail (never sends automatically — the user reviews and sends it).",
+    inputSchema: { to: z.string(), subject: z.string(), body: z.string() },
+  },
+  async (a) => {
+    try {
+      const r = await apiSend("POST", "/api/google/draft", a);
+      return text(`Draft created in Gmail (id:${r.draftId}). The user can review and send it.`);
+    } catch (e) {
+      return text(`Could not create draft: ${(e as Error).message}. (Is Google connected in Settings?)`);
+    }
+  },
+);
+
+server.registerTool(
+  "list_calendar_events",
+  { description: "List the user's upcoming Google Calendar events.", inputSchema: {} },
+  async () => {
+    try {
+      const events = await apiGet("/api/google/events");
+      if (events.error) return text(`Calendar unavailable: ${events.error}`);
+      if (!events.length) return text("No upcoming events.");
+      return text(events.map((e: any) => `- ${e.summary} — ${e.start ?? "?"}`).join("\n"));
+    } catch (e) {
+      return text(`Calendar unavailable: ${(e as Error).message}. (Is Google connected?)`);
+    }
+  },
+);
+
+server.registerTool(
+  "daily_briefing",
+  {
+    description: "Get a summary of the user's day: open tasks, active deals, calendar events, and running jobs.",
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const b = await apiGet("/api/briefing");
+      const lines = [b.summary, ""];
+      if (b.openTasks.length) lines.push("Tasks:", ...b.openTasks.map((t: any) => `  • ${t.title}`));
+      if (b.activeDeals.length) lines.push("Deals:", ...b.activeDeals.map((d: any) => `  • [${d.stage}] ${d.title}`));
+      if (b.events.length) lines.push("Calendar:", ...b.events.map((e: any) => `  • ${e.summary} (${e.start})`));
+      return text(lines.join("\n"));
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

@@ -8,6 +8,11 @@ import type {
   CreateJobRequest,
   ChatSession,
   ChatMessage,
+  Contact,
+  Deal,
+  GoogleStatus,
+  CalendarEvent,
+  Briefing,
 } from "@jarvis/shared";
 
 // Same-origin when served by the daemon; override for `next dev`.
@@ -63,6 +68,31 @@ export const api = {
     ),
   updateSettings: (b: Record<string, unknown>) =>
     http("/api/settings", { method: "PUT", body: JSON.stringify(b) }),
+
+  contacts: () => http<Contact[]>("/api/contacts"),
+  createContact: (b: Partial<Contact>) =>
+    http<Contact>("/api/contacts", { method: "POST", body: JSON.stringify(b) }),
+  deleteContact: (id: string) => http(`/api/contacts/${id}`, { method: "DELETE" }),
+
+  deals: () => http<Deal[]>("/api/deals"),
+  createDeal: (b: Partial<Deal>) => http<Deal>("/api/deals", { method: "POST", body: JSON.stringify(b) }),
+  updateDeal: (id: string, b: Record<string, unknown>) =>
+    http<Deal>(`/api/deals/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  deleteDeal: (id: string) => http(`/api/deals/${id}`, { method: "DELETE" }),
+
+  googleStatus: () => http<GoogleStatus>("/api/google/status"),
+  setGoogleConfig: (clientId: string, clientSecret: string) =>
+    http<GoogleStatus>("/api/google/config", { method: "POST", body: JSON.stringify({ clientId, clientSecret }) }),
+  disconnectGoogle: () => http<GoogleStatus>("/api/google/disconnect", { method: "POST" }),
+  calendarEvents: () => http<CalendarEvent[]>("/api/google/events"),
+  draftEmail: (to: string, subject: string, body: string) =>
+    http<{ ok: boolean; draftId: string }>("/api/google/draft", {
+      method: "POST",
+      body: JSON.stringify({ to, subject, body }),
+    }),
+
+  briefing: () => http<Briefing>("/api/briefing"),
+  runBriefing: () => http<Briefing>("/api/briefing/run", { method: "POST" }),
 
   chatSessions: () => http<ChatSession[]>("/api/chat/sessions"),
   createChatSession: () => http<ChatSession>("/api/chat/sessions", { method: "POST" }),

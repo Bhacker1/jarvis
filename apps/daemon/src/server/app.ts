@@ -18,6 +18,9 @@ import pushRouter from "./routes/push";
 import tasksRouter from "./routes/tasks";
 import settingsRouter from "./routes/settings";
 import chatRouter from "./routes/chat";
+import businessRouter from "./routes/business";
+import briefingRouter from "./routes/briefing";
+import { googleApi, googleOauth } from "./routes/google";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
 
@@ -33,6 +36,10 @@ app.route("/api/push", pushRouter);
 app.route("/api/tasks", tasksRouter);
 app.route("/api/settings", settingsRouter);
 app.route("/api/chat", chatRouter);
+app.route("/api", businessRouter); // /api/contacts, /api/deals
+app.route("/api/briefing", briefingRouter);
+app.route("/api/google", googleApi);
+app.route("/oauth/google", googleOauth);
 
 // --- realtime hub --------------------------------------------------------
 app.get(

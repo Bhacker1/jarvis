@@ -9,6 +9,8 @@ import type {
   ChatMessage,
   ChatMessageContent,
   ChatRole,
+  Contact,
+  Deal,
 } from "@jarvis/shared";
 import { db } from "./client";
 import {
@@ -21,6 +23,8 @@ import {
   tasks,
   chatSessions,
   chatMessages,
+  contacts,
+  deals,
 } from "./schema";
 import { now, uuid } from "../util/ids";
 
@@ -379,4 +383,108 @@ export function listChatMessages(sessionId: string): ChatMessage[] {
     content: (r.content ?? {}) as ChatMessageContent,
     createdAt: r.createdAt,
   }));
+}
+
+// ---- contacts ----------------------------------------------------------
+
+export function createContact(data: {
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+  company?: string | null;
+  notes?: string | null;
+  tags?: string[] | null;
+  source?: string | null;
+}): Contact {
+  const id = uuid();
+  db.insert(contacts)
+    .values({
+      id,
+      name: data.name,
+      email: data.email ?? null,
+      phone: data.phone ?? null,
+      company: data.company ?? null,
+      notes: data.notes ?? null,
+      tags: data.tags ?? null,
+      source: data.source ?? null,
+      createdAt: now(),
+    })
+    .run();
+  return getContact(id)!;
+}
+
+export function getContact(id: string): Contact | null {
+  return (db.select().from(contacts).where(eq(contacts.id, id)).get() ??
+    null) as unknown as Contact | null;
+}
+
+export function listContacts(): Contact[] {
+  return db
+    .select()
+    .from(contacts)
+    .orderBy(desc(contacts.createdAt))
+    .all() as unknown as Contact[];
+}
+
+export function updateContact(id: string, patch: Partial<typeof contacts.$inferSelect>) {
+  db.update(contacts).set(patch).where(eq(contacts.id, id)).run();
+}
+
+export function deleteContact(id: string) {
+  db.delete(contacts).where(eq(contacts.id, id)).run();
+}
+
+// ---- deals -------------------------------------------------------------
+
+export function createDeal(data: {
+  title: string;
+  contactId?: string | null;
+  stage?: string;
+  value?: number | null;
+  nextAction?: string | null;
+  nextActionAt?: number | null;
+}): Deal {
+  const id = uuid();
+  db.insert(deals)
+    .values({
+      id,
+      contactId: data.contactId ?? null,
+      title: data.title,
+      stage: data.stage ?? "lead",
+      value: data.value ?? null,
+      nextAction: data.nextAction ?? null,
+      nextActionAt: data.nextActionAt ?? null,
+      updatedAt: now(),
+    })
+    .run();
+  return getDeal(id)!;
+}
+
+export function getDeal(id: string): Deal | null {
+  const row = db
+    .select()
+    .from(deals)
+    .leftJoin(contacts, eq(deals.contactId, contacts.id))
+    .where(eq(deals.id, id))
+    .get();
+  if (!row) return null;
+  return { ...(row.deals as unknown as Deal), contactName: row.contacts?.name ?? null };
+}
+
+export function listDeals(): Deal[] {
+  const rows = db
+    .select()
+    .from(deals)
+    .leftJoin(contacts, eq(deals.contactId, contacts.id))
+    .orderBy(desc(deals.updatedAt))
+    .all();
+  return rows.map((r) => ({ ...(r.deals as unknown as Deal), contactName: r.contacts?.name ?? null }));
+}
+
+export function updateDeal(id: string, patch: Partial<typeof deals.$inferSelect>) {
+  db.update(deals).set({ ...patch, updatedAt: now() }).where(eq(deals.id, id)).run();
+}
+
+export function deleteDeal(id: string) {
+  db.delete(deals).where(eq(deals.id, id)).run();
 }

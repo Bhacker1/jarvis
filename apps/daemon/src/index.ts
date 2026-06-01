@@ -4,6 +4,7 @@ import * as repo from "./db/repo";
 import { ensureVapid } from "./push";
 import { recoverOnBoot, queue } from "./orchestrator";
 import { ensureBrainConfig } from "./brain";
+import { startBriefingScheduler } from "./modules/briefing";
 import { scanProjects } from "./orchestrator/projects";
 import { app, websocket } from "./server/app";
 import { log } from "./util/log";
@@ -24,6 +25,9 @@ if (repo.listProjects().length === 0) {
 
 // Resume any queued jobs left from a previous run.
 queue.tick();
+
+// Morning briefing scheduler (configurable hour).
+startBriefingScheduler();
 
 const server = Bun.serve({
   port: PORT,

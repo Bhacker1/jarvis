@@ -10,7 +10,7 @@ import {
   ListChecks,
   Plus,
 } from "lucide-react";
-import type { Job, Task } from "@jarvis/shared";
+import type { Job, Task, Briefing } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useGlobal } from "@/lib/ws";
 import { Card, PageTitle, StatusPill, Empty, Badge } from "@/components/ui";
@@ -26,10 +26,12 @@ function greeting() {
 export default function Dashboard() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [briefing, setBriefing] = useState<Briefing | null>(null);
 
   const refresh = useCallback(() => {
     api.jobs().then(setJobs).catch(() => {});
     api.tasks().then(setTasks).catch(() => {});
+    api.briefing().then(setBriefing).catch(() => {});
   }, []);
 
   useEffect(() => refresh(), [refresh]);
@@ -45,6 +47,19 @@ export default function Dashboard() {
         title={`${greeting()}.`}
         subtitle="Your command center for Claude Code, business, health, and tasks."
       />
+
+      {briefing && (
+        <Card className="mb-6 border-indigo-400/20 bg-indigo-500/5">
+          <p className="text-sm text-zinc-200">{briefing.summary}</p>
+          {briefing.events.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {briefing.events.slice(0, 4).map((e) => (
+                <Badge key={e.id}>{e.summary}</Badge>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Active jobs" value={active.length} accent="text-blue-300" />

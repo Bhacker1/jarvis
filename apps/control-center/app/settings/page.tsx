@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bell, Smartphone, Cpu, ShieldCheck, Copy } from "lucide-react";
-import type { SystemInfo } from "@jarvis/shared";
+import { Bell, Smartphone, Cpu, ShieldCheck, Copy, Mail, Sun } from "lucide-react";
+import type { SystemInfo, GoogleStatus } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { enablePush } from "@/lib/push";
 import { Card, PageTitle, Button, Input, Label, Badge } from "@/components/ui";
@@ -10,20 +10,36 @@ import { gb } from "@/lib/format";
 export default function SettingsPage() {
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [concurrency, setConcurrency] = useState(2);
+  const [briefingHour, setBriefingHour] = useState(8);
   const [pushMsg, setPushMsg] = useState("");
   const [saved, setSaved] = useState(false);
+  const [google, setGoogle] = useState<GoogleStatus | null>(null);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
 
   useEffect(() => {
     api.system().then((s) => {
       setSys(s);
       setConcurrency(s.concurrency);
     });
+    api.settings().then((s) => setBriefingHour((s as any).briefingHour ?? 8)).catch(() => {});
+    api.googleStatus().then(setGoogle).catch(() => {});
   }, []);
 
   async function save() {
-    await api.updateSettings({ concurrency });
+    await api.updateSettings({ concurrency, briefingHour });
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
+  }
+
+  async function saveGoogleConfig() {
+    if (!clientId.trim() || !clientSecret.trim()) return;
+    setGoogle(await api.setGoogleConfig(clientId.trim(), clientSecret.trim()));
+    setClientId("");
+    setClientSecret("");
+  }
+  async function disconnectGoogle() {
+    setGoogle(await api.disconnectGoogle());
   }
 
   async function doEnablePush() {
@@ -74,8 +90,62 @@ export default function SettingsPage() {
                 onChange={(e) => setConcurrency(Number(e.target.value))}
               />
             </div>
+            <div className="w-32">
+              <Label>Briefing hour</Label>
+              <Input
+                type="number"
+                min={0}
+                max={23}
+                value={briefingHour}
+                onChange={(e) => setBriefingHour(Number(e.target.value))}
+              />
+            </div>
             <Button onClick={save}>{saved ? "Saved ✓" : "Save"}</Button>
           </div>
+          <p className="mt-2 text-xs text-zinc-500">
+            <Sun size={12} className="mr-1 inline" /> A daily briefing pushes at {briefingHour}:00.
+          </p>
+        </Card>
+
+        {/* Google (business module) */}
+        <Card>
+          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
+            <Mail size={16} className="text-rose-300" /> Google (Gmail + Calendar)
+          </h2>
+          {google?.connected ? (
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-zinc-200">
+                Connected{google.email ? ` as ${google.email}` : ""} <Badge className="ml-1 text-emerald-300">●</Badge>
+              </span>
+              <Button variant="ghost" size="sm" onClick={disconnectGoogle}>
+                Disconnect
+              </Button>
+            </div>
+          ) : google?.configured ? (
+            <div>
+              <p className="mb-3 text-xs text-zinc-400">
+                Client configured. Authorize JARVIS to draft emails and read your calendar:
+              </p>
+              <a href="/oauth/google/start" target="_blank" rel="noreferrer">
+                <Button>Connect Google</Button>
+              </a>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <p className="text-xs text-zinc-400">
+                Create a Google Cloud OAuth client (Desktop app), enable the Gmail + Calendar APIs, and add this
+                redirect URI:
+              </p>
+              <code className="mono rounded-lg bg-black/30 px-3 py-2 text-xs text-emerald-300">
+                http://127.0.0.1:4321/oauth/google/callback
+              </code>
+              <Label>Client ID</Label>
+              <Input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="…apps.googleusercontent.com" />
+              <Label>Client secret</Label>
+              <Input value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder="GOCSPX-…" />
+              <Button onClick={saveGoogleConfig}>Save Google client</Button>
+            </div>
+          )}
         </Card>
 
         {/* Notifications */}

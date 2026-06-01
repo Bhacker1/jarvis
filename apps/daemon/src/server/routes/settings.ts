@@ -9,6 +9,7 @@ r.get("/", (c) =>
     concurrency: Number(repo.getSetting("concurrency", DEFAULT_CONCURRENCY)),
     defaultModel: repo.getSetting<string | null>("defaultModel", null),
     defaultPermissionMode: repo.getSetting<string>("defaultPermissionMode", "bypassPermissions"),
+    briefingHour: Number(repo.getSetting("briefingHour", 8)),
   }),
 );
 
@@ -23,10 +24,14 @@ r.put("/", async (c) => {
   if (typeof body.defaultPermissionMode === "string") {
     repo.setSetting("defaultPermissionMode", body.defaultPermissionMode);
   }
+  if (typeof body.briefingHour === "number" && body.briefingHour >= 0 && body.briefingHour <= 23) {
+    repo.setSetting("briefingHour", body.briefingHour);
+  }
   return c.json({
     concurrency: Number(repo.getSetting("concurrency", DEFAULT_CONCURRENCY)),
     defaultModel: repo.getSetting<string | null>("defaultModel", null),
     defaultPermissionMode: repo.getSetting<string>("defaultPermissionMode", "bypassPermissions"),
+    briefingHour: Number(repo.getSetting("briefingHour", 8)),
   });
 });
 
