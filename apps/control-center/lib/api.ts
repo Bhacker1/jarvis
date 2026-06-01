@@ -13,6 +13,7 @@ import type {
   GoogleStatus,
   CalendarEvent,
   Briefing,
+  HealthSummary,
 } from "@jarvis/shared";
 
 // Same-origin when served by the daemon; override for `next dev`.
@@ -93,6 +94,15 @@ export const api = {
 
   briefing: () => http<Briefing>("/api/briefing"),
   runBriefing: () => http<Briefing>("/api/briefing/run", { method: "POST" }),
+
+  healthSummary: (days = 30) => http<HealthSummary>(`/api/health/summary?days=${days}`),
+  healthStatus: () =>
+    http<{ ingesting: boolean; totalDays: number; metrics: number; lastIngestAt: number | null }>(
+      "/api/health/status",
+    ),
+  healthInsights: () => http<{ text: string }>("/api/health/insights", { method: "POST" }),
+  uploadHealth: (file: File) =>
+    fetch(DAEMON_BASE + "/api/health/upload", { method: "POST", body: file }).then((r) => r.json()),
 
   chatSessions: () => http<ChatSession[]>("/api/chat/sessions"),
   createChatSession: () => http<ChatSession>("/api/chat/sessions", { method: "POST" }),

@@ -20,6 +20,7 @@ import settingsRouter from "./routes/settings";
 import chatRouter from "./routes/chat";
 import businessRouter from "./routes/business";
 import briefingRouter from "./routes/briefing";
+import healthRouter from "./routes/health";
 import { googleApi, googleOauth } from "./routes/google";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
@@ -38,6 +39,7 @@ app.route("/api/settings", settingsRouter);
 app.route("/api/chat", chatRouter);
 app.route("/api", businessRouter); // /api/contacts, /api/deals
 app.route("/api/briefing", briefingRouter);
+app.route("/api/health", healthRouter);
 app.route("/api/google", googleApi);
 app.route("/oauth/google", googleOauth);
 

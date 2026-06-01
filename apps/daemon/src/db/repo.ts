@@ -25,6 +25,7 @@ import {
   chatMessages,
   contacts,
   deals,
+  healthMetrics,
 } from "./schema";
 import { now, uuid } from "../util/ids";
 
@@ -487,4 +488,54 @@ export function updateDeal(id: string, patch: Partial<typeof deals.$inferSelect>
 
 export function deleteDeal(id: string) {
   db.delete(deals).where(eq(deals.id, id)).run();
+}
+
+// ---- health metrics ----------------------------------------------------
+
+export interface HealthRollup {
+  metric: string;
+  day: string;
+  unit: string | null;
+  sum: number;
+  avg: number;
+  min: number;
+  max: number;
+  count: number;
+}
+
+/** Bulk upsert daily rollups in a single transaction (called after ingestion). */
+export function upsertHealthRollups(rows: HealthRollup[]) {
+  db.transaction((tx) => {
+    for (const r of rows) {
+      tx.insert(healthMetrics)
+        .values(r)
+        .onConflictDoUpdate({
+          target: [healthMetrics.metric, healthMetrics.day],
+          set: { unit: r.unit, sum: r.sum, avg: r.avg, min: r.min, max: r.max, count: r.count },
+        })
+        .run();
+    }
+  });
+}
+
+export function listHealthByMetric(metric: string, sinceDay: string) {
+  return db
+    .select()
+    .from(healthMetrics)
+    .where(and(eq(healthMetrics.metric, metric), gt(healthMetrics.day, sinceDay)))
+    .orderBy(healthMetrics.day)
+    .all();
+}
+
+export function distinctHealthMetrics(): string[] {
+  const rows = db.select({ metric: healthMetrics.metric }).from(healthMetrics).groupBy(healthMetrics.metric).all();
+  return rows.map((r) => r.metric);
+}
+
+export function healthDayCount(): number {
+  const row = db
+    .select({ c: sql<number>`count(distinct day)` })
+    .from(healthMetrics)
+    .get();
+  return row?.c ?? 0;
 }

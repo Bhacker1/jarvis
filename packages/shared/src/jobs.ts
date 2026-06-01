@@ -27,6 +27,7 @@ export const JobEventType = z.enum([
   "tool_use", // a single tool invocation (broken out for the UI)
   "tool_result", // tool result message
   "stream_delta", // partial streaming chunk (optional)
+  "progress", // long-running progress tick (e.g. health ingest record count)
   "result", // turn finished (cost / turns / final text)
   "status", // job status transition
   "notification", // human-facing notice (e.g. needs input)

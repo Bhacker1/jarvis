@@ -326,5 +326,25 @@ server.registerTool(
   },
 );
 
+server.registerTool(
+  "summarize_health",
+  {
+    description: "Summarize the user's recent Apple Health data (sleep, steps, heart rate, HRV, etc.).",
+    inputSchema: { days: z.number().optional() },
+  },
+  async ({ days }) => {
+    try {
+      const s = await apiGet(`/api/health/summary?days=${days ?? 30}`);
+      if (!s.hasData) return text("No health data ingested yet. The user can upload their Apple Health export on the Health page.");
+      const lines = s.series.map(
+        (x: any) => `${x.label}: ${x.days ?? s.days}-day avg ${x.average?.toFixed(1)} ${x.unit || ""}, latest ${x.latest?.toFixed(1)}`,
+      );
+      return text(`Health (${s.days}d, ${s.totalDays} days of data):\n${lines.join("\n")}`);
+    } catch (e) {
+      return fail(e);
+    }
+  },
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

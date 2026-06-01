@@ -2,6 +2,7 @@ import type { Briefing, CalendarEvent } from "@jarvis/shared";
 import * as repo from "../db/repo";
 import { queue } from "../orchestrator";
 import { calendarListEvents, googleStatus } from "../integrations/google";
+import { healthBriefingLine } from "./health";
 import { sendPushToAll } from "../push";
 import { now } from "../util/ids";
 import { log } from "../util/log";
@@ -28,6 +29,7 @@ export async function composeBriefing(): Promise<Briefing> {
   if (events.length) parts.push(`${events.length} event${events.length === 1 ? "" : "s"} on your calendar`);
   if (runningJobs) parts.push(`${runningJobs} Claude Code job${runningJobs === 1 ? "" : "s"} in flight`);
 
+  const health = healthBriefingLine();
   return {
     generatedAt: now(),
     greeting: greeting(),
@@ -35,7 +37,7 @@ export async function composeBriefing(): Promise<Briefing> {
     activeDeals: deals.map((d) => ({ id: d.id, title: d.title, stage: d.stage })),
     events,
     runningJobs,
-    summary: `${greeting()}. You have ${parts.join(", ")}.`,
+    summary: `${greeting()}. You have ${parts.join(", ")}.` + (health ? ` ${health}` : ""),
   };
 }
 

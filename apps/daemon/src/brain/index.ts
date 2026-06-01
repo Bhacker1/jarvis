@@ -54,6 +54,21 @@ export function cancelChat(sessionId: string) {
   running.get(sessionId)?.abort();
 }
 
+/** One-shot, tool-less claude call returning plain text (used for AI insights). */
+export async function askClaudeOnce(prompt: string): Promise<string> {
+  const proc = Bun.spawn(
+    [CLAUDE_BIN, "-p", prompt, "--permission-mode", "bypassPermissions", "--disallowedTools", "Bash Edit Write"],
+    { cwd: BRAIN_DIR, stdout: "pipe", stderr: "pipe", stdin: "ignore" },
+  );
+  const out = await readCapped(proc.stdout as ReadableStream<Uint8Array>, 16_384);
+  await proc.exited;
+  if (proc.exitCode !== 0) {
+    const err = await readCapped(proc.stderr as ReadableStream<Uint8Array>, 1_024);
+    throw new Error(err.slice(0, 200) || `claude exited ${proc.exitCode}`);
+  }
+  return out.trim();
+}
+
 /** Validate a chat turn can start; returns an HTTP-ish code + reason on failure. */
 export function chatPreflight(sessionId: string): { ok: boolean; code?: number; reason?: string } {
   if (running.has(sessionId)) return { ok: false, code: 409, reason: "session is busy" };
