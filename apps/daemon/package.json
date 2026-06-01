@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@jarvis/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.0",
     "drizzle-orm": "^0.38.3",
     "hono": "^4.6.14",
     "web-push": "^3.6.7",

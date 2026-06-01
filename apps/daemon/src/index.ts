@@ -3,6 +3,7 @@ import { ensureSchema, sqlite } from "./db/client";
 import * as repo from "./db/repo";
 import { ensureVapid } from "./push";
 import { recoverOnBoot, queue } from "./orchestrator";
+import { ensureBrainConfig } from "./brain";
 import { scanProjects } from "./orchestrator/projects";
 import { app, websocket } from "./server/app";
 import { log } from "./util/log";
@@ -11,6 +12,7 @@ import { log } from "./util/log";
 ensureDirs();
 ensureSchema();
 ensureVapid();
+ensureBrainConfig();
 recoverOnBoot();
 
 // First-run project discovery (non-blocking).

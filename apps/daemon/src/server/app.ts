@@ -17,6 +17,7 @@ import jobsRouter from "./routes/jobs";
 import pushRouter from "./routes/push";
 import tasksRouter from "./routes/tasks";
 import settingsRouter from "./routes/settings";
+import chatRouter from "./routes/chat";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
 
@@ -31,6 +32,7 @@ app.route("/api/jobs", jobsRouter);
 app.route("/api/push", pushRouter);
 app.route("/api/tasks", tasksRouter);
 app.route("/api/settings", settingsRouter);
+app.route("/api/chat", chatRouter);
 
 // --- realtime hub --------------------------------------------------------
 app.get(

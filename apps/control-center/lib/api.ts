@@ -6,6 +6,8 @@ import type {
   Task,
   SystemInfo,
   CreateJobRequest,
+  ChatSession,
+  ChatMessage,
 } from "@jarvis/shared";
 
 // Same-origin when served by the daemon; override for `next dev`.
@@ -61,6 +63,14 @@ export const api = {
     ),
   updateSettings: (b: Record<string, unknown>) =>
     http("/api/settings", { method: "PUT", body: JSON.stringify(b) }),
+
+  chatSessions: () => http<ChatSession[]>("/api/chat/sessions"),
+  createChatSession: () => http<ChatSession>("/api/chat/sessions", { method: "POST" }),
+  chatSession: (id: string) =>
+    http<{ session: ChatSession; messages: ChatMessage[]; busy: boolean }>(`/api/chat/${id}`),
+  sendChatMessage: (id: string, text: string) =>
+    http(`/api/chat/${id}/message`, { method: "POST", body: JSON.stringify({ text }) }),
+  cancelChat: (id: string) => http(`/api/chat/${id}/cancel`, { method: "POST" }),
 
   vapid: () => http<{ publicKey: string }>("/api/push/vapid"),
   subscribePush: (b: { endpoint: string; keys: { p256dh: string; auth: string }; deviceLabel?: string }) =>

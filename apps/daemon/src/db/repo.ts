@@ -1,5 +1,15 @@
 import { and, desc, eq, gt, sql } from "drizzle-orm";
-import type { Job, JobEvent, JobDiffFile, Project, Task } from "@jarvis/shared";
+import type {
+  Job,
+  JobEvent,
+  JobDiffFile,
+  Project,
+  Task,
+  ChatSession,
+  ChatMessage,
+  ChatMessageContent,
+  ChatRole,
+} from "@jarvis/shared";
 import { db } from "./client";
 import {
   jobs,
@@ -9,6 +19,8 @@ import {
   pushSubscriptions,
   settings,
   tasks,
+  chatSessions,
+  chatMessages,
 } from "./schema";
 import { now, uuid } from "../util/ids";
 
@@ -318,4 +330,53 @@ export function removePushSubscription(endpoint: string) {
   db.delete(pushSubscriptions)
     .where(eq(pushSubscriptions.endpoint, endpoint))
     .run();
+}
+
+// ---- chat (brain) ------------------------------------------------------
+
+export function createChatSession(title?: string | null): ChatSession {
+  const id = uuid();
+  db.insert(chatSessions).values({ id, title: title ?? null, createdAt: now() }).run();
+  return getChatSession(id)!;
+}
+
+export function getChatSession(id: string): (ChatSession & { claudeSessionId: string | null }) | null {
+  const row = db.select().from(chatSessions).where(eq(chatSessions.id, id)).get();
+  return row ? (row as unknown as ChatSession & { claudeSessionId: string | null }) : null;
+}
+
+export function listChatSessions(): ChatSession[] {
+  return db
+    .select()
+    .from(chatSessions)
+    .orderBy(desc(chatSessions.createdAt))
+    .all() as unknown as ChatSession[];
+}
+
+export function setChatClaudeSession(id: string, claudeSessionId: string) {
+  db.update(chatSessions).set({ claudeSessionId }).where(eq(chatSessions.id, id)).run();
+}
+
+export function setChatTitle(id: string, title: string) {
+  db.update(chatSessions).set({ title }).where(eq(chatSessions.id, id)).run();
+}
+
+export function addChatMessage(sessionId: string, role: ChatRole, content: ChatMessageContent) {
+  db.insert(chatMessages).values({ sessionId, role, content, createdAt: now() }).run();
+}
+
+export function listChatMessages(sessionId: string): ChatMessage[] {
+  const rows = db
+    .select()
+    .from(chatMessages)
+    .where(eq(chatMessages.sessionId, sessionId))
+    .orderBy(chatMessages.createdAt)
+    .all();
+  return rows.map((r) => ({
+    id: r.id,
+    sessionId: r.sessionId,
+    role: r.role as ChatRole,
+    content: (r.content ?? {}) as ChatMessageContent,
+    createdAt: r.createdAt,
+  }));
 }
