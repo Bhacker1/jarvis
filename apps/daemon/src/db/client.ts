@@ -2,13 +2,40 @@ import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { DB_PATH, ensureDirs } from "../config";
 import * as schema from "./schema";
+import { warn } from "../util/log";
 
 ensureDirs();
 
 export const sqlite = new Database(DB_PATH, { create: true });
-sqlite.exec("PRAGMA journal_mode = WAL;");
+if (DB_PATH !== ":memory:") sqlite.exec("PRAGMA journal_mode = WAL;");
 sqlite.exec("PRAGMA foreign_keys = ON;");
 sqlite.exec("PRAGMA busy_timeout = 5000;");
+
+/**
+ * Whether the FTS5 extension is compiled into this SQLite build. Bun bundles
+ * SQLite with FTS5, but a system `libsqlite3` without it would make the
+ * `memories_fts` virtual table impossible; `ensureSchema()` detects that and
+ * repo-mk2 falls back to LIKE search. Read via `isFtsAvailable()`.
+ */
+let ftsAvailable = false;
+export const isFtsAvailable = () => ftsAvailable;
+
+function detectFts5(): boolean {
+  try {
+    const row = sqlite
+      .query<{ ok: number }, []>("SELECT sqlite_compileoption_used('ENABLE_FTS5') AS ok")
+      .get();
+    if (row?.ok === 1) return true;
+  } catch {
+    /* compile option query unsupported → probe below */
+  }
+  try {
+    sqlite.exec("CREATE VIRTUAL TABLE IF NOT EXISTS __fts5_probe USING fts5(x); DROP TABLE __fts5_probe;");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Authoritative schema bootstrap. Runs on every boot; CREATE TABLE IF NOT
@@ -157,6 +184,224 @@ export function ensureSchema() {
       created_at INTEGER NOT NULL
     );
   `);
+  ensureMk2Schema();
+}
+
+/**
+ * Mark II tables (docs/MK2-SPEC.md §4 agent, §6 memory, §7 pulse, §8 protocols,
+ * §9 channels, §10 mcp, §13 audit). Appended after the Mark I DDL; everything is
+ * IF NOT EXISTS so it is safe on every boot. Mirrored in schema.ts.
+ */
+function ensureMk2Schema() {
+  sqlite.exec(`
+    -- §4 agent conversations (one shared "main" thread + side conversations)
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      title TEXT,
+      channel_origin TEXT,
+      summary TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS conversations_updated_idx ON conversations(updated_at);
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content_json TEXT NOT NULL,
+      text TEXT NOT NULL DEFAULT '',
+      model TEXT,
+      provider TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS messages_conv_created_idx ON messages(conversation_id, created_at);
+
+    -- §6 structured memory
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      content TEXT NOT NULL,
+      confidence REAL NOT NULL DEFAULT 0.8,
+      source TEXT NOT NULL,
+      source_ref TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_used_at INTEGER,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      archived INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS memories_kind_idx ON memories(kind);
+    CREATE INDEX IF NOT EXISTS memories_subject_idx ON memories(subject);
+    CREATE INDEX IF NOT EXISTS memories_archived_pinned_idx ON memories(archived, pinned);
+
+    -- §7 pulse: persisted event bus + every pulse decision
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      data_json TEXT,
+      source TEXT NOT NULL,
+      urgency TEXT NOT NULL DEFAULT 'normal',
+      fingerprint TEXT NOT NULL,
+      at INTEGER NOT NULL,
+      handled_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS events_fingerprint_at_idx ON events(fingerprint, at);
+    CREATE INDEX IF NOT EXISTS events_at_idx ON events(at);
+    CREATE INDEX IF NOT EXISTS events_handled_idx ON events(handled_at);
+
+    CREATE TABLE IF NOT EXISTS pulses (
+      id TEXT PRIMARY KEY,
+      events_json TEXT NOT NULL DEFAULT '[]',
+      decision TEXT NOT NULL,
+      text TEXT,
+      channel TEXT,
+      model TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS pulses_created_idx ON pulses(created_at);
+
+    -- §2/§13 approvals + audit
+    CREATE TABLE IF NOT EXISTS approvals (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      input_json TEXT,
+      effect TEXT NOT NULL,
+      risk TEXT NOT NULL,
+      actor_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER,
+      resolved_via TEXT,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS approvals_status_idx ON approvals(status);
+    CREATE INDEX IF NOT EXISTS approvals_code_idx ON approvals(code);
+
+    CREATE TABLE IF NOT EXISTS tool_calls (
+      id TEXT PRIMARY KEY,
+      tool_name TEXT NOT NULL,
+      connector_id TEXT,
+      actor_json TEXT NOT NULL,
+      input_json TEXT,
+      output_summary TEXT NOT NULL DEFAULT '',
+      is_error INTEGER NOT NULL DEFAULT 0,
+      decision TEXT NOT NULL,
+      approval_id TEXT,
+      started_at INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS tool_calls_started_idx ON tool_calls(started_at);
+    CREATE INDEX IF NOT EXISTS tool_calls_tool_idx ON tool_calls(tool_name);
+
+    -- §8 protocols (crafted solutions) + runs
+    CREATE TABLE IF NOT EXISTS protocols (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      goal TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL,
+      definition_json TEXT NOT NULL,
+      trigger_json TEXT NOT NULL,
+      policy TEXT NOT NULL DEFAULT 'ask',
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_by TEXT NOT NULL DEFAULT 'agent',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_run_at INTEGER,
+      run_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS protocols_status_idx ON protocols(status);
+
+    CREATE TABLE IF NOT EXISTS protocol_runs (
+      id TEXT PRIMARY KEY,
+      protocol_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued',
+      trigger TEXT NOT NULL DEFAULT 'manual',
+      started_at INTEGER,
+      finished_at INTEGER,
+      log_json TEXT NOT NULL DEFAULT '[]',
+      output_text TEXT,
+      error TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS protocol_runs_protocol_idx ON protocol_runs(protocol_id, created_at);
+    CREATE INDEX IF NOT EXISTS protocol_runs_status_idx ON protocol_runs(status);
+
+    -- §9 channel pairing (allowlist by 6-digit code)
+    CREATE TABLE IF NOT EXISTS channel_pairings (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      target TEXT NOT NULL,
+      code TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      label TEXT,
+      created_at INTEGER NOT NULL,
+      confirmed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS channel_pairings_channel_target_idx ON channel_pairings(channel, target);
+    CREATE INDEX IF NOT EXISTS channel_pairings_code_idx ON channel_pairings(code);
+
+    -- §10 MCP servers
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      transport TEXT NOT NULL,
+      command TEXT,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      url TEXT,
+      env_json TEXT NOT NULL DEFAULT '{}',
+      trusted INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL
+    );
+  `);
+
+  // FTS5 index over memories, kept in sync by triggers. We store a copy of the
+  // indexed text (rather than external-content over `memories`) because the
+  // memories table has a TEXT primary key: its implicit rowid can change on
+  // VACUUM, which would silently corrupt an external-content index.
+  ftsAvailable = detectFts5();
+  if (!ftsAvailable) {
+    warn("SQLite was built without FTS5 — memory search will fall back to LIKE (slower, no ranking)");
+    return;
+  }
+  try {
+    sqlite.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        memory_id UNINDEXED,
+        subject,
+        content,
+        tokenize = 'porter unicode61'
+      );
+      CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+        INSERT INTO memories_fts(memory_id, subject, content)
+        VALUES (new.id, new.subject, new.content);
+      END;
+      CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+        DELETE FROM memories_fts WHERE memory_id = old.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE OF subject, content ON memories BEGIN
+        DELETE FROM memories_fts WHERE memory_id = old.id;
+        INSERT INTO memories_fts(memory_id, subject, content)
+        VALUES (new.id, new.subject, new.content);
+      END;
+    `);
+    // Self-heal: if the index is empty but memories exist (e.g. FTS became
+    // available after rows were written), rebuild it.
+    const mem = sqlite.query<{ c: number }, []>("SELECT count(*) AS c FROM memories").get()?.c ?? 0;
+    const idx = sqlite.query<{ c: number }, []>("SELECT count(*) AS c FROM memories_fts").get()?.c ?? 0;
+    if (mem > 0 && idx === 0) {
+      sqlite.exec(
+        "INSERT INTO memories_fts(memory_id, subject, content) SELECT id, subject, content FROM memories",
+      );
+    }
+  } catch (e) {
+    ftsAvailable = false;
+    warn("failed to create memories_fts; falling back to LIKE search:", (e as Error).message);
+  }
 }
 
 export const db = drizzle(sqlite, { schema });

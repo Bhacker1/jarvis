@@ -24,7 +24,7 @@ r.post("/:id/message", async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body?.text || typeof body.text !== "string") return c.json({ error: "text required" }, 400);
   const pre = chatPreflight(id);
-  if (!pre.ok) return c.json({ error: pre.reason }, pre.code ?? 400);
+  if (!pre.ok) return c.json({ error: pre.reason }, (pre.code ?? 400) as 400 | 404 | 409 | 503);
   // Fire-and-stream: the reply streams over WS on the chat:<id> channel.
   runChatTurn(id, body.text).catch(() => {});
   return c.json({ ok: true }, 202);

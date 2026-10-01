@@ -1,38 +1,260 @@
+// `/api/settings` — Mark I keys (concurrency, defaultModel, defaultPermissionMode,
+// briefingHour) plus the Mark II surface (MK2-SPEC §11): provider, Anthropic API
+// key (write-only, masked on read), agent model/effort, persona, voice, pulse,
+// shell allowlist, approvals timeout, timezone. Flat dotted keys in `settings`.
 import { Hono } from "hono";
+import { z } from "zod";
 import { DEFAULT_CONCURRENCY } from "../../config";
 import * as repo from "../../db/repo";
+import { getSecret, setSecret } from "../../secrets";
+import { warn } from "../../util/log";
 
 const r = new Hono();
 
-r.get("/", (c) =>
-  c.json({
-    concurrency: Number(repo.getSetting("concurrency", DEFAULT_CONCURRENCY)),
-    defaultModel: repo.getSetting<string | null>("defaultModel", null),
-    defaultPermissionMode: repo.getSetting<string>("defaultPermissionMode", "bypassPermissions"),
-    briefingHour: Number(repo.getSetting("briefingHour", 8)),
-  }),
+// ---------------------------------------------------------------------------
+// defaults + schema
+// ---------------------------------------------------------------------------
+
+export const ANTHROPIC_KEY_SECRET = "anthropic.apiKey";
+
+function systemTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+export const MK2_SETTING_DEFAULTS = {
+  "provider.preferred": "auto" as "auto" | "anthropic" | "claude-cli",
+  "agent.model": "claude-opus-5-5",
+  "agent.fastModel": "claude-haiku-4-5",
+  "agent.effort": "medium" as "low" | "medium" | "high" | "xhigh" | "max",
+  "agent.maxIterations": 40,
+  "persona.address": "sir",
+  "voice.enabled": false,
+  "voice.voice": "Daniel",
+  "pulse.intervalMin": 30,
+  "pulse.debounceSec": 20,
+  "pulse.quietStart": "23:00",
+  "pulse.quietEnd": "07:30",
+  "pulse.channels": ["web", "macos-notify", "push"] as string[],
+  "pulse.model": null as string | null,
+  "shell.allow": ["^(ls|cat|git status|git log|pwd|whoami|date|df|du|uptime)\\b"] as string[],
+  "approvals.timeoutMin": 30,
+  timezone: systemTimezone(),
+} as const;
+
+type Mk2Key = keyof typeof MK2_SETTING_DEFAULTS;
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const regexString = z.string().min(1).max(500).refine(
+  (s) => {
+    try {
+      new RegExp(s);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "invalid regular expression" },
 );
 
-r.put("/", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  if (typeof body.concurrency === "number" && body.concurrency >= 1 && body.concurrency <= 8) {
-    repo.setSetting("concurrency", body.concurrency);
+const timezoneString = z.string().min(1).max(64).refine(
+  (tz) => {
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: tz });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "unknown IANA timezone" },
+);
+
+const modelString = z.string().min(1).max(100).regex(/^[a-z0-9][a-z0-9._:-]*$/i, "model id");
+
+/** Validated PUT body. Every field optional; unknown keys are ignored. */
+export const SettingsUpdate = z
+  .object({
+    // Mark I
+    concurrency: z.number().int().min(1).max(8).optional(),
+    defaultModel: z.string().max(100).nullable().optional(),
+    defaultPermissionMode: z.string().max(60).optional(),
+    briefingHour: z.number().int().min(0).max(23).optional(),
+    // Mark II
+    provider: z.object({ preferred: z.enum(["auto", "anthropic", "claude-cli"]).optional() }).optional(),
+    anthropic: z
+      .object({
+        /** Non-empty string stores it; null or "" clears it. Never returned. */
+        apiKey: z.string().max(400).nullable().optional(),
+      })
+      .optional(),
+    agent: z
+      .object({
+        model: modelString.optional(),
+        fastModel: modelString.optional(),
+        effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+        maxIterations: z.number().int().min(1).max(200).optional(),
+      })
+      .optional(),
+    persona: z.object({ address: z.string().max(40).optional() }).optional(),
+    voice: z.object({ enabled: z.boolean().optional(), voice: z.string().min(1).max(60).optional() }).optional(),
+    pulse: z
+      .object({
+        intervalMin: z.number().int().min(1).max(1440).optional(),
+        debounceSec: z.number().int().min(0).max(600).optional(),
+        quietStart: z.string().regex(HHMM, "HH:MM").optional(),
+        quietEnd: z.string().regex(HHMM, "HH:MM").optional(),
+        channels: z.array(z.string().min(1).max(40)).max(20).optional(),
+        model: modelString.nullable().optional(),
+      })
+      .optional(),
+    shell: z.object({ allow: z.array(regexString).max(100).optional() }).optional(),
+    approvals: z.object({ timeoutMin: z.number().int().min(1).max(1440).optional() }).optional(),
+    timezone: timezoneString.optional(),
+  })
+  .passthrough();
+export type SettingsUpdate = z.infer<typeof SettingsUpdate>;
+
+// ---------------------------------------------------------------------------
+// read
+// ---------------------------------------------------------------------------
+
+function get<K extends Mk2Key>(key: K): (typeof MK2_SETTING_DEFAULTS)[K] {
+  const v = repo.getSetting<unknown>(key, undefined);
+  const def = MK2_SETTING_DEFAULTS[key];
+  if (v === undefined || v === null) return def;
+  // Guard against a corrupt/legacy value of the wrong primitive type.
+  if (def !== null && typeof v !== typeof def) return def;
+  if (Array.isArray(def) && !Array.isArray(v)) return def;
+  return v as (typeof MK2_SETTING_DEFAULTS)[K];
+}
+
+function apiKeyState(): { hasApiKey: boolean; apiKeyLast4: string | null; apiKeySource: "env" | "secret" | null } {
+  if (process.env.ANTHROPIC_API_KEY) {
+    const k = process.env.ANTHROPIC_API_KEY;
+    return { hasApiKey: true, apiKeyLast4: k.slice(-4), apiKeySource: "env" };
   }
-  if (typeof body.defaultModel === "string" || body.defaultModel === null) {
-    repo.setSetting("defaultModel", body.defaultModel);
+  try {
+    const k = getSecret(ANTHROPIC_KEY_SECRET);
+    if (k && k.length > 0) return { hasApiKey: true, apiKeyLast4: k.slice(-4), apiKeySource: "secret" };
+  } catch (e) {
+    warn("could not read anthropic.apiKey secret:", (e as Error).message);
   }
-  if (typeof body.defaultPermissionMode === "string") {
-    repo.setSetting("defaultPermissionMode", body.defaultPermissionMode);
-  }
-  if (typeof body.briefingHour === "number" && body.briefingHour >= 0 && body.briefingHour <= 23) {
-    repo.setSetting("briefingHour", body.briefingHour);
-  }
-  return c.json({
+  return { hasApiKey: false, apiKeyLast4: null, apiKeySource: null };
+}
+
+/** The full settings document returned by GET and PUT. Safe to expose (no secrets). */
+export function readSettings() {
+  return {
+    // Mark I
     concurrency: Number(repo.getSetting("concurrency", DEFAULT_CONCURRENCY)),
     defaultModel: repo.getSetting<string | null>("defaultModel", null),
     defaultPermissionMode: repo.getSetting<string>("defaultPermissionMode", "bypassPermissions"),
     briefingHour: Number(repo.getSetting("briefingHour", 8)),
-  });
+    // Mark II
+    provider: { preferred: get("provider.preferred") },
+    anthropic: apiKeyState(),
+    agent: {
+      model: get("agent.model"),
+      fastModel: get("agent.fastModel"),
+      effort: get("agent.effort"),
+      maxIterations: get("agent.maxIterations"),
+    },
+    persona: { address: get("persona.address") },
+    voice: { enabled: get("voice.enabled"), voice: get("voice.voice") },
+    pulse: {
+      intervalMin: get("pulse.intervalMin"),
+      debounceSec: get("pulse.debounceSec"),
+      quietStart: get("pulse.quietStart"),
+      quietEnd: get("pulse.quietEnd"),
+      channels: get("pulse.channels"),
+      model: get("pulse.model"),
+    },
+    shell: { allow: get("shell.allow") },
+    approvals: { timeoutMin: get("approvals.timeoutMin") },
+    timezone: get("timezone"),
+  };
+}
+export type SettingsDocument = ReturnType<typeof readSettings>;
+
+// ---------------------------------------------------------------------------
+// write
+// ---------------------------------------------------------------------------
+
+/** Applies a validated update. Returns the keys that changed. */
+export function applySettings(u: SettingsUpdate): string[] {
+  const changed: string[] = [];
+  const set = (key: string, value: unknown) => {
+    repo.setSetting(key, value);
+    changed.push(key);
+  };
+
+  // Mark I
+  if (u.concurrency !== undefined) set("concurrency", u.concurrency);
+  if (u.defaultModel !== undefined) set("defaultModel", u.defaultModel);
+  if (u.defaultPermissionMode !== undefined) set("defaultPermissionMode", u.defaultPermissionMode);
+  if (u.briefingHour !== undefined) set("briefingHour", u.briefingHour);
+
+  // Mark II
+  if (u.provider?.preferred !== undefined) set("provider.preferred", u.provider.preferred);
+  if (u.anthropic && "apiKey" in u.anthropic) {
+    const k = u.anthropic.apiKey;
+    // Empty/null clears. The secrets module has no delete, so an empty
+    // ciphertext is the documented "unset" state (readers treat "" as absent).
+    setSecret(ANTHROPIC_KEY_SECRET, k && k.trim().length > 0 ? k.trim() : "");
+    changed.push(ANTHROPIC_KEY_SECRET);
+  }
+  if (u.agent) {
+    if (u.agent.model !== undefined) set("agent.model", u.agent.model);
+    if (u.agent.fastModel !== undefined) set("agent.fastModel", u.agent.fastModel);
+    if (u.agent.effort !== undefined) set("agent.effort", u.agent.effort);
+    if (u.agent.maxIterations !== undefined) set("agent.maxIterations", u.agent.maxIterations);
+  }
+  if (u.persona?.address !== undefined) set("persona.address", u.persona.address.trim());
+  if (u.voice) {
+    if (u.voice.enabled !== undefined) set("voice.enabled", u.voice.enabled);
+    if (u.voice.voice !== undefined) set("voice.voice", u.voice.voice);
+  }
+  if (u.pulse) {
+    if (u.pulse.intervalMin !== undefined) set("pulse.intervalMin", u.pulse.intervalMin);
+    if (u.pulse.debounceSec !== undefined) set("pulse.debounceSec", u.pulse.debounceSec);
+    if (u.pulse.quietStart !== undefined) set("pulse.quietStart", u.pulse.quietStart);
+    if (u.pulse.quietEnd !== undefined) set("pulse.quietEnd", u.pulse.quietEnd);
+    if (u.pulse.channels !== undefined) set("pulse.channels", Array.from(new Set(u.pulse.channels)));
+    if (u.pulse.model !== undefined) set("pulse.model", u.pulse.model);
+  }
+  if (u.shell?.allow !== undefined) set("shell.allow", u.shell.allow);
+  if (u.approvals?.timeoutMin !== undefined) set("approvals.timeoutMin", u.approvals.timeoutMin);
+  if (u.timezone !== undefined) set("timezone", u.timezone);
+  return changed;
+}
+
+// ---------------------------------------------------------------------------
+// routes
+// ---------------------------------------------------------------------------
+
+r.get("/", (c) => c.json(readSettings()));
+
+r.put("/", async (c) => {
+  const raw = await c.req.json().catch(() => null);
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return c.json({ error: "body must be a JSON object" }, 400);
+  }
+  const parsed = SettingsUpdate.safeParse(raw);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: "invalid settings",
+        issues: parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })),
+      },
+      400,
+    );
+  }
+  const changed = applySettings(parsed.data);
+  return c.json({ ...readSettings(), changed });
 });
 
 export default r;

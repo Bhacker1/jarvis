@@ -22,6 +22,16 @@ import businessRouter from "./routes/business";
 import briefingRouter from "./routes/briefing";
 import healthRouter from "./routes/health";
 import { googleApi, googleOauth } from "./routes/google";
+import agentRouter from "./routes/agent";
+import toolsRouter from "./routes/tools";
+import approvalsRouter from "./routes/approvals";
+import memoryRouter from "./routes/memory";
+import pulseRouter from "./routes/pulse";
+import protocolsRouter from "./routes/protocols";
+import connectorsRouter from "./routes/connectors";
+import channelsRouter from "./routes/channels";
+import mcpRouter from "./routes/mcp";
+import oauthRouter from "./routes/oauth";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
 
@@ -42,6 +52,17 @@ app.route("/api/briefing", briefingRouter);
 app.route("/api/health", healthRouter);
 app.route("/api/google", googleApi);
 app.route("/oauth/google", googleOauth);
+// --- Mark II ---------------------------------------------------------------
+app.route("/api/agent", agentRouter);
+app.route("/api/tools", toolsRouter);
+app.route("/api/approvals", approvalsRouter);
+app.route("/api/memory", memoryRouter);
+app.route("/api/pulse", pulseRouter);
+app.route("/api/protocols", protocolsRouter);
+app.route("/api/connectors", connectorsRouter);
+app.route("/api/channels", channelsRouter);
+app.route("/api/mcp", mcpRouter);
+app.route("/oauth", oauthRouter); // /oauth/spotify/callback etc. (google keeps its own router above)
 
 // --- realtime hub --------------------------------------------------------
 app.get(

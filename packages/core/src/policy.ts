@@ -1,0 +1,218 @@
+// Tool approval policy (spec §2).
+//
+//   risk → default:  read→auto, write→auto, send→ask, destructive→ask,
+//                    shell→ask unless the command matches the shell allowlist.
+//   Per-tool override `policy.<toolName>` (auto|ask|deny) always wins.
+//   Untrusted connectors (e.g. MCP servers not yet marked trusted) are raised
+//   from auto → ask; `deny` is never relaxed.
+import { DEFAULT_POLICY, type PolicyDecision, type Tool, type ToolRisk } from "./types";
+
+export interface ResolveDecisionInput {
+  tool: Pick<Tool, "name" | "risk"> & Partial<Pick<Tool, "connectorId">>;
+  /** Per-tool overrides keyed by tool name (settings `policy.<toolName>`). */
+  overrides?: Record<string, PolicyDecision | undefined> | null;
+  /**
+   * Whether the owning connector is trusted. `undefined` means "built-in /
+   * not applicable" and is treated as trusted. `false` raises auto → ask.
+   */
+  connectorTrusted?: boolean;
+  /** Regex source strings (settings `shell.allow`). Only consulted for shell tools. */
+  shellAllowlist?: readonly string[] | null;
+  /** The tool input, used to extract the shell command for allowlist matching. */
+  input?: unknown;
+}
+
+const VALID_DECISIONS: ReadonlySet<string> = new Set<PolicyDecision>(["auto", "ask", "deny"]);
+
+/** Rank decisions by strictness so we can take the stricter of two. */
+const STRICTNESS: Record<PolicyDecision, number> = { auto: 0, ask: 1, deny: 2 };
+
+export function stricter(a: PolicyDecision, b: PolicyDecision): PolicyDecision {
+  return STRICTNESS[a] >= STRICTNESS[b] ? a : b;
+}
+
+/** True if `v` is a valid PolicyDecision string. */
+export function isPolicyDecision(v: unknown): v is PolicyDecision {
+  return typeof v === "string" && VALID_DECISIONS.has(v);
+}
+
+/**
+ * Resolve the effective decision for one tool invocation. Pure; never throws.
+ *
+ * Order of precedence:
+ *   1. explicit per-tool override (auto|ask|deny)
+ *   2. shell tools: `auto` only if the command is allowlisted, else `ask`
+ *   3. risk default (DEFAULT_POLICY)
+ *   4. untrusted connector: auto → ask (applied after 2/3, not after 1)
+ */
+export function resolveDecision(opts: ResolveDecisionInput): PolicyDecision {
+  const { tool } = opts;
+  const override = opts.overrides?.[tool.name];
+  if (isPolicyDecision(override)) return override;
+
+  let decision: PolicyDecision;
+  if (tool.risk === "shell") {
+    const cmd = extractShellCommand(opts.input);
+    decision = cmd !== null && isShellAllowlisted(cmd, opts.shellAllowlist ?? []) ? "auto" : "ask";
+  } else {
+    decision = DEFAULT_POLICY[tool.risk] ?? "ask";
+  }
+
+  if (opts.connectorTrusted === false) decision = stricter(decision, "ask");
+  return decision;
+}
+
+/** Input keys that conventionally carry the command for shell-risk tools. */
+const COMMAND_KEYS = ["command", "cmd", "script", "source", "code"] as const;
+
+/**
+ * Pull the command string out of a shell tool's input. Accepts a bare string,
+ * `{command}`, `{cmd}`, `{script}`, `{source}`, `{code}`, or `{command: string[]}`
+ * (argv form, joined with spaces). Returns null when nothing usable is found —
+ * which makes the policy fall back to `ask`.
+ */
+export function extractShellCommand(input: unknown): string | null {
+  if (typeof input === "string") return input;
+  if (!input || typeof input !== "object") return null;
+  const rec = input as Record<string, unknown>;
+  for (const key of COMMAND_KEYS) {
+    const v = rec[key];
+    if (typeof v === "string") return v;
+    if (Array.isArray(v) && v.length && v.every((x) => typeof x === "string")) return (v as string[]).join(" ");
+  }
+  return null;
+}
+
+/** Shell control operators that chain commands. Each segment must be allowlisted on its own. */
+const CHAIN_SPLIT = /\|\||&&|\||;|\n|&(?![>&])/;
+/** Constructs that can smuggle a second command past a prefix match. */
+const SUBSTITUTION = /\$\(|`|<\(|>\(|\$\{/;
+/** Output redirection writes files; never auto-approve it. */
+const REDIRECT = /(^|[^<>])>{1,2}(?![&])/;
+
+/** Compile a user-supplied pattern. Accepts `^ls\b` or `/^ls\b/i`. Returns null if invalid. */
+export function compileAllowPattern(pattern: string): RegExp | null {
+  if (typeof pattern !== "string") return null;
+  const p = pattern.trim();
+  if (!p) return null;
+  try {
+    const slash = /^\/(.+)\/([a-z]*)$/s.exec(p);
+    if (slash) return new RegExp(slash[1]!, slash[2]!.replace(/[^imsu]/g, ""));
+    return new RegExp(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is this command safe to run without asking, per the allowlist?
+ *
+ * Rules (conservative on purpose — this is what lets `shell` tools skip the
+ * approval step):
+ *  - the command is split on `;`, `&&`, `||`, `|`, `&` and newlines; EVERY
+ *    segment must match at least one pattern;
+ *  - command/process substitution (`$(…)`, backticks, `<(…)`, `${…}`) is never
+ *    allowlisted;
+ *  - output redirection (`>`, `>>`) is never allowlisted;
+ *  - invalid regex patterns are ignored; an empty allowlist matches nothing.
+ */
+export function isShellAllowlisted(command: string, patterns: readonly string[]): boolean {
+  if (typeof command !== "string") return false;
+  const cmd = command.trim();
+  if (!cmd) return false;
+  if (!patterns || patterns.length === 0) return false;
+  if (SUBSTITUTION.test(cmd) || REDIRECT.test(cmd)) return false;
+
+  const regexes = patterns.map(compileAllowPattern).filter((r): r is RegExp => r !== null);
+  if (!regexes.length) return false;
+
+  const segments = cmd
+    .split(CHAIN_SPLIT)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (!segments.length) return false;
+
+  return segments.every((seg) => regexes.some((re) => re.test(seg)));
+}
+
+// ---------------------------------------------------------------------------
+// Effect description (for Approval.effect and audit summaries)
+// ---------------------------------------------------------------------------
+
+const RISK_VERB: Record<ToolRisk, string> = {
+  read: "Read",
+  write: "Write",
+  send: "Send",
+  destructive: "Destructive",
+  shell: "Run",
+};
+
+const MAX_EFFECT_CHARS = 180;
+
+function compactValue(v: unknown, budget: number): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "string") return truncate(v.replace(/\s+/g, " ").trim(), budget);
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  if (Array.isArray(v)) return truncate(`[${v.length} item${v.length === 1 ? "" : "s"}]`, budget);
+  if (typeof v === "object") {
+    try {
+      return truncate(JSON.stringify(v), budget);
+    } catch {
+      return "{…}";
+    }
+  }
+  return truncate(String(v), budget);
+}
+
+function truncate(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return s.slice(0, Math.max(0, max - 1)).trimEnd() + "…";
+}
+
+/** Keys that look like credentials; their values are masked in effect lines. */
+const SECRET_KEY = /(token|secret|password|passwd|api[_-]?key|authorization|credential|private[_-]?key)/i;
+
+/**
+ * One-line, human-facing description of what running `tool` with `input`
+ * will do — shown on Approval cards and typed into chat as "approve 7K2F".
+ *
+ * If the tool (or its connector) provides `effect(input)` (optional,
+ * duck-typed), that string is used. Otherwise a generic line is built:
+ *   "Run shell: `git push origin main`"
+ *   "Send gmail_send → to=jen@example.com subject=\"Invoice\""
+ */
+export function effectDescription(tool: Pick<Tool, "name" | "risk"> & { effect?: unknown }, input: unknown): string {
+  // Duck-typed optional hook (not part of the Tool contract; harmless if absent).
+  const hook = (tool as { effect?: unknown }).effect;
+  if (typeof hook === "function") {
+    try {
+      const out = (hook as (i: unknown) => unknown).call(tool, input);
+      if (typeof out === "string" && out.trim()) return truncate(out.trim().replace(/\s+/g, " "), MAX_EFFECT_CHARS);
+    } catch {
+      // fall through to the generic line
+    }
+  }
+
+  const verb = RISK_VERB[tool.risk] ?? "Run";
+
+  if (tool.risk === "shell") {
+    const cmd = extractShellCommand(input);
+    if (cmd) return truncate(`${verb} shell via ${tool.name}: ${cmd.replace(/\s+/g, " ").trim()}`, MAX_EFFECT_CHARS);
+  }
+
+  const head = `${verb} ${tool.name}`;
+  if (input === null || input === undefined) return head;
+  if (typeof input !== "object") return truncate(`${head}: ${compactValue(input, MAX_EFFECT_CHARS)}`, MAX_EFFECT_CHARS);
+
+  const entries = Object.entries(input as Record<string, unknown>).filter(([, v]) => v !== undefined && v !== null && v !== "");
+  if (!entries.length) return head;
+
+  const budgetPerField = Math.max(16, Math.floor((MAX_EFFECT_CHARS - head.length - 4) / Math.min(entries.length, 4)));
+  const parts: string[] = [];
+  for (const [k, v] of entries.slice(0, 4)) {
+    const shown = SECRET_KEY.test(k) ? "•••" : compactValue(v, budgetPerField);
+    parts.push(`${k}=${/[\s=]/.test(shown) ? JSON.stringify(shown) : shown}`);
+  }
+  if (entries.length > 4) parts.push(`+${entries.length - 4} more`);
+  return truncate(`${head} → ${parts.join(" ")}`, MAX_EFFECT_CHARS);
+}

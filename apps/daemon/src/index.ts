@@ -8,6 +8,7 @@ import { startBriefingScheduler } from "./modules/briefing";
 import { scanProjects } from "./orchestrator/projects";
 import { app, websocket } from "./server/app";
 import { log } from "./util/log";
+import { bootMk2, shutdownMk2 } from "./mk2/boot";
 
 // --- boot sequence -------------------------------------------------------
 ensureDirs();
@@ -26,8 +27,11 @@ if (repo.listProjects().length === 0) {
 // Resume any queued jobs left from a previous run.
 queue.tick();
 
-// Morning briefing scheduler (configurable hour).
+// Morning briefing scheduler (configurable hour) — Mark II's pulse engine may take this over.
 startBriefingScheduler();
+
+// Mark II: connectors, agent runtime, memory, channels, protocols, pulse.
+bootMk2().catch((e) => log("mk2 boot failed:", (e as Error).message));
 
 const server = Bun.serve({
   port: PORT,
@@ -48,8 +52,16 @@ function shutdown(sig: string) {
   log(`received ${sig}, shutting down`);
   try {
     queue.abortAll(); // signal running Claude Code subprocesses to stop
-    server.stop(true);
-    sqlite.close();
+    shutdownMk2().finally(() => {
+      try {
+        server.stop(true);
+        sqlite.close();
+      } catch {
+        /* ignore */
+      }
+      process.exit(0);
+    });
+    return;
   } catch {
     /* ignore */
   }

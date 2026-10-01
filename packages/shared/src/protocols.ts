@@ -1,0 +1,148 @@
+import { z } from "zod";
+
+// Wire shapes for Protocols — crafted solutions (MK2-SPEC §8, `/api/protocols/*`).
+
+export const ProtocolKind = z.enum(["toolchain", "script"]);
+export type ProtocolKind = z.infer<typeof ProtocolKind>;
+
+export const ProtocolPolicy = z.enum(["ask", "auto"]);
+export type ProtocolPolicy = z.infer<typeof ProtocolPolicy>;
+
+export const ProtocolStatus = z.enum(["draft", "active", "paused", "archived"]);
+export type ProtocolStatus = z.infer<typeof ProtocolStatus>;
+
+export const ProtocolCreatedBy = z.enum(["agent", "user"]);
+export type ProtocolCreatedBy = z.infer<typeof ProtocolCreatedBy>;
+
+/** A tool step. `input` values may use `{{steps.<id>.output}}`, `{{event.*}}`, `{{now}}`. */
+export const ProtocolToolStep = z.object({
+  id: z.string().min(1),
+  tool: z.string().min(1),
+  input: z.record(z.unknown()).default({}),
+  onError: z.enum(["stop", "continue"]).default("stop"),
+  /** Shown in the debrief card. */
+  note: z.string().optional(),
+});
+export type ProtocolToolStep = z.infer<typeof ProtocolToolStep>;
+
+/** A bounded sub-turn of the agent with the full registry (max 10 tool iterations). */
+export const ProtocolAgentStep = z.object({
+  id: z.string().min(1),
+  agent: z.object({ goal: z.string().min(1), maxIterations: z.number().int().min(1).max(10).optional() }),
+  onError: z.enum(["stop", "continue"]).default("stop"),
+  note: z.string().optional(),
+});
+export type ProtocolAgentStep = z.infer<typeof ProtocolAgentStep>;
+
+export const ProtocolStep = z.union([ProtocolToolStep, ProtocolAgentStep]);
+export type ProtocolStep = z.infer<typeof ProtocolStep>;
+
+export const ToolchainDefinition = z.object({
+  kind: z.literal("toolchain"),
+  steps: z.array(ProtocolStep).min(1),
+});
+export type ToolchainDefinition = z.infer<typeof ToolchainDefinition>;
+
+export const ScriptDefinition = z.object({
+  kind: z.literal("script"),
+  /** TypeScript source written to ~/.jarvis2/protocols/<id>/index.ts. */
+  source: z.string().min(1),
+  /** Default 10 minutes. */
+  timeoutMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
+});
+export type ScriptDefinition = z.infer<typeof ScriptDefinition>;
+
+export const ProtocolDefinition = z.discriminatedUnion("kind", [ToolchainDefinition, ScriptDefinition]);
+export type ProtocolDefinition = z.infer<typeof ProtocolDefinition>;
+
+export const ProtocolTrigger = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("manual") }),
+  /** 5-field cron expression evaluated in the user's timezone. */
+  z.object({ type: z.literal("cron"), expr: z.string().min(9) }),
+  /** Fires on bus events; `filter` is matched against `event.data` by shallow equality. */
+  z.object({
+    type: z.literal("event"),
+    eventType: z.string().min(1),
+    filter: z.record(z.unknown()).optional(),
+  }),
+  z.object({ type: z.literal("interval"), everyMs: z.number().int().min(60_000) }),
+]);
+export type ProtocolTrigger = z.infer<typeof ProtocolTrigger>;
+
+export const Protocol = z.object({
+  id: z.string(),
+  name: z.string(),
+  goal: z.string(),
+  kind: ProtocolKind,
+  definition: ProtocolDefinition,
+  trigger: ProtocolTrigger,
+  policy: ProtocolPolicy,
+  status: ProtocolStatus,
+  createdBy: ProtocolCreatedBy,
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  lastRunAt: z.number().nullable(),
+  runCount: z.number(),
+});
+export type Protocol = z.infer<typeof Protocol>;
+
+export const CreateProtocolRequest = z.object({
+  name: z.string().min(1).max(120),
+  goal: z.string().max(2000).default(""),
+  definition: ProtocolDefinition,
+  trigger: ProtocolTrigger.default({ type: "manual" }),
+  policy: ProtocolPolicy.default("ask"),
+  status: ProtocolStatus.default("draft"),
+  createdBy: ProtocolCreatedBy.default("user"),
+});
+export type CreateProtocolRequest = z.infer<typeof CreateProtocolRequest>;
+
+export const UpdateProtocolRequest = CreateProtocolRequest.partial();
+export type UpdateProtocolRequest = z.infer<typeof UpdateProtocolRequest>;
+
+export const ProtocolRunStatus = z.enum(["queued", "running", "succeeded", "failed", "cancelled"]);
+export type ProtocolRunStatus = z.infer<typeof ProtocolRunStatus>;
+
+export const ProtocolRunLogEntry = z.object({
+  at: z.number(),
+  level: z.enum(["debug", "info", "warn", "error"]),
+  message: z.string(),
+  /** Step id for toolchain runs. */
+  step: z.string().optional(),
+  data: z.unknown().optional(),
+});
+export type ProtocolRunLogEntry = z.infer<typeof ProtocolRunLogEntry>;
+
+export const ProtocolRun = z.object({
+  id: z.string(),
+  protocolId: z.string(),
+  status: ProtocolRunStatus,
+  /** "manual" | "cron" | "event:<type>" | "interval" | "agent" */
+  trigger: z.string(),
+  startedAt: z.number().nullable(),
+  finishedAt: z.number().nullable(),
+  log: z.array(ProtocolRunLogEntry),
+  outputText: z.string().nullable(),
+  error: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type ProtocolRun = z.infer<typeof ProtocolRun>;
+
+/** `POST /api/protocols/:id/dry-run` response: resolved step plan, no execution. */
+export const ProtocolDryRun = z.object({
+  protocolId: z.string(),
+  steps: z.array(
+    z.object({
+      id: z.string(),
+      tool: z.string().optional(),
+      agentGoal: z.string().optional(),
+      resolvedInput: z.unknown(),
+      risk: z.string().optional(),
+      policy: z.string().optional(),
+    }),
+  ),
+});
+export type ProtocolDryRun = z.infer<typeof ProtocolDryRun>;
+
+/** WS `global` kind for run state changes. */
+export const PROTOCOL_RUN_GLOBAL_KIND = "protocol_run" as const;

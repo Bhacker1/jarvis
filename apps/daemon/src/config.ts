@@ -7,7 +7,7 @@ export const HOME = os.homedir();
 
 /** Runtime data lives OUTSIDE the repo so it survives reinstalls. */
 export const DATA_DIR = process.env.JARVIS_DATA_DIR || path.join(HOME, ".jarvis2");
-export const DB_PATH = path.join(DATA_DIR, "jarvis.db");
+export const DB_PATH = process.env.JARVIS_DB_PATH || path.join(DATA_DIR, "jarvis.db"); // ":memory:" for tests
 export const WORKTREES_DIR = path.join(DATA_DIR, "worktrees");
 export const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 export const LOG_DIR = path.join(DATA_DIR, "logs");

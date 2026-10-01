@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { PermissionMode } from "./jobs";
+import { ProviderInfo } from "./agent";
 
 export const CreateJobRequest = z.object({
   projectId: z.string(),
@@ -32,6 +33,13 @@ export const SystemInfo = z.object({
   queuedJobs: z.number(),
   tailscaleUrl: z.string().nullable(),
   dataDir: z.string(),
+  // ---- Mark II (optional so Mark I clients keep compiling) ----
+  /** Active model provider and whether it is usable. */
+  provider: ProviderInfo.optional(),
+  connectorsReady: z.number().optional(),
+  connectorsTotal: z.number().optional(),
+  pendingApprovals: z.number().optional(),
+  mk2Version: z.string().optional(),
 });
 export type SystemInfo = z.infer<typeof SystemInfo>;
 
