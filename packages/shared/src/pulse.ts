@@ -67,6 +67,12 @@ export const PulseFeed = z.object({
   pendingEvents: z.array(JarvisEvent),
   quiet: z.boolean(),
   nextHeartbeatAt: z.number().nullable(),
+  // --- appended by the pulse engine (MK2-API `/api/pulse/feed`) ---
+  /** Recent events, handled and unhandled, newest first. */
+  events: z.array(JarvisEvent).optional(),
+  sources: z.array(PulseSourceStatus).optional(),
+  /** Active snooze/quiet-window end (epoch ms) or null. */
+  quietUntil: z.number().nullable().optional(),
 });
 export type PulseFeed = z.infer<typeof PulseFeed>;
 

@@ -1,0 +1,317 @@
+// Pure reducer: folds the AgentTurnEvent stream on WS channel `agent:<id>`
+// (persisted replay + live) into the transcript the JARVIS page renders.
+// No React here so it can be unit-tested with plain `bun test`.
+import type { AgentTurnEvent, Approval, ApprovalStatus, JobEvent } from "@jarvis/shared";
+
+export type ToolChipStatus = "running" | "ok" | "error";
+
+export interface ToolChip {
+  toolUseId: string;
+  name: string;
+  input?: unknown;
+  status: ToolChipStatus;
+  summary?: string;
+  durationMs?: number;
+  startedAt: number;
+}
+
+export type TranscriptItem =
+  | { kind: "user"; id: string; text: string; at: number; pending?: boolean }
+  | {
+      kind: "assistant";
+      id: string;
+      text: string;
+      at: number;
+      streaming: boolean;
+      tools: ToolChip[];
+      /** Order-preserving list of things that happened inside the turn, in
+       *  sequence (chips/approvals/debriefs interleave with the text). */
+      thinking?: string;
+      status?: "succeeded" | "failed" | "cancelled" | "refused";
+      error?: string;
+      usage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number };
+    }
+  | { kind: "approval"; id: string; approval: Approval; at: number }
+  | { kind: "debrief"; id: string; protocolId: string; at: number }
+  | { kind: "error"; id: string; message: string; at: number };
+
+export interface TranscriptState {
+  items: TranscriptItem[];
+  /** True while a turn is in flight (turn_start seen without turn_end). */
+  busy: boolean;
+  /** Id of the assistant item currently receiving deltas, if any. */
+  inFlightId: string | null;
+  /** Highest seq folded so far. */
+  lastSeq: number;
+  /** Last completed assistant text (for voice output). */
+  lastFinalText: string | null;
+  /** Monotonic counter for ids of items created from events without one. */
+  counter: number;
+}
+
+export const EMPTY_TRANSCRIPT: TranscriptState = {
+  items: [],
+  busy: false,
+  inFlightId: null,
+  lastSeq: 0,
+  lastFinalText: null,
+  counter: 0,
+};
+
+function nextId(st: TranscriptState, prefix: string): [string, TranscriptState] {
+  const counter = st.counter + 1;
+  return [`${prefix}-${counter}`, { ...st, counter }];
+}
+
+function findAssistant(items: TranscriptItem[], id: string | null) {
+  if (!id) return -1;
+  return items.findIndex((it) => it.kind === "assistant" && it.id === id);
+}
+
+/** Ensure there is an in-flight assistant bubble; create one if missing. */
+function ensureInFlight(st: TranscriptState, at: number): [TranscriptState, number] {
+  let idx = findAssistant(st.items, st.inFlightId);
+  if (idx !== -1) return [st, idx];
+  const [id, s2] = nextId(st, "a");
+  const item: TranscriptItem = { kind: "assistant", id, text: "", at, streaming: true, tools: [] };
+  const items = [...s2.items, item];
+  return [{ ...s2, items, inFlightId: id, busy: true }, items.length - 1];
+}
+
+function updateAssistant(
+  st: TranscriptState,
+  idx: number,
+  patch: (a: Extract<TranscriptItem, { kind: "assistant" }>) => Extract<TranscriptItem, { kind: "assistant" }>,
+): TranscriptState {
+  const items = st.items.slice();
+  const cur = items[idx];
+  if (!cur || cur.kind !== "assistant") return st;
+  items[idx] = patch(cur);
+  return { ...st, items };
+}
+
+/** Fold one event. `at` is the envelope timestamp; `seq` the envelope seq. */
+export function reduceTurnEvent(
+  st: TranscriptState,
+  ev: AgentTurnEvent,
+  meta: { seq?: number; at?: number } = {},
+): TranscriptState {
+  const at = meta.at ?? Date.now();
+  const seq = meta.seq ?? st.lastSeq + 1;
+  if (seq <= st.lastSeq && meta.seq !== undefined) return st; // already folded
+  st = { ...st, lastSeq: Math.max(st.lastSeq, seq) };
+
+  switch (ev.type) {
+    case "user_message": {
+      // Replace a matching optimistic pending user bubble if present.
+      const pendingIdx = st.items.findIndex((it) => it.kind === "user" && it.pending && it.text === ev.text);
+      const [id, s2] = nextId(st, "u");
+      const item: TranscriptItem = { kind: "user", id, text: ev.text, at: ev.createdAt ?? at };
+      if (pendingIdx !== -1) {
+        const items = s2.items.slice();
+        items[pendingIdx] = item;
+        return { ...s2, items };
+      }
+      // A new user message closes any dangling in-flight bubble from history replay.
+      let s3 = s2;
+      const dangling = findAssistant(s3.items, s3.inFlightId);
+      if (dangling !== -1 && !s3.busy) {
+        s3 = updateAssistant(s3, dangling, (a) => ({ ...a, streaming: false }));
+        s3 = { ...s3, inFlightId: null };
+      }
+      return { ...s3, items: [...s3.items, item] };
+    }
+
+    case "turn_start": {
+      // Close any previous in-flight bubble, then open a fresh one lazily on first delta.
+      let s2 = st;
+      const prev = findAssistant(s2.items, s2.inFlightId);
+      if (prev !== -1) s2 = updateAssistant(s2, prev, (a) => ({ ...a, streaming: false }));
+      // Mark pending user bubbles as sent.
+      const items = s2.items.map((it) => (it.kind === "user" && it.pending ? { ...it, pending: false } : it));
+      return { ...s2, items, inFlightId: null, busy: true };
+    }
+
+    case "text_delta": {
+      const [s2, idx] = ensureInFlight(st, at);
+      return updateAssistant(s2, idx, (a) => ({ ...a, text: a.text + ev.text }));
+    }
+
+    case "thinking": {
+      const [s2, idx] = ensureInFlight(st, at);
+      return updateAssistant(s2, idx, (a) => ({ ...a, thinking: (a.thinking ?? "") + ev.text }));
+    }
+
+    case "tool_use_start": {
+      const [s2, idx] = ensureInFlight(st, at);
+      return updateAssistant(s2, idx, (a) => {
+        if (a.tools.some((t) => t.toolUseId === ev.toolUseId)) return a;
+        return {
+          ...a,
+          tools: [...a.tools, { toolUseId: ev.toolUseId, name: ev.name, input: ev.input, status: "running", startedAt: at }],
+        };
+      });
+    }
+
+    case "tool_result": {
+      const [s2, idx] = ensureInFlight(st, at);
+      return updateAssistant(s2, idx, (a) => {
+        const tools = a.tools.slice();
+        const ti = tools.findIndex((t) => t.toolUseId === ev.toolUseId);
+        const patch: ToolChip = {
+          toolUseId: ev.toolUseId,
+          name: ev.name,
+          status: ev.isError ? "error" : "ok",
+          summary: ev.summary,
+          durationMs: ev.durationMs,
+          startedAt: ti !== -1 ? tools[ti].startedAt : at - ev.durationMs,
+          input: ti !== -1 ? tools[ti].input : undefined,
+        };
+        if (ti !== -1) tools[ti] = patch;
+        else tools.push(patch);
+        return { ...a, tools };
+      });
+    }
+
+    case "approval_required": {
+      // Close text so the card renders after what was said so far; a fresh
+      // bubble reopens on the next delta (same turn, new id).
+      let s2 = st;
+      const idx = findAssistant(s2.items, s2.inFlightId);
+      if (idx !== -1 && s2.items[idx].kind === "assistant" && (s2.items[idx] as any).text) {
+        s2 = updateAssistant(s2, idx, (a) => ({ ...a, streaming: false }));
+        s2 = { ...s2, inFlightId: null };
+      }
+      const existing = s2.items.findIndex((it) => it.kind === "approval" && it.approval.id === ev.approval.id);
+      if (existing !== -1) {
+        const items = s2.items.slice();
+        items[existing] = { kind: "approval", id: ev.approval.id, approval: ev.approval, at };
+        return { ...s2, items };
+      }
+      return { ...s2, busy: true, items: [...s2.items, { kind: "approval", id: ev.approval.id, approval: ev.approval, at }] };
+    }
+
+    case "approval_resolved": {
+      const items = st.items.map((it) =>
+        it.kind === "approval" && it.approval.id === ev.approvalId
+          ? { ...it, approval: { ...it.approval, status: ev.status as ApprovalStatus, resolvedAt: at } }
+          : it,
+      );
+      return { ...st, items };
+    }
+
+    case "protocol_debrief": {
+      let s2 = st;
+      const idx = findAssistant(s2.items, s2.inFlightId);
+      if (idx !== -1 && (s2.items[idx] as any).text) {
+        s2 = updateAssistant(s2, idx, (a) => ({ ...a, streaming: false }));
+        s2 = { ...s2, inFlightId: null };
+      }
+      if (s2.items.some((it) => it.kind === "debrief" && it.protocolId === ev.protocolId)) return s2;
+      const [id, s3] = nextId(s2, "d");
+      return { ...s3, items: [...s3.items, { kind: "debrief", id, protocolId: ev.protocolId, at }] };
+    }
+
+    case "usage": {
+      const idx = findAssistant(st.items, st.inFlightId);
+      if (idx === -1) return st;
+      return updateAssistant(st, idx, (a) => ({
+        ...a,
+        usage: {
+          inputTokens: (a.usage?.inputTokens ?? 0) + ev.inputTokens,
+          outputTokens: (a.usage?.outputTokens ?? 0) + ev.outputTokens,
+          cacheReadTokens: (a.usage?.cacheReadTokens ?? 0) + ev.cacheReadTokens,
+          cacheWriteTokens: (a.usage?.cacheWriteTokens ?? 0) + ev.cacheWriteTokens,
+          costUsd: ev.costUsd !== undefined ? (a.usage?.costUsd ?? 0) + ev.costUsd : a.usage?.costUsd,
+        },
+      }));
+    }
+
+    case "assistant_message": {
+      // Finalises the in-flight bubble (live) or appends a historical one (replay).
+      const idx = findAssistant(st.items, st.inFlightId);
+      if (idx !== -1 && st.busy) {
+        const s2 = updateAssistant(st, idx, (a) => ({
+          ...a,
+          text: ev.text || a.text,
+          streaming: false,
+          at: ev.createdAt ?? a.at,
+        }));
+        return { ...s2, inFlightId: null, lastFinalText: ev.text || (s2.items[idx] as any).text || null };
+      }
+      // Replay of history (not busy): if there's a streaming bubble without text
+      // (e.g. tool chips only) attach; otherwise append a complete message.
+      if (idx !== -1 && !(st.items[idx] as any).text) {
+        const s2 = updateAssistant(st, idx, (a) => ({ ...a, text: ev.text, streaming: false, at: ev.createdAt ?? a.at }));
+        return { ...s2, inFlightId: null, lastFinalText: ev.text };
+      }
+      const [id, s2] = nextId(st, "a");
+      return {
+        ...s2,
+        inFlightId: null,
+        lastFinalText: ev.text,
+        items: [...s2.items, { kind: "assistant", id, text: ev.text, at: ev.createdAt ?? at, streaming: false, tools: [] }],
+      };
+    }
+
+    case "error": {
+      const idx = findAssistant(st.items, st.inFlightId);
+      if (idx !== -1) {
+        return updateAssistant(st, idx, (a) => ({ ...a, error: ev.message }));
+      }
+      const [id, s2] = nextId(st, "e");
+      return { ...s2, items: [...s2.items, { kind: "error", id, message: ev.message, at }] };
+    }
+
+    case "turn_end": {
+      let s2 = st;
+      const idx = findAssistant(s2.items, s2.inFlightId);
+      if (idx !== -1) {
+        s2 = updateAssistant(s2, idx, (a) => ({ ...a, streaming: false, status: ev.status }));
+        if (!s2.lastFinalText) s2 = { ...s2, lastFinalText: (s2.items[idx] as any).text || null };
+      } else {
+        // Attach the status to the most recent assistant item for the pill.
+        for (let i = s2.items.length - 1; i >= 0; i--) {
+          if (s2.items[i].kind === "assistant") {
+            s2 = updateAssistant(s2, i, (a) => ({ ...a, streaming: false, status: a.status ?? ev.status }));
+            break;
+          }
+        }
+      }
+      // Pending user bubbles are settled either way.
+      const items = s2.items.map((it) => (it.kind === "user" && it.pending ? { ...it, pending: false } : it));
+      return { ...s2, items, inFlightId: null, busy: false };
+    }
+
+    default:
+      return st;
+  }
+}
+
+/** Fold a raw WS JobEvent (envelope) — `type`/`payload` carry the AgentTurnEvent.
+ *  Tolerates both `{type, payload:{...}}` and `payload.type` shapes. */
+export function reduceJobEvent(st: TranscriptState, e: JobEvent): TranscriptState {
+  const payload = (e.payload ?? {}) as Record<string, unknown>;
+  const type = (e.type as string) || (payload.type as string);
+  if (!type) return st;
+  const ev = { ...payload, type } as AgentTurnEvent;
+  return reduceTurnEvent(st, ev, { seq: e.seq, at: e.at });
+}
+
+/** Fold a whole (ordered) event list into a fresh state. */
+export function buildTranscript(events: JobEvent[]): TranscriptState {
+  let st = EMPTY_TRANSCRIPT;
+  for (const e of events) st = reduceJobEvent(st, e);
+  return st;
+}
+
+/** Add an optimistic user bubble before the daemon echoes it back. */
+export function addPendingUser(st: TranscriptState, text: string, at = Date.now()): TranscriptState {
+  const [id, s2] = nextId(st, "u");
+  return { ...s2, busy: true, items: [...s2.items, { kind: "user", id, text, at, pending: true }] };
+}
+
+/** Pending approvals currently visible in the transcript. */
+export function pendingApprovals(st: TranscriptState): Approval[] {
+  return st.items.flatMap((it) => (it.kind === "approval" && it.approval.status === "pending" ? [it.approval] : []));
+}

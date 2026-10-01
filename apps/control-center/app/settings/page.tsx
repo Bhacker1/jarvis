@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { enablePush } from "@/lib/push";
 import { Card, PageTitle, Button, Input, Select, Label, Badge } from "@/components/ui";
 import { gb } from "@/lib/format";
+import { Mk2SettingsSections } from "@/components/Mk2Settings";
 
 const MODELS = [
   { value: "", label: "Default (inherit)" },
@@ -71,9 +72,12 @@ export default function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-2xl">
-      <PageTitle title="Settings" subtitle="System, notifications, and remote access." />
+      <PageTitle title="Settings" subtitle="Provider, persona, pulse, safety — plus system, notifications and remote access." />
 
       <div className="flex flex-col gap-5">
+        {/* Mark II */}
+        <Mk2SettingsSections />
+
         {/* System */}
         <Card>
           <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">

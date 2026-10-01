@@ -1,0 +1,165 @@
+import { describe, expect, test } from "bun:test";
+import type { JobEvent, Approval } from "@jarvis/shared";
+import {
+  EMPTY_TRANSCRIPT,
+  reduceTurnEvent,
+  reduceJobEvent,
+  buildTranscript,
+  addPendingUser,
+  pendingApprovals,
+} from "../transcript";
+
+let seq = 0;
+function ev(type: string, payload: Record<string, unknown> = {}, at = 1_000 + seq): JobEvent {
+  seq++;
+  return { seq, jobId: "agent:main", type: type as JobEvent["type"], payload, at };
+}
+
+const approval: Approval = {
+  id: "ap1",
+  code: "7K2F",
+  toolName: "gmail_send",
+  input: { to: "x@y.z" },
+  effect: "Send an email to x@y.z",
+  risk: "send",
+  actor: { kind: "agent", conversationId: "main", turnId: "t1" },
+  status: "pending",
+  createdAt: 1,
+  expiresAt: 2,
+};
+
+describe("transcript reducer", () => {
+  test("replay: user_message + assistant_message become settled bubbles", () => {
+    seq = 0;
+    const st = buildTranscript([
+      ev("user_message", { text: "hello", createdAt: 10 }),
+      ev("assistant_message", { text: "Good evening, sir.", createdAt: 11 }),
+      ev("user_message", { text: "status?", createdAt: 12 }),
+      ev("assistant_message", { text: "All systems nominal.", createdAt: 13 }),
+    ]);
+    expect(st.busy).toBe(false);
+    expect(st.items.map((i) => i.kind)).toEqual(["user", "assistant", "user", "assistant"]);
+    const a = st.items[1];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.streaming).toBe(false);
+    expect(a.text).toBe("Good evening, sir.");
+    expect(a.at).toBe(11);
+    expect(st.lastSeq).toBe(4);
+  });
+
+  test("live: deltas accumulate into one bubble; assistant_message finalises; turn_end clears busy", () => {
+    seq = 0;
+    let st = addPendingUser(EMPTY_TRANSCRIPT, "hi");
+    expect(st.busy).toBe(true);
+    st = reduceJobEvent(st, ev("user_message", { text: "hi" }));
+    // the optimistic bubble was replaced, not duplicated
+    expect(st.items.filter((i) => i.kind === "user").length).toBe(1);
+    st = reduceJobEvent(st, ev("turn_start", { turnId: "t1" }));
+    st = reduceJobEvent(st, ev("text_delta", { text: "As " }));
+    st = reduceJobEvent(st, ev("text_delta", { text: "you wish." }));
+    expect(st.items.length).toBe(2);
+    const a1 = st.items[1];
+    if (a1.kind !== "assistant") throw new Error();
+    expect(a1.streaming).toBe(true);
+    expect(a1.text).toBe("As you wish.");
+    st = reduceJobEvent(st, ev("assistant_message", { text: "As you wish." }));
+    st = reduceJobEvent(st, ev("turn_end", { status: "succeeded" }));
+    expect(st.busy).toBe(false);
+    expect(st.inFlightId).toBeNull();
+    expect(st.lastFinalText).toBe("As you wish.");
+    const a2 = st.items[1];
+    if (a2.kind !== "assistant") throw new Error();
+    expect(a2.streaming).toBe(false);
+    expect(a2.status).toBe("succeeded");
+    expect(st.items.length).toBe(2);
+  });
+
+  test("tool chips: start → running, result → ok/error with summary", () => {
+    seq = 0;
+    let st = reduceJobEvent(EMPTY_TRANSCRIPT, ev("turn_start", { turnId: "t" }));
+    st = reduceJobEvent(st, ev("tool_use_start", { toolUseId: "tu1", name: "list_tasks", input: {} }));
+    st = reduceJobEvent(st, ev("tool_use_start", { toolUseId: "tu2", name: "run_command", input: { cmd: "ls" } }));
+    let a = st.items[0];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.tools.map((t) => t.status)).toEqual(["running", "running"]);
+    st = reduceJobEvent(st, ev("tool_result", { toolUseId: "tu1", name: "list_tasks", summary: "3 tasks", isError: false, durationMs: 12 }));
+    st = reduceJobEvent(st, ev("tool_result", { toolUseId: "tu2", name: "run_command", summary: "denied", isError: true, durationMs: 1 }));
+    a = st.items[0];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.tools[0]).toMatchObject({ status: "ok", summary: "3 tasks", durationMs: 12, input: {} });
+    expect(a.tools[1]).toMatchObject({ status: "error", summary: "denied" });
+    // duplicate tool_use_start is ignored
+    st = reduceJobEvent(st, ev("tool_use_start", { toolUseId: "tu1", name: "list_tasks", input: {} }));
+    a = st.items[0];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.tools.length).toBe(2);
+  });
+
+  test("approval card appears inline after the text so far and resolves in place", () => {
+    seq = 0;
+    let st = reduceJobEvent(EMPTY_TRANSCRIPT, ev("turn_start", { turnId: "t" }));
+    st = reduceJobEvent(st, ev("text_delta", { text: "I'll need your go-ahead." }));
+    st = reduceJobEvent(st, ev("approval_required", { approval }));
+    expect(st.items.map((i) => i.kind)).toEqual(["assistant", "approval"]);
+    expect(pendingApprovals(st).map((a) => a.id)).toEqual(["ap1"]);
+    expect(st.busy).toBe(true);
+    st = reduceJobEvent(st, ev("approval_resolved", { approvalId: "ap1", status: "approved" }));
+    expect(pendingApprovals(st)).toEqual([]);
+    const card = st.items[1];
+    if (card.kind !== "approval") throw new Error();
+    expect(card.approval.status).toBe("approved");
+    // text after the approval opens a NEW bubble
+    st = reduceJobEvent(st, ev("text_delta", { text: "Sent." }));
+    expect(st.items.map((i) => i.kind)).toEqual(["assistant", "approval", "assistant"]);
+    st = reduceJobEvent(st, ev("assistant_message", { text: "Sent." }));
+    st = reduceJobEvent(st, ev("turn_end", { status: "succeeded" }));
+    expect(st.busy).toBe(false);
+    const last = st.items[2];
+    if (last.kind !== "assistant") throw new Error();
+    expect(last.text).toBe("Sent.");
+  });
+
+  test("protocol_debrief yields a debrief card once per protocol", () => {
+    seq = 0;
+    let st = reduceJobEvent(EMPTY_TRANSCRIPT, ev("turn_start", { turnId: "t" }));
+    st = reduceJobEvent(st, ev("protocol_debrief", { protocolId: "p1" }));
+    st = reduceJobEvent(st, ev("protocol_debrief", { protocolId: "p1" }));
+    expect(st.items.filter((i) => i.kind === "debrief").length).toBe(1);
+    expect(st.items[0]).toMatchObject({ kind: "debrief", protocolId: "p1" });
+  });
+
+  test("error attaches to the in-flight bubble or stands alone; failed turn_end sets status", () => {
+    seq = 0;
+    let st = reduceJobEvent(EMPTY_TRANSCRIPT, ev("turn_start", { turnId: "t" }));
+    st = reduceJobEvent(st, ev("text_delta", { text: "Working" }));
+    st = reduceJobEvent(st, ev("error", { message: "rate limited" }));
+    st = reduceJobEvent(st, ev("turn_end", { status: "failed" }));
+    const a = st.items[0];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.error).toBe("rate limited");
+    expect(a.status).toBe("failed");
+    expect(st.busy).toBe(false);
+
+    const lone = reduceJobEvent(EMPTY_TRANSCRIPT, ev("error", { message: "boom" }));
+    expect(lone.items[0]).toMatchObject({ kind: "error", message: "boom" });
+  });
+
+  test("duplicate seqs are ignored (idempotent replay)", () => {
+    const e = { seq: 5, jobId: "agent:main", type: "text_delta" as const, payload: { text: "x" }, at: 1 } as unknown as JobEvent;
+    let st = reduceJobEvent(EMPTY_TRANSCRIPT, e);
+    st = reduceJobEvent(st, e);
+    const a = st.items[0];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.text).toBe("x");
+  });
+
+  test("usage accumulates across iterations of one turn", () => {
+    let st = reduceTurnEvent(EMPTY_TRANSCRIPT, { type: "turn_start", turnId: "t" });
+    st = reduceTurnEvent(st, { type: "text_delta", text: "a" });
+    st = reduceTurnEvent(st, { type: "usage", inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.01 });
+    st = reduceTurnEvent(st, { type: "usage", inputTokens: 20, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 0, costUsd: 0.02 });
+    const a = st.items[0];
+    if (a.kind !== "assistant") throw new Error();
+    expect(a.usage).toEqual({ inputTokens: 30, outputTokens: 10, cacheReadTokens: 100, cacheWriteTokens: 0, costUsd: 0.03 });
+  });
+});

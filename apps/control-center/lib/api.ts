@@ -14,6 +14,40 @@ import type {
   CalendarEvent,
   Briefing,
   HealthSummary,
+  // Mark II
+  AgentConversation,
+  AgentMessage,
+  AgentImageAttachment,
+  ProviderInfo,
+  Approval,
+  ToolCallRecord,
+  PolicyDecision,
+  ToolRisk,
+  Memory,
+  MemoryKind,
+  MemoryProfile,
+  MemoryStats,
+  CreateMemoryRequest,
+  UpdateMemoryRequest,
+  PulseFeed,
+  Pulse,
+  JarvisEvent,
+  Protocol,
+  ProtocolRun,
+  ProtocolDryRun,
+  ProtocolStatus,
+  CreateProtocolRequest,
+  UpdateProtocolRequest,
+  ConnectorInfoFull,
+  ConnectorCategorySummary,
+  SelfTestResult,
+  ChannelInfoFull,
+  ChannelTestResult,
+  ConfirmPairingResult,
+  McpServerInfo,
+  McpTestResult,
+  CreateMcpServerRequest,
+  UpdateMcpServerRequest,
 } from "@jarvis/shared";
 
 // Same-origin when served by the daemon; override for `next dev`.
@@ -125,4 +159,270 @@ export const api = {
   subscribePush: (b: { endpoint: string; keys: { p256dh: string; auth: string }; deviceLabel?: string }) =>
     http("/api/push/subscribe", { method: "POST", body: JSON.stringify(b) }),
   testPush: () => http("/api/push/test", { method: "POST" }),
+
+  // =========================================================================
+  // Mark II — coded strictly against docs/MK2-API.md + @jarvis/shared.
+  // =========================================================================
+
+  // ---- /api/agent ---------------------------------------------------------
+  agentConversations: () => http<AgentConversation[]>("/api/agent/conversations"),
+  createAgentConversation: (title?: string) =>
+    http<AgentConversation>("/api/agent/conversations", {
+      method: "POST",
+      body: JSON.stringify(title ? { title } : {}),
+    }),
+  agentConversation: (id: string, limit = 80) =>
+    http<{ conversation: AgentConversation; messages: AgentMessage[]; busy: boolean }>(
+      `/api/agent/conversations/${encodeURIComponent(id)}?limit=${limit}`,
+    ),
+  sendAgentMessage: (id: string, text: string, images?: AgentImageAttachment[]) =>
+    http<{ turnId: string }>(`/api/agent/conversations/${encodeURIComponent(id)}/message`, {
+      method: "POST",
+      body: JSON.stringify(images && images.length ? { text, images } : { text }),
+    }),
+  cancelAgentTurn: (id: string) =>
+    http<{ ok: boolean }>(`/api/agent/conversations/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  renameAgentConversation: (id: string, title: string) =>
+    http<AgentConversation>(`/api/agent/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  deleteAgentConversation: (id: string) =>
+    http<{ ok: boolean }>(`/api/agent/conversations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  agentProvider: () => http<ProviderInfo>("/api/agent/provider"),
+  testAgentProvider: () =>
+    http<{ ok: boolean; detail: string; latencyMs?: number }>("/api/agent/provider/test", { method: "POST" }),
+
+  // ---- /api/tools ---------------------------------------------------------
+  tools: () => http<{ tools: ToolRow[] }>("/api/tools"),
+  setToolPolicy: (name: string, policy: PolicyDecision | null) =>
+    http<ToolRow>(`/api/tools/${encodeURIComponent(name)}/policy`, {
+      method: "PUT",
+      body: JSON.stringify({ policy }),
+    }),
+  callTool: (name: string, input: unknown, channel?: string) =>
+    http<ToolCallResponse>("/api/tools/call", {
+      method: "POST",
+      body: JSON.stringify({ name, input, channel }),
+    }),
+  toolCalls: (opts: { limit?: number; toolName?: string; errorsOnly?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.limit) q.set("limit", String(opts.limit));
+    if (opts.toolName) q.set("toolName", opts.toolName);
+    if (opts.errorsOnly) q.set("errorsOnly", "1");
+    const qs = q.toString();
+    return http<ToolCallRecord[]>(`/api/tools/calls${qs ? `?${qs}` : ""}`);
+  },
+
+  // ---- /api/approvals -----------------------------------------------------
+  approvals: () => http<{ pending: Approval[]; recent: Approval[] }>("/api/approvals"),
+  resolveApproval: (idOrCode: string, decision: "approve" | "deny") =>
+    http<Approval>(`/api/approvals/${encodeURIComponent(idOrCode)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ decision, via: "web" }),
+    }),
+
+  // ---- /api/memory --------------------------------------------------------
+  memories: (opts: { q?: string; kind?: MemoryKind | ""; limit?: number; includeArchived?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.q) q.set("q", opts.q);
+    if (opts.kind) q.set("kind", opts.kind);
+    if (opts.limit) q.set("limit", String(opts.limit));
+    if (opts.includeArchived) q.set("includeArchived", "1");
+    const qs = q.toString();
+    return http<Memory[]>(`/api/memory${qs ? `?${qs}` : ""}`);
+  },
+  createMemory: (b: CreateMemoryRequest) => http<Memory>("/api/memory", { method: "POST", body: JSON.stringify(b) }),
+  updateMemory: (id: string, b: UpdateMemoryRequest) =>
+    http<Memory>(`/api/memory/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(b) }),
+  deleteMemory: (id: string) => http<{ ok: boolean }>(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  pinMemory: (id: string, pinned: boolean) =>
+    http<Memory>(`/api/memory/${encodeURIComponent(id)}/pin`, { method: "POST", body: JSON.stringify({ pinned }) }),
+  memoryProfile: () => http<MemoryProfile>("/api/memory/profile"),
+  updateMemoryProfile: (summary: string) =>
+    http<MemoryProfile>("/api/memory/profile", { method: "PUT", body: JSON.stringify({ summary }) }),
+  regenerateMemoryProfile: () => http<MemoryProfile>("/api/memory/profile/regenerate", { method: "POST" }),
+  memoryStats: () => http<MemoryStats>("/api/memory/stats"),
+
+  // ---- /api/pulse ---------------------------------------------------------
+  pulseFeed: (limit = 50) => http<PulseFeed>(`/api/pulse/feed?limit=${limit}`),
+  triggerPulse: () => http<{ ok: boolean; pulseId?: string }>("/api/pulse/trigger", { method: "POST" }),
+  pulseSettings: () => http<PulseSettings>("/api/pulse/settings"),
+  updatePulseSettings: (b: Partial<PulseSettings>) =>
+    http<PulseSettings>("/api/pulse/settings", { method: "PUT", body: JSON.stringify(b) }),
+  injectPulseEvent: (b: { type: string; title: string; data?: Record<string, unknown>; urgency?: "low" | "normal" | "high" }) =>
+    http<JarvisEvent>("/api/pulse/events", { method: "POST", body: JSON.stringify(b) }),
+  snoozePulse: (minutes: number) =>
+    http<{ quietUntil: number }>("/api/pulse/quiet", { method: "POST", body: JSON.stringify({ minutes }) }),
+
+  // ---- /api/protocols -----------------------------------------------------
+  protocols: () => http<Protocol[]>("/api/protocols"),
+  createProtocol: (b: CreateProtocolRequest) =>
+    http<Protocol>("/api/protocols", { method: "POST", body: JSON.stringify(b) }),
+  protocol: (id: string) => http<{ protocol: Protocol; runs: ProtocolRun[] }>(`/api/protocols/${encodeURIComponent(id)}`),
+  updateProtocol: (id: string, b: UpdateProtocolRequest) =>
+    http<Protocol>(`/api/protocols/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(b) }),
+  deleteProtocol: (id: string) =>
+    http<{ ok: boolean }>(`/api/protocols/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setProtocolStatus: (id: string, status: ProtocolStatus) =>
+    http<Protocol>(`/api/protocols/${encodeURIComponent(id)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }),
+  runProtocol: (id: string, event?: Record<string, unknown>) =>
+    http<ProtocolRun>(`/api/protocols/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+      body: JSON.stringify(event ? { event } : {}),
+    }),
+  dryRunProtocol: (id: string, event?: Record<string, unknown>) =>
+    http<ProtocolDryRun>(`/api/protocols/${encodeURIComponent(id)}/dry-run`, {
+      method: "POST",
+      body: JSON.stringify(event ? { event } : {}),
+    }),
+  protocolRuns: (limit = 50) => http<ProtocolRun[]>(`/api/protocols/runs?limit=${limit}`),
+  protocolRun: (runId: string) => http<ProtocolRun>(`/api/protocols/runs/${encodeURIComponent(runId)}`),
+  cancelProtocolRun: (runId: string) =>
+    http<{ ok: boolean }>(`/api/protocols/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" }),
+
+  // ---- /api/connectors ----------------------------------------------------
+  connectors: () => http<{ connectors: ConnectorInfoFull[] }>("/api/connectors"),
+  connector: (id: string) => http<ConnectorInfoFull>(`/api/connectors/${encodeURIComponent(id)}`),
+  setupConnector: (id: string, values: Record<string, string | number | boolean | null>) =>
+    http<ConnectorInfoFull>(`/api/connectors/${encodeURIComponent(id)}/setup`, {
+      method: "POST",
+      body: JSON.stringify({ values }),
+    }),
+  testConnector: (id: string) =>
+    http<SelfTestResult>(`/api/connectors/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  trustConnector: (id: string, trusted: boolean) =>
+    http<ConnectorInfoFull>(`/api/connectors/${encodeURIComponent(id)}/trust`, {
+      method: "POST",
+      body: JSON.stringify({ trusted }),
+    }),
+  refreshConnector: (id: string) =>
+    http<ConnectorInfoFull>(`/api/connectors/${encodeURIComponent(id)}/refresh`, { method: "POST" }),
+  connectorCategories: () => http<ConnectorCategorySummary[]>("/api/connectors/categories"),
+
+  // ---- /api/channels ------------------------------------------------------
+  channels: () => http<ChannelInfoFull[]>("/api/channels"),
+  setupChannel: (id: string, values: Record<string, string | number | boolean | null>) =>
+    http<ChannelInfoFull>(`/api/channels/${encodeURIComponent(id)}/setup`, {
+      method: "POST",
+      body: JSON.stringify({ values }),
+    }),
+  confirmPairing: (id: string, code: string, label?: string) =>
+    http<ConfirmPairingResult>(`/api/channels/${encodeURIComponent(id)}/pairings/confirm`, {
+      method: "POST",
+      body: JSON.stringify(label ? { code, label } : { code }),
+    }),
+  revokePairing: (id: string, target: string) =>
+    http<{ ok: boolean }>(`/api/channels/${encodeURIComponent(id)}/pairings/${encodeURIComponent(target)}`, {
+      method: "DELETE",
+    }),
+  testChannel: (id: string, text?: string) =>
+    http<ChannelTestResult>(`/api/channels/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+      body: JSON.stringify(text ? { text } : {}),
+    }),
+
+  // ---- /api/mcp -----------------------------------------------------------
+  mcpServers: () => http<McpServerInfo[]>("/api/mcp"),
+  createMcpServer: (b: CreateMcpServerRequest) =>
+    http<McpServerInfo & { test?: McpTestResult; tools?: McpTestResult["tools"] }>("/api/mcp", {
+      method: "POST",
+      body: JSON.stringify(b),
+    }),
+  updateMcpServer: (id: string, b: UpdateMcpServerRequest) =>
+    http<McpServerInfo>(`/api/mcp/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(b) }),
+  deleteMcpServer: (id: string) => http<{ ok: boolean }>(`/api/mcp/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testMcpServer: (id: string) => http<McpTestResult>(`/api/mcp/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  trustMcpServer: (id: string, trusted: boolean) =>
+    http<McpServerInfo>(`/api/mcp/${encodeURIComponent(id)}/trust`, {
+      method: "POST",
+      body: JSON.stringify({ trusted }),
+    }),
+
+  // ---- /api/settings (nested Mark II shape; Mark I flat keys preserved) --
+  mk2Settings: () => http<Mk2Settings>("/api/settings"),
+  updateMk2Settings: (b: Mk2SettingsUpdate) =>
+    http<Mk2Settings>("/api/settings", { method: "PUT", body: JSON.stringify(b) }),
 };
+
+// ---------------------------------------------------------------------------
+// Mark II response/request shapes that are route-local (not in @jarvis/shared).
+// ---------------------------------------------------------------------------
+
+/** `GET /api/tools` row (MK2-API `/api/tools`). */
+export interface ToolRow {
+  name: string;
+  description: string;
+  risk: ToolRisk;
+  connectorId?: string;
+  /** Effective policy after defaults + override. */
+  policy: PolicyDecision;
+  effectivePolicy?: PolicyDecision;
+  /** True when the user set an explicit override. */
+  policyOverridden?: boolean;
+  hidden?: boolean;
+  inputSchema?: Record<string, unknown>;
+}
+
+/** `POST /api/tools/call` response — ToolResult-ish. */
+export interface ToolCallResponse {
+  content: { type: string; text?: string; value?: unknown; dataBase64?: string; mediaType?: string }[];
+  isError?: boolean;
+  summary?: string;
+  approvalId?: string;
+}
+
+/** `GET/PUT /api/pulse/settings`. */
+export interface PulseSettings {
+  intervalMin: number;
+  debounceSec: number;
+  quietStart: string;
+  quietEnd: string;
+  channels: string[];
+  model: string | null;
+}
+
+export type ProviderPreferred = "auto" | "anthropic" | "claude-cli";
+export type AgentEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
+/** Nested shape of `GET /api/settings` (MK2-API). Mark I flat keys ride along. */
+export interface Mk2Settings {
+  provider: { preferred: ProviderPreferred };
+  anthropic: { hasApiKey: boolean; apiKeyLast4: string | null; apiKeySource: "env" | "secret" | null };
+  agent: { model: string; fastModel: string; effort: AgentEffort; maxIterations: number };
+  persona: { address: string };
+  voice: { enabled: boolean; voice: string };
+  pulse: PulseSettings;
+  shell: { allow: string[] };
+  approvals: { timeoutMin: number };
+  timezone?: string;
+  // Mark I
+  concurrency?: number;
+  defaultModel?: string | null;
+  defaultPermissionMode?: string;
+  briefingHour?: number;
+  [k: string]: unknown;
+}
+
+/** `PUT /api/settings` body — same nesting, every field optional; `anthropic.apiKey` is write-only. */
+export interface Mk2SettingsUpdate {
+  provider?: { preferred?: ProviderPreferred };
+  anthropic?: { apiKey?: string | null };
+  agent?: Partial<Mk2Settings["agent"]>;
+  persona?: { address?: string };
+  voice?: Partial<Mk2Settings["voice"]>;
+  pulse?: Partial<PulseSettings>;
+  shell?: { allow?: string[] };
+  approvals?: { timeoutMin?: number };
+  timezone?: string;
+  concurrency?: number;
+  defaultModel?: string | null;
+  defaultPermissionMode?: string;
+  briefingHour?: number;
+}
+
+/** Re-exported for convenience so pages import one module. */
+export type { Pulse, Approval, Memory, Protocol, ProtocolRun, ConnectorInfoFull, ChannelInfoFull, McpServerInfo };

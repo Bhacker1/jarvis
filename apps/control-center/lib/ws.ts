@@ -14,19 +14,29 @@ export function wsUrl(): string {
 
 type Listener = (msg: any) => void;
 
-/** Singleton reconnecting socket shared across hooks/components. */
+/** Singleton reconnecting socket shared across hooks/components.
+ *
+ *  Channels (`jobId`) are plain strings: Mark I jobs (`<jobId>`), chat
+ *  (`chat:<id>`), health ingest (`health:ingest`) and Mark II agent
+ *  conversations (`agent:<conversationId>`). On reconnect every channel is
+ *  re-subscribed with the highest seq we have seen so the daemon replays only
+ *  what was missed. */
 class Socket {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
-  private jobSubs = new Set<string>();
+  /** channel → highest seq seen (for replay on reconnect). */
+  private jobSubs = new Map<string, number>();
   private global = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private statusListeners = new Set<(open: boolean) => void>();
+  open = false;
 
   private ensure() {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
     this.connect();
   }
   private connect() {
+    if (typeof WebSocket === "undefined") return;
     try {
       this.ws = new WebSocket(wsUrl());
     } catch {
@@ -34,8 +44,9 @@ class Socket {
       return;
     }
     this.ws.onopen = () => {
+      this.setOpen(true);
       if (this.global) this.rawSend({ type: "subscribe_global" });
-      for (const j of this.jobSubs) this.rawSend({ type: "subscribe", jobId: j });
+      for (const [j, after] of this.jobSubs) this.rawSend({ type: "subscribe", jobId: j, after });
     };
     this.ws.onmessage = (e) => {
       let m: any;
@@ -44,9 +55,22 @@ class Socket {
       } catch {
         return;
       }
-      for (const l of this.listeners) l(m);
+      if (m?.type === "job_event" && m.event?.jobId && typeof m.event.seq === "number") {
+        const prev = this.jobSubs.get(m.event.jobId);
+        if (prev !== undefined && m.event.seq > prev) this.jobSubs.set(m.event.jobId, m.event.seq);
+      }
+      for (const l of this.listeners) {
+        try {
+          l(m);
+        } catch {
+          /* a bad listener must not break the others */
+        }
+      }
     };
-    this.ws.onclose = () => this.scheduleReconnect();
+    this.ws.onclose = () => {
+      this.setOpen(false);
+      this.scheduleReconnect();
+    };
     this.ws.onerror = () => {
       try {
         this.ws?.close();
@@ -54,6 +78,11 @@ class Socket {
         /* ignore */
       }
     };
+  }
+  private setOpen(v: boolean) {
+    if (this.open === v) return;
+    this.open = v;
+    for (const l of this.statusListeners) l(v);
   }
   private scheduleReconnect() {
     if (this.timer) clearTimeout(this.timer);
@@ -70,8 +99,15 @@ class Socket {
       this.listeners.delete(l);
     };
   }
+  onStatus(l: (open: boolean) => void) {
+    this.statusListeners.add(l);
+    return () => {
+      this.statusListeners.delete(l);
+    };
+  }
   subscribeJob(jobId: string, after = 0) {
-    this.jobSubs.add(jobId);
+    const prev = this.jobSubs.get(jobId);
+    this.jobSubs.set(jobId, prev !== undefined ? Math.max(prev, after) : after);
     this.ensure();
     this.rawSend({ type: "subscribe", jobId, after });
   }
@@ -95,42 +131,92 @@ export function getSocket(): Socket {
   return socket;
 }
 
-/** Live + replayed events for a job OR channel (e.g. chat:<id>, health:ingest),
- *  de-duped and ordered by seq. */
-export function useChannelEvents(channel: string | null) {
+/** Live + replayed events for a job OR channel (e.g. chat:<id>, health:ingest,
+ *  agent:<conversationId>), de-duped and ordered by seq.
+ *
+ *  `after` is the seq to replay from (0 = everything the daemon has kept; for
+ *  agent channels that is the persisted history as user_message /
+ *  assistant_message events). Changing `channel` resets the list. */
+export function useChannelEvents(channel: string | null, after = 0) {
   const [events, setEvents] = useState<JobEvent[]>([]);
   useEffect(() => {
-    if (!channel) return;
+    if (!channel) {
+      setEvents([]);
+      return;
+    }
     setEvents([]);
     const s = getSocket();
     const seen = new Set<number>();
     const off = s.on((m) => {
-      if (m.type === "job_event" && m.event.jobId === channel) {
+      if (m.type === "job_event" && m.event?.jobId === channel) {
         if (seen.has(m.event.seq)) return;
         seen.add(m.event.seq);
-        setEvents((prev) => [...prev, m.event].sort((a, b) => a.seq - b.seq));
+        setEvents((prev) => {
+          // Fast path: append when already in order.
+          if (prev.length === 0 || prev[prev.length - 1].seq < m.event.seq) return [...prev, m.event];
+          return [...prev, m.event].sort((a, b) => a.seq - b.seq);
+        });
       }
     });
-    s.subscribeJob(channel, 0);
+    s.subscribeJob(channel, after);
     return () => {
       off();
       s.unsubscribeJob(channel);
     };
-  }, [channel]);
+  }, [channel, after]);
   return events;
 }
 
+/** Subscribe to the daemon's global stream. The callback always sees the latest
+ *  closure (no re-subscribe on re-render). */
 export function useGlobal(onEvent: (e: GlobalEvent) => void) {
   const cb = useRef(onEvent);
   cb.current = onEvent;
   useEffect(() => {
     const s = getSocket();
     const off = s.on((m) => {
-      if (m.type === "global") cb.current(m.event);
+      if (m.type === "global" && m.event) cb.current(m.event);
     });
     s.subscribeGlobal();
     return off;
   }, []);
+}
+
+/** Global events filtered by kind (envelope `{type:"global", event:{kind,data,at}}`).
+ *  Pass no kinds to receive everything. Mark II kinds: approval, pulse, event,
+ *  protocol_run, protocol_debrief, channel_pairing, connector_status, notification;
+ *  Mark I: job_created, job_status. */
+export function useGlobalEvents(kinds: string[] | undefined, onEvent: (e: GlobalEvent) => void) {
+  const key = kinds ? kinds.join("|") : "";
+  const cb = useRef(onEvent);
+  cb.current = onEvent;
+  const kindsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    kindsRef.current = kinds && kinds.length ? new Set(kinds) : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  useEffect(() => {
+    const s = getSocket();
+    const off = s.on((m) => {
+      if (m.type !== "global" || !m.event) return;
+      const set = kindsRef.current;
+      if (set && !set.has(m.event.kind)) return;
+      cb.current(m.event);
+    });
+    s.subscribeGlobal();
+    return off;
+  }, []);
+}
+
+/** Connection state of the shared socket (for a tiny "live" indicator). */
+export function useSocketOpen(): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const s = getSocket();
+    setOpen(s.open);
+    return s.onStatus(setOpen);
+  }, []);
+  return open;
 }
 
 export function sendJobInput(jobId: string, text: string) {

@@ -9,8 +9,18 @@ export async function getTailscaleUrl(): Promise<string | null> {
         stdout: "pipe",
         stderr: "ignore",
       });
+      // The Tailscale CLI blocks indefinitely when the app is not running; never let
+      // /api/system hang on it.
+      const timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {
+          /* ignore */
+        }
+      }, 3000);
       const out = await new Response(proc.stdout).text();
       await proc.exited;
+      clearTimeout(timer);
       if (proc.exitCode !== 0) continue;
       const j = JSON.parse(out);
       const dns: string | undefined = j?.Self?.DNSName;

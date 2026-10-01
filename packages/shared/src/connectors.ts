@@ -195,3 +195,143 @@ export const UpdateMcpServerRequest = z.object({
   enabled: z.boolean().optional(),
 });
 export type UpdateMcpServerRequest = z.infer<typeof UpdateMcpServerRequest>;
+
+// ---- appended by the connectors module (Wave 2) ---------------------------
+// Flat status mirror + event-source rows on ConnectorInfo (MK2-API `/api/connectors`).
+
+export const ConnectorEventSourceInfo = z.object({
+  id: z.string(),
+  description: z.string(),
+  running: z.boolean(),
+});
+export type ConnectorEventSourceInfo = z.infer<typeof ConnectorEventSourceInfo>;
+
+/** ConnectorInfo as the daemon actually returns it: the zod shape above plus the
+ *  flat `state/detail/missing` mirror the API doc lists and the event sources. */
+export const ConnectorInfoFull = ConnectorInfo.extend({
+  state: ConnectorState,
+  detail: z.string().optional(),
+  missing: z.array(z.string()).optional(),
+  eventSources: z.array(ConnectorEventSourceInfo),
+  /** Whether OAuth / connection flows exist for this connector (Google, Spotify). */
+  oauth: z.boolean().optional(),
+});
+export type ConnectorInfoFull = z.infer<typeof ConnectorInfoFull>;
+
+/** `GET /api/connectors/categories` row. */
+export const ConnectorCategorySummary = z.object({
+  id: ConnectorCategory,
+  label: z.string(),
+  count: z.number(),
+  ready: z.number(),
+});
+export type ConnectorCategorySummary = z.infer<typeof ConnectorCategorySummary>;
+
+export const SetConnectorTrustRequest = z.object({ trusted: z.boolean() });
+export type SetConnectorTrustRequest = z.infer<typeof SetConnectorTrustRequest>;
+
+/** `POST /api/mcp/:id/test` and the discovery block returned by `POST /api/mcp`. */
+export const McpTestResult = z.object({
+  ok: z.boolean(),
+  detail: z.string(),
+  tools: z.array(z.object({ name: z.string(), description: z.string(), registryName: z.string().optional() })),
+  serverInfo: z.object({ name: z.string().optional(), version: z.string().optional() }).optional(),
+  durationMs: z.number().optional(),
+});
+export type McpTestResult = z.infer<typeof McpTestResult>;
+
+/** `GET /api/mcp` row: the stored server (env masked) + live connector state. */
+export const McpServerInfo = McpServer.extend({
+  connectorId: z.string().nullable(),
+  state: ConnectorState.nullable(),
+  detail: z.string().optional(),
+  toolCount: z.number(),
+  toolNames: z.array(z.string()).optional(),
+});
+export type McpServerInfo = z.infer<typeof McpServerInfo>;
+
+/** `GET /oauth/status` row. */
+export const OAuthConnectorStatus = z.object({
+  id: z.string(),
+  name: z.string(),
+  connected: z.boolean(),
+  state: ConnectorState,
+  detail: z.string().optional(),
+  /** Where to send the user to start the flow (relative URL or tool name). */
+  startHint: z.string().optional(),
+  callbackUrl: z.string().optional(),
+});
+export type OAuthConnectorStatus = z.infer<typeof OAuthConnectorStatus>;
+
+// ---- appended by the channels module (Wave 2) -----------------------------
+// `GET /api/channels` rows as the daemon returns them (MK2-API `/api/channels`):
+// the zod `ChannelInfo` above plus the flat state mirror, pending pairing codes
+// and allowlist entries with their display names. Requirement VALUES are never
+// returned — only `configured` flags.
+
+export const ChannelPendingPairing = z.object({
+  /** Channel-native sender id (chat id, user id, phone, email). */
+  target: z.string(),
+  /** 6-digit code the user confirms in the Connectors page. */
+  code: z.string(),
+  /** When the code was issued (epoch ms). */
+  ts: z.number(),
+  name: z.string().optional(),
+  expiresAt: z.number().optional(),
+});
+export type ChannelPendingPairing = z.infer<typeof ChannelPendingPairing>;
+
+export const ChannelAllowlistEntry = z.object({
+  target: z.string(),
+  name: z.string().optional(),
+});
+export type ChannelAllowlistEntry = z.infer<typeof ChannelAllowlistEntry>;
+
+export const ChannelInfoFull = ChannelInfo.extend({
+  state: ConnectorState,
+  detail: z.string().optional(),
+  missing: z.array(z.string()).optional(),
+  /** True for channels implemented in the daemon (web, email, push). */
+  host: z.boolean(),
+  /** `allowlist` (string[]) stays for compatibility; this adds display names. */
+  allowlistEntries: z.array(ChannelAllowlistEntry),
+  pending: z.array(ChannelPendingPairing),
+});
+export type ChannelInfoFull = z.infer<typeof ChannelInfoFull>;
+
+/** `POST /api/channels/:id/pairings/confirm` result. */
+export const ConfirmPairingResult = z.object({
+  ok: z.literal(true),
+  target: z.string(),
+  name: z.string().optional(),
+});
+export type ConfirmPairingResult = z.infer<typeof ConfirmPairingResult>;
+
+/** `POST /api/channels/:id/allowlist` — allowlist a target directly (owner's own number/address). */
+export const AddAllowlistRequest = z.object({
+  target: z.string().min(1).max(200),
+  name: z.string().max(80).optional(),
+});
+export type AddAllowlistRequest = z.infer<typeof AddAllowlistRequest>;
+
+/** `POST /api/channels/:id/test` body + result. */
+export const ChannelTestRequest = z.object({
+  text: z.string().max(4000).optional(),
+  /** Optional explicit allowlisted target; default = the owner's default target. */
+  target: z.string().max(200).optional(),
+});
+export type ChannelTestRequest = z.infer<typeof ChannelTestRequest>;
+
+export const ChannelTestResult = z.object({
+  ok: z.boolean(),
+  detail: z.string(),
+  durationMs: z.number().optional(),
+});
+export type ChannelTestResult = z.infer<typeof ChannelTestResult>;
+
+/** `POST /api/channels/:id/broadcast` / internal broadcast() result. */
+export const BroadcastResult = z.object({
+  delivered: z.array(z.string()),
+  failed: z.array(z.object({ channel: z.string(), error: z.string() })),
+});
+export type BroadcastResult = z.infer<typeof BroadcastResult>;

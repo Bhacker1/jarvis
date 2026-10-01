@@ -1,4 +1,95 @@
-import { Hono } from "hono";
-// STUB — filled by the Wave 2 build.
+// `/api/tools` — catalogue with policy, per-tool policy overrides, direct calls
+// (UI or internal token; approvals block inline), and the audit log (MK2-API).
+import { Hono, type Context } from "hono";
+import { z } from "zod";
+import { ToolCallRequest } from "@jarvis/shared";
+import type { Actor } from "@jarvis/core";
+import * as repo from "../../db/repo";
+import * as mk2 from "../../db/repo-mk2";
+import { requireInternal } from "../../core/internal-token";
+import { systemActor, userActor } from "../../core/host";
+import { executeTool, getToolRegistry, listToolRows, toolRow } from "../../agent";
+
 const r = new Hono();
+
+const PolicyBody = z.object({ policy: z.enum(["auto", "ask", "deny"]).nullable() });
+
+async function jsonBody(c: Context): Promise<unknown> {
+  try {
+    return await c.req.json();
+  } catch {
+    return null;
+  }
+}
+
+r.get("/", (c) => c.json({ tools: listToolRows() }));
+
+r.get("/calls", (c) => {
+  const limit = Math.min(1000, Math.max(1, Number(c.req.query("limit") ?? 100) || 100));
+  const toolName = c.req.query("toolName")?.trim() || undefined;
+  const errorsOnly = /^(1|true|yes)$/i.test(c.req.query("errorsOnly") ?? "");
+  const sinceRaw = c.req.query("since");
+  const since = sinceRaw ? Number(sinceRaw) : undefined;
+  return c.json(mk2.listToolCalls({ limit, toolName, errorsOnly, since: Number.isFinite(since) ? since : undefined }));
+});
+
+/** Resolve who is calling: internal token → system/protocol; otherwise the same-origin UI. */
+function resolveActor(c: Context): { actor: Actor } | { error: string; status: 401 | 404 } {
+  const auth = requireInternal(c);
+  if (!auth) {
+    const hasToken = !!(c.req.header("X-Jarvis-Internal") || c.req.header("Authorization"));
+    if (hasToken) return { error: "invalid internal token", status: 401 };
+    return { actor: userActor("web") };
+  }
+  if (auth.kind === "boot") return { actor: systemActor };
+  const run = mk2.getProtocolRun(auth.runId);
+  if (!run) return { error: `protocol run ${auth.runId} not found`, status: 404 };
+  return { actor: { kind: "protocol", protocolId: run.protocolId, runId: run.id } };
+}
+
+r.post("/call", async (c) => {
+  const parsed = ToolCallRequest.safeParse(await jsonBody(c));
+  if (!parsed.success) {
+    return c.json({ error: "invalid body", issues: parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })) }, 400);
+  }
+  const who = resolveActor(c);
+  if ("error" in who) return c.json({ error: who.error }, who.status);
+  const registry = getToolRegistry();
+  if (!registry) return c.json({ error: "tool registry not started" }, 503);
+  const { name, input, channel } = parsed.data;
+  if (!registry.has(name)) return c.json({ error: `unknown tool "${name}"` }, 404);
+
+  // Blocks while an approval is pending (bounded by approvals.timeoutMin inside the executor).
+  const result = await executeTool(name, input ?? {}, who.actor, channel ?? "web", { signal: c.req.raw.signal });
+  return c.json({
+    content: result.content,
+    isError: !!result.isError,
+    summary: result.summary ?? "",
+    ...(result.approvalId ? { approvalId: result.approvalId } : {}),
+    ...(result.decision ? { decision: result.decision } : {}),
+  });
+});
+
+r.put("/:name/policy", async (c) => {
+  const name = c.req.param("name");
+  const registry = getToolRegistry();
+  const tool = registry?.get(name);
+  if (!registry || !tool) return c.json({ error: `unknown tool "${name}"` }, 404);
+  const parsed = PolicyBody.safeParse(await jsonBody(c));
+  if (!parsed.success) {
+    return c.json({ error: "invalid body", issues: parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })) }, 400);
+  }
+  // null clears the override (the settings module has no delete; null reads as "unset").
+  repo.setSetting(`policy.${name}`, parsed.data.policy);
+  return c.json(toolRow(registry, tool));
+});
+
+r.get("/:name", (c) => {
+  const name = c.req.param("name");
+  const registry = getToolRegistry();
+  const tool = registry?.get(name);
+  if (!registry || !tool) return c.json({ error: `unknown tool "${name}"` }, 404);
+  return c.json(toolRow(registry, tool));
+});
+
 export default r;

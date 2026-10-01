@@ -14,6 +14,8 @@ export const ProviderInfo = z.object({
   ready: z.boolean(),
   /** What is missing / why not ready, or the auth source when ready. */
   detail: z.string().optional(),
+  /** Why this provider was selected (selectProviderWithReason). */
+  reason: z.string().optional(),
 });
 export type ProviderInfo = z.infer<typeof ProviderInfo>;
 

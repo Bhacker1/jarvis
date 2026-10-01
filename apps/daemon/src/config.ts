@@ -6,8 +6,13 @@ export const VERSION = "0.1.0";
 export const HOME = os.homedir();
 
 /** Runtime data lives OUTSIDE the repo so it survives reinstalls. */
-export const DATA_DIR = process.env.JARVIS_DATA_DIR || path.join(HOME, ".jarvis2");
-export const DB_PATH = process.env.JARVIS_DB_PATH || path.join(DATA_DIR, "jarvis.db"); // ":memory:" for tests
+// SAFETY: under `bun test` (NODE_ENV=test) never touch the real ~/.jarvis2 — a test
+// run once wiped rows from the live DB. Tests get a scratch data dir + in-memory DB
+// unless they explicitly override both env vars.
+const IS_TEST = process.env.NODE_ENV === "test";
+export const DATA_DIR =
+  process.env.JARVIS_DATA_DIR || (IS_TEST ? path.join(os.tmpdir(), `jarvis-test-${process.pid}`) : path.join(HOME, ".jarvis2"));
+export const DB_PATH = process.env.JARVIS_DB_PATH || (IS_TEST ? ":memory:" : path.join(DATA_DIR, "jarvis.db"));
 export const WORKTREES_DIR = path.join(DATA_DIR, "worktrees");
 export const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 export const LOG_DIR = path.join(DATA_DIR, "logs");

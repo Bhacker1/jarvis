@@ -180,13 +180,16 @@ describe("events: fingerprint dedupe", () => {
   });
 
   test("pulses persist their events and decisions", () => {
-    const ev = mk2.insertEvent({ type: "calendar.upcoming", title: "Standup in 20 min", source: "gcal", data: { id: "x" } }).event;
+    // Unique fingerprint: other suites may have inserted the same type+title into the shared :memory: DB.
+    const ev = mk2.insertEvent({ type: "calendar.upcoming", title: "Standup in 20 min", source: "gcal", data: { id: "x" }, fingerprint: `pulse-test-${Date.now()}` }).event;
     const p = mk2.insertPulse({ events: [ev], decision: "notify", text: "Standup in twenty minutes, sir.", channel: "web,macos-notify", model: "claude-opus-5-5" });
-    const list = mk2.listPulses(5);
-    expect(list[0]!.id).toBe(p.id);
-    expect(list[0]!.events[0]!.data).toEqual({ id: "x" });
+    // Other suites share the in-process :memory: DB, so assert by id rather than list order.
+    const stored = mk2.getPulse(p.id)!;
+    expect(stored.id).toBe(p.id);
+    expect(stored.events[0]!.data).toEqual({ id: "x" });
+    expect(mk2.listPulses(500).some((x) => x.id === p.id)).toBe(true);
     mk2.insertPulse({ events: [], decision: "stay_quiet", text: "Nothing worth interrupting for." });
-    expect(mk2.lastNotifyingPulse()!.id).toBe(p.id);
+    expect(mk2.lastNotifyingPulse()!.decision.startsWith("notify")).toBe(true);
   });
 });
 

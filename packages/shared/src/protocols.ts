@@ -40,6 +40,8 @@ export type ProtocolStep = z.infer<typeof ProtocolStep>;
 export const ToolchainDefinition = z.object({
   kind: z.literal("toolchain"),
   steps: z.array(ProtocolStep).min(1),
+  /** Runner/agent bookkeeping (e.g. `conversationId` of the agent-step thread, `touches`, `riskSummary`). */
+  meta: z.record(z.unknown()).optional(),
 });
 export type ToolchainDefinition = z.infer<typeof ToolchainDefinition>;
 
@@ -49,6 +51,8 @@ export const ScriptDefinition = z.object({
   source: z.string().min(1),
   /** Default 10 minutes. */
   timeoutMs: z.number().int().min(1000).max(6 * 60 * 60 * 1000).optional(),
+  /** Runner/agent bookkeeping (e.g. `touches`, `riskSummary`). */
+  meta: z.record(z.unknown()).optional(),
 });
 export type ScriptDefinition = z.infer<typeof ScriptDefinition>;
 
@@ -139,8 +143,13 @@ export const ProtocolDryRun = z.object({
       resolvedInput: z.unknown(),
       risk: z.string().optional(),
       policy: z.string().optional(),
+      /** Step-level onError setting (stop|continue). */
+      onError: z.string().optional(),
     }),
   ),
+  /** Script protocols: the source that would run (no execution) + its timeout. */
+  script: z.string().optional(),
+  timeoutMs: z.number().optional(),
 });
 export type ProtocolDryRun = z.infer<typeof ProtocolDryRun>;
 

@@ -35,6 +35,10 @@ export const GoogleStatus = z.object({
   connected: z.boolean(), // refresh token present
   email: z.string().nullable().optional(),
   scopes: z.array(z.string()).optional(),
+  // appended (Mark II): scopes the stored refresh token was granted + whether the
+  // user must re-consent because the daemon now requests more scopes.
+  grantedScopes: z.array(z.string()).optional(),
+  needsReconsent: z.boolean().optional(),
 });
 export type GoogleStatus = z.infer<typeof GoogleStatus>;
 
