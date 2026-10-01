@@ -214,11 +214,12 @@ describe("imessage", () => {
     expect(delivered.map((m) => m.text)).toEqual(["paired sender"]);
     expect(got.length).toBe(1);
     expect(settings.get("channels.imessage.lastRowId")).toBe(4);
-    // The stranger got a pairing request recorded (the osascript send is logged as failed off-macOS or when Messages refuses).
+    // The stranger got a pairing request recorded for the owner to confirm in the UI —
+    // and was NOT texted back (real people must never receive pairing codes).
     const pending = settings.get("channels.imessage.pending") as Record<string, { code: string }>;
     expect(Object.keys(pending)).toEqual(["+15550002"]);
     expect(pending["+15550002"]!.code).toMatch(/^\d{6}$/);
-    expect(sent).toEqual([{ handle: "+15550002", text: `Pairing code: ${pending["+15550002"]!.code} — confirm it in JARVIS → Connectors (Channels). It expires in 15 minutes.` }]);
+    expect(sent).toEqual([]);
     expect(logs.some((l) => l.level === "error")).toBe(false);
     // Allowlisting the stranger makes the next message flow through.
     addToAllowlist(connectorCtx, "imessage", "+15550002");

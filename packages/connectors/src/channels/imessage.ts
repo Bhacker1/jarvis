@@ -7,15 +7,18 @@ import { buildInboundSql, CHAT_DB_PATH, chatDbAccess, chatDbSignature, MAX_ROWID
 import { maskId, plainify } from "../_util/comms-common";
 import { appInstalled, asString, runOsa } from "../_util/sys-osa";
 import { ChannelBase } from "./_base";
-import { getAllowlist, isAllowed, pairingReplyText, requestPairing } from "./pairing";
+import { getAllowlist, isAllowed, requestPairing } from "./pairing";
 
 export const IMESSAGE_POLL_MS = 10_000;
 export const IMESSAGE_LAST_ROWID_KEY = "channels.imessage.lastRowId";
+/** Opt-in: inbound polling of chat.db is OFF until the owner enables it. */
+export const IMESSAGE_INBOUND_KEY = "channels.imessage.inbound";
 const IS_MAC = process.platform === "darwin";
 
 export const imessageRequirements: ConnectorRequirement[] = [
   { key: "permission.automation.messages", label: "Automation access to Messages", kind: "permission", optional: true, help: "macOS prompts the first time JARVIS sends through Messages. If declined: System Settings → Privacy & Security → Automation." },
   { key: "permission.full_disk_access", label: "Full Disk Access (to receive messages)", kind: "permission", help: "Inbound needs Full Disk Access for the process running the JARVIS daemon: System Settings → Privacy & Security → Full Disk Access. Sending works without it." },
+  { key: "channels.imessage.inbound", label: "Receive iMessages (opt-in)", kind: "setting", optional: true, placeholder: "true", help: "Set to true to let JARVIS read NEW incoming iMessages from paired handles. Unknown senders are never replied to; pair your own number/Apple ID in Channels first." },
 ];
 
 /** AppleScript that sends via iMessage and falls back to SMS relay. */
@@ -79,7 +82,7 @@ export class IMessageChannel extends ChannelBase implements Channel {
     if (!appInstalled("Messages")) return { state: "unavailable", detail: "Messages.app not found." };
     const access = chatDbAccess(this.dbPath);
     const allow = getAllowlist(ctx, this.id);
-    const paired = `${allow.length} paired handle(s)${allow.length ? "" : " — text this Mac's iMessage account to receive a pairing code"}`;
+    const paired = `${allow.length} paired handle(s)${allow.length ? "" : " — add your own number/Apple ID under Connectors → Channels (unknown senders are never replied to)"}`;
     if (!access.ok) {
       return {
         state: access.fullDiskAccess ? "error" : "needs_setup",
@@ -87,7 +90,8 @@ export class IMessageChannel extends ChannelBase implements Channel {
         missing: access.fullDiskAccess ? undefined : ["permission.full_disk_access"],
       };
     }
-    return { state: "ready", detail: `Sending ready; inbound ready (Full Disk Access granted, polling ${this.stopPoll ? "active" : "not started"}); ${paired}.` };
+    const inboundOn = this.ctx?.getSetting<boolean>(IMESSAGE_INBOUND_KEY, false) ?? false;
+    return { state: "ready", detail: `Sending ready; inbound ${inboundOn ? `ON (Full Disk Access granted, polling ${this.stopPoll ? "active" : "not started"})` : "OFF (opt-in: set channels.imessage.inbound = true; needs Full Disk Access)"}; ${paired}.` };
   }
 
   async start(ctx: ConnectorContext, onInbound: (m: InboundMessage) => void): Promise<void> {
@@ -96,6 +100,10 @@ export class IMessageChannel extends ChannelBase implements Channel {
     if (this.stopPoll) return;
     if (!IS_MAC) {
       ctx.log("warn", "imessage channel: not macOS; not starting");
+      return;
+    }
+    if (!ctx.getSetting<boolean>(IMESSAGE_INBOUND_KEY, false)) {
+      ctx.log("info", "imessage channel: inbound polling is off (enable `channels.imessage.inbound` in Connectors → Channels); sending still works");
       return;
     }
     const access = chatDbAccess(this.dbPath);
@@ -162,14 +170,11 @@ export class IMessageChannel extends ChannelBase implements Channel {
         }
         const isGroup = Boolean((inbound.raw as { isGroup?: boolean } | undefined)?.isGroup);
         if (isGroup) continue; // never pair from group chats
-        const req = requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });
-        if (req.issued) {
-          try {
-            await this.sendRaw(inbound.senderId, pairingReplyText(req.code));
-          } catch (e) {
-            this.logError("could not send pairing code", e);
-          }
-        }
+        // SAFETY: iMessage senders are real people texting the owner, not bot users.
+        // NEVER auto-reply to an unknown sender (a pairing text to a friend/customer
+        // would be alarming). Record the pairing request so the owner can confirm it
+        // in Connectors → Channels; the code is shown there, not sent back.
+        requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });
       }
       return delivered;
     } catch (e) {

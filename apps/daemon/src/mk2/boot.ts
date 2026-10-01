@@ -3,7 +3,7 @@
 import { log, warn } from "../util/log";
 import { stopAllTimers } from "../core/host";
 import * as mk2 from "../db/repo-mk2";
-import { startConnectors, stopConnectors } from "../connectors";
+import { startConnectors, stopConnectors, refreshStatuses } from "../connectors";
 import { startAgent, stopAgent } from "../agent";
 import { startMemory, stopMemory } from "../memory";
 import { startChannels, stopChannels } from "../channels";
@@ -34,6 +34,9 @@ export async function bootMk2() {
       warn(`mk2: ${name} failed to start:`, (e as Error).message);
     }
   }
+  // Connector statuses were first computed before the later modules (pulse, protocols)
+  // existed; recompute now so meta connectors report "ready".
+  refreshStatuses({ force: true }).catch((e) => warn("mk2: status refresh failed:", (e as Error).message));
 }
 
 export async function shutdownMk2() {
