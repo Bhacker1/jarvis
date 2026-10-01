@@ -104,7 +104,8 @@ export const AgentTurnEvent = z.discriminatedUnion("type", [
     cacheWriteTokens: z.number(),
     costUsd: z.number().optional(),
   }),
-  z.object({ type: z.literal("assistant_message"), text: z.string() }),
+  z.object({ type: z.literal("assistant_message"), text: z.string(), createdAt: z.number().optional() }),
+  z.object({ type: z.literal("user_message"), text: z.string(), createdAt: z.number().optional() }),
   z.object({ type: z.literal("error"), message: z.string() }),
   z.object({ type: z.literal("turn_end"), status: TurnEndStatus }),
 ]);
