@@ -1,0 +1,29 @@
+{
+  "name": "@jarvis/connectors",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@jarvis/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.31.0",
+    "@slack/bolt": "^5.1.0",
+    "discord.js": "^14.27.0",
+    "fast-xml-parser": "^5.11.2",
+    "grammy": "^1.46.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "bun-types": "^1.1.0",
+    "typescript": "^5"
+  }
+}
