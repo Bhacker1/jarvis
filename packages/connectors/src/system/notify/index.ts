@@ -1,7 +1,8 @@
-// notify connector — macOS Notification Center banner (+ optional spoken `say`).
+// notify connector — macOS Notification Center banner (+ optional speech: the host's
+// ctx.speak — Kokoro local neural TTS — when present, else macOS `say`).
 // Tool is `macos_notify` (not `notify`, which is the Pulse engine's routing tool).
 import { z } from "zod/v4";
-import type { Connector } from "@jarvis/core";
+import type { Connector, ToolContext } from "@jarvis/core";
 import { runCmd, which } from "../../_util/sys-exec";
 import { asString, runOsa } from "../../_util/sys-osa";
 import { defineTool, errorResult, textResult } from "../../_util/sys-result";
@@ -12,14 +13,31 @@ const NotifyInput = z.object({
   text: z.string().min(1).max(500).describe("Body of the notification (one or two short sentences)."),
   subtitle: z.string().max(100).optional().describe("Optional second line under the title."),
   sound: z.boolean().default(false).describe("Play the default notification sound."),
-  speak: z.boolean().default(false).describe("Also read `text` aloud with the configured voice (settings voice.voice, default Daniel)."),
+  speak: z.boolean().default(false).describe("Also read `text` aloud with the configured voice (Kokoro bm_fable by default; settings voice.*)."),
 });
 
 const SpeakInput = z.object({
   text: z.string().min(1).max(2000).describe("What to say aloud."),
-  voice: z.string().optional().describe("macOS voice name (default from settings voice.voice, e.g. 'Daniel'). Run `say -v ?` via run_command to list voices."),
-  rate: z.number().int().min(90).max(400).optional().describe("Words per minute (default ~175)."),
+  voice: z.string().optional().describe("Voice override: a Kokoro voice id (bm_fable, bm_george, bf_emma, ...) or, for the `say` engine, a macOS voice name such as 'Daniel'. Default from settings."),
+  rate: z.number().int().min(90).max(400).optional().describe("Words per minute (default ~175). With Kokoro this maps to speed 0.5–1.5."),
 });
+
+const KOKORO_ID = /^[ab][fm]_[a-z]+$/;
+
+/** Speak through the host voice (Kokoro) when the host provides it; returns null when it does not. */
+async function hostSpeak(ctx: ToolContext, text: string, voice?: string, rate?: number): Promise<{ ok: boolean; detail: string } | null> {
+  if (!ctx.speak || ctx.getSetting<string>("voice.engine", "kokoro") === "say") return null;
+  const opts: { voice?: string; speed?: number } = {};
+  if (voice && KOKORO_ID.test(voice)) opts.voice = voice;
+  if (rate) opts.speed = Math.min(1.5, Math.max(0.5, rate / 175));
+  const label = opts.voice ?? ctx.getSetting<string>("voice.kokoroVoice", "bm_fable");
+  try {
+    await ctx.speak(text, opts);
+    return { ok: true, detail: `Kokoro voice ${label}` };
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 async function speak(text: string, voice: string, rate?: number): Promise<{ ok: boolean; error?: string }> {
   const argv = ["say", "-v", voice];
@@ -41,10 +59,11 @@ export const notifyConnector: Connector = {
   id: "notify",
   name: "Mac Notifications",
   category: "system",
-  description: "Show a macOS notification banner and/or speak text aloud with the Mac's voice.",
+  description: "Show a macOS notification banner and/or speak text aloud (Kokoro local neural voice, bm_fable by default; macOS `say` fallback).",
   icon: "bell",
   requirements: [
-    { key: "voice.voice", label: "Voice for speech", kind: "setting", optional: true, help: "A macOS voice name from `say -v ?` (default Daniel, the British male voice).", placeholder: "Daniel" },
+    { key: "voice.kokoroVoice", label: "Kokoro voice", kind: "setting", optional: true, help: "Local neural voice id (default bm_fable, British male). British: bm_fable, bm_george, bm_lewis, bm_daniel, bf_emma, bf_isabella.", placeholder: "bm_fable" },
+    { key: "voice.voice", label: "Fallback macOS voice", kind: "setting", optional: true, help: "Used when voice.engine is `say` or Kokoro is unavailable. A name from `say -v ?` (default Daniel).", placeholder: "Daniel" },
   ],
   guidance: "macos_notify is for brief, glanceable updates when the user is at the Mac. speak is for when they asked to be told aloud (voice.enabled). Keep both to one or two sentences; never put secrets in a banner.",
   status: () => macStatus(["osascript", "say"], "Ready. Banners appear if Notifications are allowed for the app running the daemon (Script Editor/osascript on first use)."),
@@ -62,19 +81,28 @@ export const notifyConnector: Connector = {
         if (!r.ok) return errorResult(`Notification failed: ${r.error}`);
         let spoken = "";
         if (input.speak) {
-          const voice = ctx.getSetting<string>("voice.voice", "Daniel") || "Daniel";
-          const s = await speak(input.text, voice);
-          spoken = s.ok ? ` Spoken${s.error ? ` (${s.error})` : ""}.` : ` Speech failed: ${s.error}.`;
+          const h = await hostSpeak(ctx, input.text);
+          if (h) spoken = h.ok ? ` Spoken (${h.detail}).` : ` Speech failed: ${h.detail}.`;
+          else {
+            const voice = ctx.getSetting<string>("voice.voice", "Daniel") || "Daniel";
+            const s = await speak(input.text, voice);
+            spoken = s.ok ? ` Spoken${s.error ? ` (${s.error})` : ""}.` : ` Speech failed: ${s.error}.`;
+          }
         }
         return textResult(`Notification shown: "${input.title}".${spoken}`, `notified: ${input.title}`);
       },
     }),
     defineTool({
       name: "speak",
-      description: "Speak text aloud through the Mac's speakers using macOS text-to-speech (default voice Daniel, en-GB). Blocks until finished (long texts take a while). Use when the user wants to hear the answer or an alert.",
+      description: "Speak text aloud through the Mac's speakers with JARVIS's voice (Kokoro local neural TTS, British male bm_fable by default; macOS `say` fallback). Queued so utterances never overlap; blocks until finished. Use when the user wants to hear the answer or an alert.",
       inputSchema: SpeakInput,
       risk: "write",
       async run(ctx, input) {
+        const h = await hostSpeak(ctx, input.text, input.voice, input.rate);
+        if (h) {
+          if (!h.ok) return errorResult(`speech failed: ${h.detail}`);
+          return textResult(`Spoke ${input.text.length} characters with ${h.detail}.`, "spoke");
+        }
         const voice = input.voice ?? (ctx.getSetting<string>("voice.voice", "Daniel") || "Daniel");
         const s = await speak(input.text, voice, input.rate);
         if (!s.ok) return errorResult(`say failed: ${s.error}`);

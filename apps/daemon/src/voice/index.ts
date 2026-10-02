@@ -1,0 +1,353 @@
+// JARVIS voice: free, fast, local neural TTS (Kokoro-82M) with a macOS `say`
+// fallback. Exposes synthesis for /api/voice/tts and a serialised speaker used by
+// ctx.speak (connectors, pulse deliveries) and /api/voice/speak.
+//
+//   startVoice()/stopVoice()        — boot hooks (preload in the background when enabled)
+//   preload()                       — begin loading the model now
+//   getVoiceStatus()                — contract for GET /api/voice/status
+//   synthesize(text, opts)          — one WAV (PCM16 mono 24 kHz) + duration
+//   synthesizeChunks(text, opts)    — async generator, one chunk per sentence
+//   speak(text, opts)/stopSpeaking() — play on the Mac speakers, FIFO, never overlapping
+import fs from "node:fs";
+import path from "node:path";
+import { DATA_DIR } from "../config";
+import * as repo from "../db/repo";
+import { log, warn } from "../util/log";
+import { KOKORO_SAMPLE_RATE, MODEL_DIR, isKokoroReady, loadKokoro, loaderStatus, unloadKokoro } from "./kokoro";
+import { SpeechQueue } from "./queue";
+import { SPEAK_MAX_CHARS, speakableText, splitSentences } from "./text";
+import { concatFloat32, encodeWavPcm16 } from "./wav";
+import { DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, KOKORO_VOICES, type VoiceInfo, clampSpeed, isKokoroVoice } from "./voices";
+
+export { speakableText, splitSentences, plainify, SPEAK_MAX_CHARS } from "./text";
+export { encodeWavPcm16, parseWavHeader, concatFloat32 } from "./wav";
+export { SpeechQueue } from "./queue";
+export { KOKORO_VOICES, DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, SPEED_MIN, SPEED_MAX, clampSpeed, isKokoroVoice } from "./voices";
+export type { VoiceInfo } from "./voices";
+export { KOKORO_MODEL_ID, MODEL_DIR, loaderStatus } from "./kokoro";
+
+export type VoiceEngine = "kokoro" | "say";
+
+export interface VoiceSettings {
+  enabled: boolean;
+  engine: VoiceEngine;
+  /** macOS `say` voice (legacy / fallback). */
+  voice: string;
+  kokoroVoice: string;
+  speed: number;
+}
+
+export interface SynthOptions {
+  voice?: string;
+  speed?: number;
+}
+
+export interface SynthResult {
+  wav: Uint8Array;
+  seconds: number;
+  sampleRate: number;
+  text: string;
+}
+
+export interface SynthChunk {
+  text: string;
+  audio: Float32Array;
+  sampleRate: number;
+  seconds: number;
+}
+
+export interface VoiceStatus {
+  engine: VoiceEngine;
+  ready: boolean;
+  loading: boolean;
+  enabled: boolean;
+  voice: string;
+  speed: number;
+  modelDir: string;
+  detail?: string;
+  queue: number;
+  speaking: boolean;
+}
+
+export class VoiceLoadingError extends Error {
+  readonly loading = true;
+  constructor(msg = "voice model is loading") {
+    super(msg);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// settings
+// ---------------------------------------------------------------------------
+
+function setting<T>(key: string, fallback: T): T {
+  try {
+    const v = repo.getSetting<T | null>(key, null);
+    return v === null || v === undefined ? fallback : v;
+  } catch {
+    return fallback;
+  }
+}
+
+export function voiceSettings(): VoiceSettings {
+  const engine = setting<string>("voice.engine", "kokoro");
+  const kv = setting<string>("voice.kokoroVoice", DEFAULT_KOKORO_VOICE);
+  return {
+    enabled: Boolean(setting<boolean>("voice.enabled", false)),
+    engine: engine === "say" ? "say" : "kokoro",
+    voice: String(setting<string>("voice.voice", "Daniel") || "Daniel"),
+    kokoroVoice: isKokoroVoice(kv) ? kv : DEFAULT_KOKORO_VOICE,
+    speed: clampSpeed(setting<number>("voice.speed", DEFAULT_SPEED)),
+  };
+}
+
+function resolveOpts(opts: SynthOptions = {}): { voice: string; speed: number } {
+  const s = voiceSettings();
+  return {
+    voice: isKokoroVoice(opts.voice) ? opts.voice : s.kokoroVoice,
+    speed: clampSpeed(opts.speed ?? s.speed, s.speed),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// status / preload
+// ---------------------------------------------------------------------------
+
+let started = false;
+
+export function listVoices(): VoiceInfo[] {
+  return [...KOKORO_VOICES];
+}
+
+export function getVoiceStatus(): VoiceStatus {
+  const s = voiceSettings();
+  const l = loaderStatus();
+  const kokoro = s.engine === "kokoro";
+  let detail: string | undefined;
+  if (!kokoro) detail = `macOS say (${s.voice})`;
+  else if (l.ready) detail = `Kokoro-82M ready${l.loadMs !== null ? ` (loaded in ${l.loadMs}ms)` : ""}`;
+  else if (l.loading) detail = "Kokoro-82M loading (first run downloads ~90 MB)";
+  else if (l.error) detail = `Kokoro failed: ${l.error}; using macOS say (${s.voice})`;
+  else detail = "Kokoro-82M not loaded yet (POST /api/voice/preload)";
+  return {
+    engine: kokoro ? "kokoro" : "say",
+    ready: kokoro ? l.ready : true,
+    loading: kokoro ? l.loading : false,
+    enabled: s.enabled,
+    voice: kokoro ? s.kokoroVoice : s.voice,
+    speed: s.speed,
+    modelDir: MODEL_DIR,
+    detail,
+    queue: queue.size,
+    speaking: queue.busy,
+  };
+}
+
+/** Start loading Kokoro now (idempotent). Resolves when loaded; never throws. */
+export async function preload(): Promise<boolean> {
+  try {
+    await loadKokoro();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function startVoice(): Promise<void> {
+  started = true;
+  const s = voiceSettings();
+  if (s.enabled && s.engine === "kokoro") {
+    // Background: boot must never wait on a 90 MB download or a model warm-up.
+    void preload().then((ok) => {
+      if (!ok) warn("voice: preload failed; speech falls back to `say` until the model loads");
+    });
+  }
+  log(`voice: ${s.engine}${s.engine === "kokoro" ? ` ${s.kokoroVoice}` : ` ${s.voice}`} @${s.speed}${s.enabled ? "" : " (disabled)"}`);
+}
+
+export async function stopVoice(): Promise<void> {
+  started = false;
+  stopSpeaking();
+  unloadKokoro();
+}
+
+export const isVoiceStarted = () => started;
+
+// ---------------------------------------------------------------------------
+// synthesis
+// ---------------------------------------------------------------------------
+
+function requireKokoro() {
+  if (isKokoroReady()) return loadKokoro();
+  void loadKokoro().catch(() => {});
+  throw new VoiceLoadingError(loaderStatus().error ? `voice model unavailable: ${loaderStatus().error}` : "voice model is loading");
+}
+
+/**
+ * Per-sentence synthesis via tts.stream(). Throws VoiceLoadingError synchronously-ish
+ * (on first iteration) while the model is not ready.
+ */
+export async function* synthesizeChunks(text: string, opts: SynthOptions = {}, signal?: AbortSignal): AsyncGenerator<SynthChunk, void, void> {
+  const clean = speakableText(text);
+  if (!clean) return;
+  const tts = await requireKokoro();
+  const { voice, speed } = resolveOpts(opts);
+  // kokoro-js's stream(string) never close()s its internal splitter, so the iterator
+  // would hang after the last sentence. Feed a closed TextSplitterStream instead.
+  const { TextSplitterStream } = await import("kokoro-js");
+  const splitter = new TextSplitterStream();
+  splitter.push(clean);
+  splitter.close();
+  for await (const part of tts.stream(splitter, { voice: voice as never, speed })) {
+    if (signal?.aborted) return;
+    const audio = part.audio.audio as Float32Array;
+    const sampleRate = part.audio.sampling_rate || KOKORO_SAMPLE_RATE;
+    yield { text: part.text, audio, sampleRate, seconds: audio.length / sampleRate };
+  }
+}
+
+/** One PCM16 WAV for the whole text. Throws VoiceLoadingError while the model loads. */
+export async function synthesize(text: string, opts: SynthOptions = {}): Promise<SynthResult> {
+  const clean = speakableText(text);
+  if (!clean) throw new Error("nothing to say");
+  const tts = await requireKokoro();
+  const { voice, speed } = resolveOpts(opts);
+  const sentences = splitSentences(clean);
+  // Short texts: a single generate() call keeps prosody continuous. Longer ones are
+  // generated per sentence (Kokoro's context is ~510 phonemes) and joined.
+  let audio: Float32Array;
+  let sampleRate = KOKORO_SAMPLE_RATE;
+  if (sentences.length <= 1 || clean.length < 200) {
+    const out = await tts.generate(clean, { voice: voice as never, speed });
+    audio = out.audio as Float32Array;
+    sampleRate = out.sampling_rate || sampleRate;
+  } else {
+    const parts: Float32Array[] = [];
+    for await (const c of synthesizeChunks(clean, { voice, speed })) {
+      parts.push(c.audio);
+      sampleRate = c.sampleRate;
+    }
+    audio = concatFloat32(parts);
+  }
+  return { wav: encodeWavPcm16(audio, sampleRate), seconds: audio.length / sampleRate, sampleRate, text: clean };
+}
+
+// ---------------------------------------------------------------------------
+// playback
+// ---------------------------------------------------------------------------
+
+export type PlayFn = (wavPath: string, signal: AbortSignal) => Promise<void>;
+export type SayFn = (text: string, voice: string, signal: AbortSignal) => Promise<void>;
+
+const TMP_DIR = path.join(DATA_DIR, "tmp");
+const queue = new SpeechQueue();
+
+async function runChild(argv: string[], signal: AbortSignal, timeoutMs = 180_000): Promise<void> {
+  if (signal.aborted) return;
+  const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const onAbort = () => {
+    try {
+      proc.kill();
+    } catch {
+      /* already gone */
+    }
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(onAbort, timeoutMs);
+  try {
+    const code = await proc.exited;
+    if (code !== 0 && !signal.aborted) {
+      const stderr = proc.stderr ? await new Response(proc.stderr).text().catch(() => "") : "";
+      throw new Error(`${argv[0]} exited ${code}${stderr ? `: ${stderr.trim().slice(0, 200)}` : ""}`);
+    }
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+const afplay: PlayFn = (file, signal) => runChild(["afplay", file], signal);
+const macSay: SayFn = (text, voice, signal) => runChild(["say", "-v", voice, text], signal);
+
+let playFn: PlayFn = afplay;
+let sayFn: SayFn = macSay;
+
+/** Test hook: swap the players. Returns a restore function. */
+export function _setPlayersForTests(p: { play?: PlayFn; say?: SayFn }): () => void {
+  const prev = { play: playFn, say: sayFn };
+  if (p.play) playFn = p.play;
+  if (p.say) sayFn = p.say;
+  return () => {
+    playFn = prev.play;
+    sayFn = prev.say;
+  };
+}
+
+let tmpCounter = 0;
+function tmpWav(): string {
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  return path.join(TMP_DIR, `speech-${process.pid}-${Date.now()}-${++tmpCounter}.wav`);
+}
+
+async function playWav(wav: Uint8Array, signal: AbortSignal): Promise<void> {
+  const file = tmpWav();
+  await fs.promises.writeFile(file, wav);
+  try {
+    await playFn(file, signal);
+  } finally {
+    await fs.promises.unlink(file).catch(() => {});
+  }
+}
+
+export interface SpeakResult {
+  /** Seconds of audio produced (0 for the `say` path, which does not report duration). */
+  seconds: number;
+  engine: VoiceEngine;
+  sentences: number;
+}
+
+/**
+ * Speak on the Mac speakers. Utterances are queued FIFO and never overlap. With
+ * Kokoro, sentence N+1 is synthesised while sentence N plays. Falls back to
+ * macOS `say -v <voice.voice>` when engine==="say" or Kokoro is unavailable.
+ * Resolves after playback finishes; rejects with "aborted" when stopped.
+ */
+export function speak(text: string, opts: SynthOptions = {}): Promise<SpeakResult> {
+  const clean = speakableText(text);
+  if (!clean) return Promise.resolve({ seconds: 0, engine: voiceSettings().engine, sentences: 0 });
+  return queue.enqueue(async (signal) => {
+    const s = voiceSettings();
+    const useKokoro = s.engine === "kokoro" && (isKokoroReady() || (await preload()));
+    if (!useKokoro) {
+      await sayFn(clean, s.voice, signal);
+      return { seconds: 0, engine: "say" as const, sentences: splitSentences(clean).length };
+    }
+    let seconds = 0;
+    let sentences = 0;
+    let playing: Promise<void> = Promise.resolve();
+    try {
+      for await (const chunk of synthesizeChunks(clean, opts, signal)) {
+        if (signal.aborted) break;
+        seconds += chunk.seconds;
+        sentences++;
+        const wav = encodeWavPcm16(chunk.audio, chunk.sampleRate);
+        await playing; // keep strictly sequential while the next sentence synthesises
+        playing = playWav(wav, signal);
+      }
+      await playing;
+    } catch (e) {
+      await playing.catch(() => {});
+      throw e;
+    }
+    if (signal.aborted) throw new Error(String(signal.reason ?? "aborted"));
+    return { seconds, engine: "kokoro" as const, sentences };
+  });
+}
+
+/** Abort the current utterance and drop everything queued. Returns how many were stopped. */
+export function stopSpeaking(): number {
+  return queue.stop("aborted");
+}
+
+export const speechQueueSize = () => queue.size;
+export const isSpeaking = () => queue.busy;

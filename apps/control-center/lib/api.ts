@@ -346,7 +346,88 @@ export const api = {
   mk2Settings: () => http<Mk2Settings>("/api/settings"),
   updateMk2Settings: (b: Mk2SettingsUpdate) =>
     http<Mk2Settings>("/api/settings", { method: "PUT", body: JSON.stringify(b) }),
+
+  // ---- /api/voice (Kokoro local TTS; MK2-API) ---------------------------
+  /** Engine + model readiness. */
+  voiceStatus: () => http<VoiceStatus>("/api/voice/status"),
+  /** All Kokoro voices, British first (server-ordered). */
+  voiceVoices: () => http<VoiceInfo[]>("/api/voice/voices"),
+  /**
+   * Synthesise `text` to a WAV Blob. Throws `VoiceUnavailableError` on 503
+   * (model still loading) so callers can fall back to speechSynthesis.
+   */
+  voiceTts: async (text: string, opts: { voice?: string | null; speed?: number | null; signal?: AbortSignal } = {}): Promise<Blob> => {
+    const body: Record<string, unknown> = { text };
+    if (opts.voice) body.voice = opts.voice;
+    if (typeof opts.speed === "number" && Number.isFinite(opts.speed)) body.speed = opts.speed;
+    const r = await fetch(DAEMON_BASE + "/api/voice/tts", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: opts.signal,
+    });
+    if (r.status === 503) throw new VoiceUnavailableError(await errorMessage(r, "voice model is loading"));
+    if (!r.ok) throw new Error(await errorMessage(r, r.statusText));
+    return await r.blob();
+  },
+  /** Synthesise and play on the Mac's speakers (daemon-side afplay queue). */
+  voiceSpeak: (text: string, opts: { voice?: string | null; speed?: number | null } = {}) =>
+    http<{ ok: boolean; seconds: number }>("/api/voice/speak", {
+      method: "POST",
+      body: JSON.stringify({ text, ...(opts.voice ? { voice: opts.voice } : {}), ...(typeof opts.speed === "number" ? { speed: opts.speed } : {}) }),
+    }),
+  /** Ask the daemon to download/warm the Kokoro model now. */
+  voicePreload: () => http<VoiceStatus>("/api/voice/preload", { method: "POST" }),
 };
+
+async function errorMessage(r: Response, fallback: string): Promise<string> {
+  try {
+    const j = await r.json();
+    if (j?.error) return typeof j.error === "string" ? j.error : JSON.stringify(j.error);
+  } catch {
+    /* ignore */
+  }
+  return fallback;
+}
+
+/** Thrown by `api.voiceTts` when the daemon answers 503 (Kokoro still loading). */
+export class VoiceUnavailableError extends Error {
+  readonly unavailable = true as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "VoiceUnavailableError";
+  }
+}
+
+export type VoiceEngine = "kokoro" | "say";
+
+/** `GET /api/voice/status`. */
+export interface VoiceStatus {
+  engine: VoiceEngine;
+  ready: boolean;
+  loading: boolean;
+  voice: string;
+  speed: number;
+  modelDir?: string;
+  detail?: string;
+}
+
+/** One entry of `GET /api/voice/voices`. */
+export interface VoiceInfo {
+  id: string;
+  label: string;
+  lang: string;
+  gender: "m" | "f" | string;
+}
+
+/** Nested `voice` settings (MK2-API). `voice` is the legacy macOS `say` voice. */
+export interface VoiceSettings {
+  enabled: boolean;
+  engine: VoiceEngine;
+  voice: string;
+  kokoroVoice: string;
+  speed: number;
+}
 
 // ---------------------------------------------------------------------------
 // Mark II response/request shapes that are route-local (not in @jarvis/shared).
@@ -394,7 +475,7 @@ export interface Mk2Settings {
   anthropic: { hasApiKey: boolean; apiKeyLast4: string | null; apiKeySource: "env" | "secret" | null };
   agent: { model: string; fastModel: string; effort: AgentEffort; maxIterations: number };
   persona: { address: string };
-  voice: { enabled: boolean; voice: string };
+  voice: VoiceSettings;
   pulse: PulseSettings;
   shell: { allow: string[] };
   approvals: { timeoutMin: number };

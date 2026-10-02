@@ -9,9 +9,11 @@ import { startMemory, stopMemory } from "../memory";
 import { startChannels, stopChannels } from "../channels";
 import { startProtocols, stopProtocols } from "../protocols";
 import { startPulse, stopPulse } from "../pulse";
+import { startVoice, stopVoice } from "../voice";
 
 const ORDER: [string, () => Promise<void>, () => Promise<void>][] = [
   ["connectors", startConnectors, stopConnectors], // registry + host connectors + MCP
+  ["voice", startVoice, stopVoice], // Kokoro TTS (preloads in the background; never blocks boot)
   ["agent", startAgent, stopAgent], // provider, executor, approvals, conversations
   ["memory", startMemory, stopMemory],
   ["channels", startChannels, stopChannels],

@@ -8,6 +8,7 @@ import { DEFAULT_CONCURRENCY } from "../../config";
 import * as repo from "../../db/repo";
 import { getSecret, setSecret } from "../../secrets";
 import { warn } from "../../util/log";
+import { DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, SPEED_MAX, SPEED_MIN, isKokoroVoice } from "../../voice/voices";
 
 const r = new Hono();
 
@@ -33,7 +34,10 @@ export const MK2_SETTING_DEFAULTS = {
   "agent.maxIterations": 40,
   "persona.address": "sir",
   "voice.enabled": false,
+  "voice.engine": "kokoro" as "kokoro" | "say",
   "voice.voice": "Daniel",
+  "voice.kokoroVoice": DEFAULT_KOKORO_VOICE,
+  "voice.speed": DEFAULT_SPEED,
   "pulse.intervalMin": 30,
   "pulse.debounceSec": 20,
   "pulse.quietStart": "23:00",
@@ -100,7 +104,16 @@ export const SettingsUpdate = z
       })
       .optional(),
     persona: z.object({ address: z.string().max(40).optional() }).optional(),
-    voice: z.object({ enabled: z.boolean().optional(), voice: z.string().min(1).max(60).optional() }).optional(),
+    voice: z
+      .object({
+        enabled: z.boolean().optional(),
+        engine: z.enum(["kokoro", "say"]).optional(),
+        /** macOS `say` voice (legacy / fallback). */
+        voice: z.string().min(1).max(60).optional(),
+        kokoroVoice: z.string().refine(isKokoroVoice, { message: "unknown Kokoro voice id" }).optional(),
+        speed: z.number().min(SPEED_MIN).max(SPEED_MAX).optional(),
+      })
+      .optional(),
     pulse: z
       .object({
         intervalMin: z.number().int().min(1).max(1440).optional(),
@@ -164,7 +177,13 @@ export function readSettings() {
       maxIterations: get("agent.maxIterations"),
     },
     persona: { address: get("persona.address") },
-    voice: { enabled: get("voice.enabled"), voice: get("voice.voice") },
+    voice: {
+      enabled: get("voice.enabled"),
+      engine: get("voice.engine"),
+      voice: get("voice.voice"),
+      kokoroVoice: get("voice.kokoroVoice"),
+      speed: get("voice.speed"),
+    },
     pulse: {
       intervalMin: get("pulse.intervalMin"),
       debounceSec: get("pulse.debounceSec"),
@@ -217,6 +236,9 @@ export function applySettings(u: SettingsUpdate): string[] {
   if (u.voice) {
     if (u.voice.enabled !== undefined) set("voice.enabled", u.voice.enabled);
     if (u.voice.voice !== undefined) set("voice.voice", u.voice.voice);
+    if (u.voice.engine !== undefined) set("voice.engine", u.voice.engine);
+    if (u.voice.kokoroVoice !== undefined) set("voice.kokoroVoice", u.voice.kokoroVoice);
+    if (u.voice.speed !== undefined) set("voice.speed", u.voice.speed);
   }
   if (u.pulse) {
     if (u.pulse.intervalMin !== undefined) set("pulse.intervalMin", u.pulse.intervalMin);

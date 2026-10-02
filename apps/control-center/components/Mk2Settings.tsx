@@ -2,12 +2,12 @@
 // Mark II settings sections (Provider, Persona, Voice, Pulse, Shell allowlist,
 // Approvals). Rendered inside app/settings/page.tsx above the Mark I cards.
 import { useCallback, useEffect, useState } from "react";
-import { Bot, KeyRound, FlaskConical, Check, UserRound, Volume2, Activity, Terminal, ShieldCheck, Eye, EyeOff, Trash2 } from "lucide-react";
+import { Bot, KeyRound, FlaskConical, Check, UserRound, Activity, Terminal, ShieldCheck, Eye, EyeOff, Trash2 } from "lucide-react";
 import type { ProviderInfo } from "@jarvis/shared";
 import { api, type Mk2Settings, type Mk2SettingsUpdate, type ProviderPreferred, type AgentEffort } from "@/lib/api";
 import { Card, Button, Input, Select, Label, Textarea, Badge, cn } from "@/components/ui";
 import { Toggle, AsyncButton, ErrorBox, LoadingRows, Segmented, useFlash, Pill } from "@/components/mk2";
-import { listVoices, speak, speechOutputSupported } from "@/lib/voice";
+import { VoiceSettingsCard } from "@/components/VoiceSettings";
 
 const MODEL_PRESETS = [
   { value: "claude-opus-5-5", label: "Opus 5.5 — best" },
@@ -59,7 +59,7 @@ export function Mk2SettingsSections() {
       </div>
       <ProviderCard s={s} provider={provider} put={put} onError={(m) => flash(m, "err")} />
       <PersonaCard s={s} put={put} onError={(m) => flash(m, "err")} />
-      <VoiceCard s={s} put={put} onError={(m) => flash(m, "err")} />
+      <VoiceSettingsCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <PulseCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <ShellCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <ApprovalsCard s={s} put={put} onError={(m) => flash(m, "err")} />
@@ -320,50 +320,6 @@ function PersonaCard({ s, put, onError }: CardProps) {
 }
 
 // ---------------------------------------------------------------------------
-
-function VoiceCard({ s, put, onError }: CardProps) {
-  const [voices, setVoices] = useState<string[]>([]);
-  const [voice, setVoice] = useState(s.voice.voice);
-  useEffect(() => setVoice(s.voice.voice), [s.voice.voice]);
-  useEffect(() => {
-    if (!speechOutputSupported()) return;
-    const upd = () => setVoices(listVoices().filter((v) => /^en/i.test(v.lang)).map((v) => v.name));
-    upd();
-    const t = setTimeout(upd, 500);
-    return () => clearTimeout(t);
-  }, []);
-  return (
-    <Card>
-      <H
-        icon={Volume2}
-        color="text-sky-300"
-        right={<Toggle checked={s.voice.enabled} onChange={(v) => put({ voice: { enabled: v } }, v ? "Voice on" : "Voice off").catch((e) => onError(e.message))} label="Voice enabled" />}
-      >
-        Voice
-      </H>
-      <p className="mb-3 text-xs text-zinc-400">
-        On the Mac, JARVIS speaks notifications with <code className="mono">say -v {s.voice.voice || "Daniel"}</code>. In the browser the JARVIS page uses the closest en-GB voice.
-      </p>
-      <div className="flex items-end gap-2">
-        <div className="flex-1">
-          <Label>Voice name</Label>
-          <Input value={voice} onChange={(e) => setVoice(e.target.value)} list="voice-names" placeholder="Daniel" />
-          <datalist id="voice-names">
-            {Array.from(new Set(["Daniel", "Serena", "Oliver", "Kate", ...voices])).map((v) => (
-              <option key={v} value={v} />
-            ))}
-          </datalist>
-        </div>
-        <Button variant="ghost" onClick={() => speak("Good evening, sir. All systems are nominal.", { voice })} disabled={!speechOutputSupported()} title="Preview in the browser">
-          Preview
-        </Button>
-        <AsyncButton disabled={voice.trim() === s.voice.voice || !voice.trim()} onClick={() => put({ voice: { voice: voice.trim() } }, "Voice saved")} onError={onError}>
-          Save
-        </AsyncButton>
-      </div>
-    </Card>
-  );
-}
 
 // ---------------------------------------------------------------------------
 

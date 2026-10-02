@@ -32,7 +32,7 @@ import {
 } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useChannelEvents, useGlobalEvents } from "@/lib/ws";
-import { speechInputSupported, speechOutputSupported, speak, stopSpeaking, createRecognizer, type Recognizer } from "@/lib/voice";
+import { speechInputSupported, speechOutputSupported, speak, stopSpeaking, warmVoice, useSpeaking, createRecognizer, type Recognizer } from "@/lib/voice";
 import { Button, Spinner, cn, Input } from "@/components/ui";
 import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/ApprovalCard";
@@ -79,7 +79,7 @@ export default function JarvisPage() {
   const [convError, setConvError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string>(MAIN_CONVERSATION_ID);
   const [provider, setProvider] = useState<ProviderInfo | null>(null);
-  const [voiceName, setVoiceName] = useState<string | null>(null);
+  const speaking = useSpeaking();
   const [serverBusy, setServerBusy] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -129,10 +129,6 @@ export default function JarvisPage() {
   useEffect(() => {
     loadConversations();
     api.agentProvider().then(setProvider).catch(() => setProvider(null));
-    api
-      .mk2Settings()
-      .then((s) => setVoiceName(s?.voice?.voice ?? null))
-      .catch(() => {});
     try {
       setSpeakOn(localStorage.getItem(SPEAK_KEY) === "1");
     } catch {
@@ -178,8 +174,8 @@ export default function JarvisPage() {
     if (!speakOn || !t || base.busy) return;
     if (spokenRef.current === t) return;
     spokenRef.current = t;
-    speak(t, { voice: voiceName });
-  }, [base.lastFinalText, base.busy, speakOn, voiceName]);
+    speak(t).catch(() => {});
+  }, [base.lastFinalText, base.busy, speakOn]);
 
   // Provider changes from elsewhere (settings page) — keep the banner honest.
   useGlobalEvents(["connector_status", "notification"], () => {
@@ -235,6 +231,7 @@ export default function JarvisPage() {
   sendRef.current = send;
 
   async function cancel() {
+    stopSpeaking();
     try {
       await api.cancelAgentTurn(activeId);
     } catch (e) {
@@ -289,6 +286,7 @@ export default function JarvisPage() {
       } catch {
         /* ignore */
       }
+      if (!v) warmVoice();
       return !v;
     });
   }
@@ -383,8 +381,21 @@ export default function JarvisPage() {
         {/* Header */}
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-indigo-400 to-violet-600 text-white shadow-lg shadow-indigo-500/20">
-              <Sparkles size={18} />
+            <div className="relative h-9 w-9 shrink-0" aria-live="polite" aria-label={speaking ? "JARVIS is speaking" : undefined}>
+              {speaking && (
+                <>
+                  <span aria-hidden className="absolute inset-0 animate-ping rounded-xl bg-indigo-400/40 [animation-duration:1.6s]" />
+                  <span aria-hidden className="absolute -inset-1 rounded-2xl bg-indigo-400/20 blur-md animate-pulse" />
+                </>
+              )}
+              <div
+                className={cn(
+                  "relative grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-indigo-400 to-violet-600 text-white shadow-lg shadow-indigo-500/20 transition-shadow",
+                  speaking && "shadow-indigo-400/50 ring-2 ring-indigo-300/50",
+                )}
+              >
+                <Sparkles size={18} />
+              </div>
             </div>
             <div className="min-w-0">
               <button
@@ -416,9 +427,22 @@ export default function JarvisPage() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {mounted && speechOutputSupported() && speaking && (
+              <Button variant="ghost" size="sm" title="Stop speaking" onClick={() => stopSpeaking()} className="text-indigo-200">
+                <Square size={13} />
+                <span className="sr-only">Stop speaking</span>
+              </Button>
+            )}
             {mounted && speechOutputSupported() && (
-              <Button variant={speakOn ? "primary" : "ghost"} size="sm" title={speakOn ? "Voice replies on" : "Read replies aloud"} onClick={toggleSpeak}>
-                {speakOn ? <Volume2 size={15} /> : <VolumeX size={15} />}
+              <Button
+                variant={speakOn ? "primary" : "ghost"}
+                size="sm"
+                title={speakOn ? "Voice replies on" : "Read replies aloud"}
+                onClick={toggleSpeak}
+                className={cn(speaking && "ring-2 ring-indigo-300/60")}
+              >
+                {speakOn ? <Volume2 size={15} className={cn(speaking && "animate-pulse")} /> : <VolumeX size={15} />}
+                <span className="sr-only">{speakOn ? "Voice replies on" : "Read replies aloud"}</span>
               </Button>
             )}
             <Button variant="ghost" size="sm" onClick={newConversation} title="New conversation">

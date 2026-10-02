@@ -66,6 +66,9 @@ export interface ToolContext {
   callTool(name: string, input: unknown): Promise<ToolResult>;
   /** Cooperative cancellation. */
   signal?: AbortSignal;
+  /** Speak aloud on the host's speakers (daemon: Kokoro local TTS, queued; falls back to macOS `say`).
+   *  Resolves when playback finishes. Absent on hosts without audio. */
+  speak?(text: string, opts?: { voice?: string; speed?: number }): Promise<void>;
 }
 
 export interface Tool<I = any> {

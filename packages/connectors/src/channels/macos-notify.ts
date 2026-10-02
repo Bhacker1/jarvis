@@ -1,5 +1,6 @@
 // macos-notify Channel — local macOS notification (osascript `display notification`)
-// plus optional speech (`say -v <voice>`) when setting `voice.enabled` is true.
+// plus optional speech when setting `voice.enabled` is true: the host's `ctx.speak`
+// (Kokoro local neural TTS, queued) when present, else `say -v <voice>`.
 import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, InboundMessage } from "@jarvis/core";
 import { plainify } from "../_util/comms-common";
 import { runCmd, which } from "../_util/sys-exec";
@@ -26,6 +27,13 @@ export function buildNotificationScript(p: { title: string; subtitle?: string; b
   return parts.join(" ");
 }
 
+/** Human label of the active voice for status lines. */
+export function voiceLabel(ctx: ConnectorContext): string {
+  const engine = ctx.getSetting<string>("voice.engine", "kokoro");
+  if (engine !== "say" && ctx.speak) return `Kokoro ${ctx.getSetting<string>("voice.kokoroVoice", "bm_fable")}`;
+  return ctx.getSetting<string>("voice.voice", "Daniel");
+}
+
 /** Text prepared for `say`: markdown stripped, URLs shortened, capped. */
 export function speakableText(text: string): string {
   let s = plainify(text).replace(/https?:\/\/\S+/g, "a link").replace(/\s+/g, " ").trim();
@@ -46,7 +54,7 @@ export class MacosNotifyChannel extends ChannelBase implements Channel {
     if (!IS_MAC) return { state: "unavailable", detail: `macOS only (running on ${process.platform}).` };
     if (!which("osascript")) return { state: "unavailable", detail: "osascript not found." };
     const voice = ctx.getSetting<boolean>("voice.enabled", false);
-    const voiceName = ctx.getSetting<string>("voice.voice", "Daniel");
+    const voiceName = voiceLabel(ctx);
     return { state: "ready", detail: `Notifications ready${voice ? `; voice on (${voiceName})` : "; voice off (setting voice.enabled)"}.` };
   }
 
@@ -65,10 +73,17 @@ export class MacosNotifyChannel extends ChannelBase implements Channel {
     const parts = notificationParts(msg.text, msg.urgency);
     const r = await runOsa(buildNotificationScript({ ...parts, sound: msg.urgency === "high" ? "Glass" : undefined }), { app: "Notification Center", timeoutMs: 10_000 });
     if (!r.ok) throw new Error(`Notification failed: ${r.error}`);
-    if (ctx.getSetting<boolean>("voice.enabled", false) && which("say")) {
+    if (!ctx.getSetting<boolean>("voice.enabled", false)) return;
+    const text = speakableText(msg.text);
+    if (!text) return;
+    if (ctx.speak) {
+      // Host-provided voice (Kokoro, serialised queue). Fire and forget: must not block delivery.
+      ctx.speak(text).catch((e) => ctx.log("warn", "speak failed", { error: e instanceof Error ? e.message : String(e) }));
+      return;
+    }
+    if (which("say")) {
       const voice = ctx.getSetting<string>("voice.voice", "Daniel");
-      const text = speakableText(msg.text);
-      if (text) {
+      {
         // Fire and forget: speech can take a while and must not block the caller.
         runCmd(["say", "-v", voice, text], { timeoutMs: 120_000 }).then(
           (res) => {

@@ -16,6 +16,7 @@ import * as repo from "../db/repo";
 import * as mk2 from "../db/repo-mk2";
 import { setSecret, getSecret as readSecret } from "../secrets";
 import { err, log as info, warn } from "../util/log";
+import { speak as voiceSpeak } from "../voice";
 
 export {
   MK2_VERSION,
@@ -210,6 +211,11 @@ export const activeTimerCount = () => timers.size;
 // context factories
 // ---------------------------------------------------------------------------
 
+/** ctx.speak → the voice module (Kokoro, queued; `say` fallback). */
+async function hostSpeak(text: string, opts?: { voice?: string; speed?: number }): Promise<void> {
+  await voiceSpeak(text, opts);
+}
+
 /**
  * Context handed to `connector.status()/tools()/eventSources()`. `scope` is the
  * connector id (used as log prefix and default event source).
@@ -224,6 +230,7 @@ export function makeConnectorContext(scope = "connector"): ConnectorContext {
     emit: (e) => void emitEvent({ ...e, source: e.source || scope }, scope),
     log: (level, msg, extra) => hostLog(scope, level, msg, extra),
     setInterval: (fn, ms) => trackedSetInterval(scope, fn, ms),
+    speak: hostSpeak,
   };
 }
 
@@ -267,6 +274,7 @@ export function makeToolContext(actor: Actor, channel?: string, opts: ToolContex
     emit: (e) => void emitEvent({ ...e, source: e.source || scope }, scope),
     log: (level, msg, extra) => hostLog(scope, level, msg, extra),
     signal: opts.signal,
+    speak: hostSpeak,
     async callTool(name, input) {
       if (!toolExecutor) {
         return {
