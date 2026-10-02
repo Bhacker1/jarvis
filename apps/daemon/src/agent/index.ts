@@ -185,6 +185,24 @@ async function memoryContext(inputText: string, opts: { touch?: boolean } = {}):
 let provider: Provider | null = null;
 let selectionReason = "not started";
 let providerFingerprint = "";
+/** Set when the Anthropic key is out of credits / rejected: stay on the Claude Code
+ *  subscription until the key or provider preference changes (fingerprint reset). */
+let billingFallback = false;
+
+/** Does this provider failure mean the API key cannot be used right now? */
+export function isBillingOrAuthFailure(error: string | undefined): boolean {
+  if (!error) return false;
+  return /credit balance|usage credits|out of credits|insufficient[_ ]credits|billing|payment|quota exceeded|\b40[13]\b|\b402\b|invalid x-api-key|authentication_error|permission_error/i.test(error);
+}
+
+function subscriptionProvider(): Provider | null {
+  try {
+    const sel = selectProviderWithReason({ preferred: "claude-cli", claudeBin: CLAUDE_BIN, mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined, cliCwd: CLI_CWD });
+    return sel.provider.id === "claude-cli" ? sel.provider : null;
+  } catch {
+    return null;
+  }
+}
 
 function providerOptionsFingerprint(apiKey: string | null): string {
   const s = readSettingsSafe();
@@ -215,7 +233,9 @@ function readSettingsSafe() {
 export function rebuildProvider(): Provider {
   const apiKey = getSecretSafe("anthropic.apiKey");
   const s = readSettingsSafe();
-  const preferred = s.provider.preferred as ProviderId | "auto";
+  const nextFp = providerOptionsFingerprint(apiKey);
+  if (nextFp !== providerFingerprint) billingFallback = false; // new key / preference → try the API again
+  const preferred = billingFallback ? ("claude-cli" as const) : (s.provider.preferred as ProviderId | "auto");
   try {
     const sel = selectProviderWithReason({
       apiKey,
@@ -228,7 +248,7 @@ export function rebuildProvider(): Provider {
       cliCwd: CLI_CWD,
     });
     provider = sel.provider;
-    selectionReason = sel.reason;
+    selectionReason = billingFallback ? `API key out of credits/rejected — using the Claude Code subscription (${sel.reason})` : sel.reason;
   } catch (e) {
     hostLog(SCOPE, "error", "provider selection failed", { error: e });
     selectionReason = `provider selection failed: ${(e as Error).message}`;
@@ -614,11 +634,64 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       signal: controller.signal,
     });
 
+    // The API key ran out of credits (or was rejected) mid-conversation: fall back to the
+    // user's Claude Code subscription for this turn and stay there until the key changes.
+    let finalResult = result;
+    let usedProvider: Provider = base;
+    if (base.id === "anthropic" && result.status === "failed" && isBillingOrAuthFailure(result.error) && !controller.signal.aborted) {
+      const cli = subscriptionProvider();
+      if (cli) {
+        billingFallback = true;
+        hostLog(SCOPE, "warn", "Anthropic key unusable — falling back to the Claude Code subscription", { error: result.error });
+        provider = cli;
+        selectionReason = `API key out of credits/rejected — using the Claude Code subscription`;
+        try {
+          repo.setSetting("provider.id", cli.id);
+        } catch {
+          /* ignore */
+        }
+        emit({ type: "error", message: "API key out of credits — switching to your Claude Code subscription for this reply." });
+        finalResult = await runTurn({
+          conversation: { id: conversationId, messages: history },
+          input: opts.input ?? null,
+          tools: registryForTurn(toolFilter),
+          policy: {
+            overrides: new Proxy({} as Record<string, PolicyDecision | undefined>, { get: (_t, k) => (typeof k === "string" ? policyOverride(k) : undefined) }),
+            shellAllowlist: setting("shell.allow"),
+            isConnectorTrusted,
+            approvalTimeoutMs: approvalTimeoutMs(),
+          },
+          provider: providerForConversation(cli, conversationId),
+          model,
+          effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
+          context,
+          persona: { voiceEnabled: !!s.voice?.enabled, extraGuidance: opts.extraGuidance },
+          onEvent: emit,
+          approvals: getApprovalBroker(),
+          audit: (record) => {
+            try {
+              mk2.insertToolCall(record);
+            } catch (e) {
+              hostLog(SCOPE, "warn", "tool_calls insert failed", { error: e, toolName: record.toolName });
+            }
+            bus.emit("tool_called", { record });
+          },
+          toolContext: makeToolContext(actor, channel, { signal: controller.signal }),
+          actor,
+          turnId,
+          maxIterations: opts.maxIterations ?? (Number(s.agent.maxIterations) || 40),
+          signal: controller.signal,
+        });
+        usedProvider = cli;
+      }
+    }
+    const result2 = finalResult;
+
     // Persist the transcript (model/provider stamped) and tell listeners.
-    const toPersist: StoredMessage[] = result.messagesToPersist.map((m) => ({
+    const toPersist: StoredMessage[] = result2.messagesToPersist.map((m) => ({
       ...m,
       model: m.model ?? model,
-      provider: m.provider ?? base.id,
+      provider: m.provider ?? usedProvider.id,
     }));
     if (toPersist.length) {
       try {
@@ -631,17 +704,17 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
 
     bus.emit("turn_completed", {
       conversationId,
-      turnId: result.turnId,
+      turnId: result2.turnId,
       channel,
-      status: result.status,
+      status: result2.status,
       userText: inputText,
-      assistantText: result.text,
+      assistantText: result2.text,
       isPulse: conversationId === PULSE_CONVERSATION_ID,
     });
 
     void rollSummary(conversationId, base, s.agent.fastModel).catch((e) => hostLog(SCOPE, "warn", "summary roll failed", { error: e }));
 
-    return { status: result.status, text: result.text, turnId: result.turnId, usage: result.usage, ...(result.error ? { error: result.error } : {}) };
+    return { status: result2.status, text: result2.text, turnId: result2.turnId, usage: result2.usage, ...(result2.error ? { error: result2.error } : {}) };
   } catch (e) {
     const message = (e as Error)?.message ?? String(e);
     hostLog(SCOPE, "error", `turn ${turnId} crashed`, { error: message, conversationId });

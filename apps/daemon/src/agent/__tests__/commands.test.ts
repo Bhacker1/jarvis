@@ -70,3 +70,18 @@ describe("formatMinutes + splitForChannel", () => {
     expect(splitForChannel("hello", 4000)).toEqual(["hello"]);
   });
 });
+
+import { isBillingOrAuthFailure } from "../index";
+describe("isBillingOrAuthFailure", () => {
+  test("recognises credit/billing/auth failures", () => {
+    expect(isBillingOrAuthFailure("Provider error: Anthropic API error 400: Your credit balance is too low to access the Anthropic API.")).toBe(true);
+    expect(isBillingOrAuthFailure("Anthropic API error 401: invalid x-api-key")).toBe(true);
+    expect(isBillingOrAuthFailure("Anthropic API error 402: payment required")).toBe(true);
+    expect(isBillingOrAuthFailure("Your API key has run out of usage credits")).toBe(true);
+  });
+  test("ignores unrelated failures", () => {
+    expect(isBillingOrAuthFailure("Too many strict tools (44).")).toBe(false);
+    expect(isBillingOrAuthFailure("Reached the maximum of 40 tool iterations.")).toBe(false);
+    expect(isBillingOrAuthFailure(undefined)).toBe(false);
+  });
+});
