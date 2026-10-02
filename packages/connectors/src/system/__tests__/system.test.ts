@@ -151,6 +151,11 @@ describe("filesystem (scratch dir)", () => {
     }
     const w = await tool("write_file").run(toolCtx, { path: "/usr/local/evil", content: "x" });
     expect(w.isError).toBe(true);
+    for (const p of ["~/.zshrc", "~/Library/LaunchAgents/evil.plist", "~/.ssh/authorized_keys", join(dir, ".jarvis2", "secret.key")]) {
+      const s = await tool("write_file").run({ ...toolCtx, dataDir: join(dir, ".jarvis2") }, { path: p, content: "x" });
+      expect(s.isError).toBe(true);
+      expect(resultText(s)).toContain("off-limits");
+    }
     const b = await tool("read_file").run(toolCtx, { path: "/bin/ls" });
     expect(resultText(b)).toContain("binary file");
   });
@@ -178,6 +183,10 @@ describe("shell", () => {
     const e = await tool("run_command").run(toolCtx, { command: "true", env: { PATH: "/x" } });
     expect(e.isError).toBe(true);
     expect(resultText(e)).toContain("cannot be overridden");
+    for (const k of ["GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT", "JAVA_TOOL_OPTIONS", "PYTHONPATH", "NODE_OPTIONS", "GIT_PAGER"]) {
+      const g = await tool("run_command").run(toolCtx, { command: "true", env: { [k]: "/x" } });
+      expect(g.isError).toBe(true);
+    }
   });
   test("output is capped around 20k chars", async () => {
     const r = await tool("run_command").run(toolCtx, { command: "yes abcdefghij | head -c 300000" });

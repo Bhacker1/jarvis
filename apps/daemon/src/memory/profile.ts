@@ -14,12 +14,24 @@ import {
   getProfileGeneratedBy,
   getProfileNotes,
   getProfileText,
+  getProfileFailures,
+  getProfileLastAttemptAt,
   getProfileUpdatedAt,
+  recordProfileAttempt,
   setProfile,
+  writeSetting,
+  MEMORY_SETTING_KEYS,
 } from "./settings";
 
 export const PROFILE_REGEN_THRESHOLD = 5;
 export const PROFILE_MAX_AGE_MS = DAY_MS;
+/** Backoff after consecutive failed/empty regenerations: 1h, 4h, then 24h. */
+export const PROFILE_BACKOFF_MS = [60 * 60_000, 4 * 60 * 60_000, DAY_MS] as const;
+
+export function profileBackoffMs(failures: number): number {
+  if (failures <= 0) return 0;
+  return PROFILE_BACKOFF_MS[Math.min(failures, PROFILE_BACKOFF_MS.length) - 1]!;
+}
 /** Memories handed to the model when regenerating. */
 const PROFILE_MATERIAL_LIMIT = 150;
 
@@ -156,6 +168,8 @@ export interface RegenerateOptions {
   /** When no provider is ready: write the deterministic digest instead of throwing.
    *  Defaults to true only while no profile exists yet. */
   allowFallback?: boolean;
+  /** Explicit user action (`POST /profile/regenerate`): may replace a hand-written profile. */
+  force?: boolean;
   signal?: AbortSignal;
 }
 
@@ -164,13 +178,25 @@ export interface RegenerateOptions {
  * profile; throws MemoryProviderUnavailableError when no model is ready and a
  * fallback is not allowed (so the route can answer 503 and a hand-written or
  * model-written profile is never silently replaced by the digest).
+ *
+ * A profile the user typed by hand (generatedBy "user") is treated as pinned:
+ * automatic runs (nightly / threshold) leave it alone until the user clicks
+ * regenerate (`force: true`). An empty digest is never written over a non-empty
+ * profile without `force`.
  */
 export async function regenerateProfile(opts: RegenerateOptions = {}): Promise<MemoryProfile> {
+  if (!opts.force && getProfileGeneratedBy() === "user" && getProfileText().trim()) {
+    hostLog("memory", "debug", "profile regeneration skipped: hand-written profile is kept", { reason: opts.reason });
+    writeSetting(MEMORY_SETTING_KEYS.newSinceProfile, 0); // hand-written counts as fresh until the user regenerates
+    recordProfileAttempt(true);
+    return getProfile();
+  }
   const memories = collectProfileMaterial();
   const notes = getProfileNotes();
   if (memories.length === 0 && !notes.trim()) {
-    setProfile("", "fallback");
+    if (opts.force || !getProfileText().trim()) setProfile("", "fallback");
     hostLog("memory", "debug", "profile regenerated: nothing to summarise", { reason: opts.reason });
+    recordProfileAttempt(true);
     return getProfile();
   }
 
@@ -188,18 +214,25 @@ export async function regenerateProfile(opts: RegenerateOptions = {}): Promise<M
       throw new MemoryProviderUnavailableError(detail ? `No model provider is ready: ${detail.slice(0, 200)}` : undefined);
     }
     setProfile(buildFallbackProfile(memories, notes), "fallback");
+    recordProfileAttempt(true);
     hostLog("memory", "info", "profile regenerated with the deterministic digest (no provider)", { reason: opts.reason });
     return getProfile();
   }
 
   const material = renderMaterial(memories, notes);
-  const res = await provider.complete({
-    model: opts.model ?? getFastModel(),
-    system: PROFILE_SYSTEM,
-    prompt: `Material (${memories.length} memories):\n\n${material}\n\nWrite the profile now (≤ ${MEMORY_PROFILE_MAX_CHARS} characters).`,
-    maxTokens: 900,
-    signal: opts.signal,
-  });
+  let res: { text?: string; json?: unknown };
+  try {
+    res = await provider.complete({
+      model: opts.model ?? getFastModel(),
+      system: PROFILE_SYSTEM,
+      prompt: `Material (${memories.length} memories):\n\n${material}\n\nWrite the profile now (≤ ${MEMORY_PROFILE_MAX_CHARS} characters).`,
+      maxTokens: 900,
+      signal: opts.signal,
+    });
+  } catch (e) {
+    recordProfileAttempt(false);
+    throw e;
+  }
   let text = typeof res.text === "string" ? res.text : "";
   if (!text.trim() && res.json && typeof res.json === "object") {
     const j = res.json as Record<string, unknown>;
@@ -208,19 +241,36 @@ export async function regenerateProfile(opts: RegenerateOptions = {}): Promise<M
   }
   const profile = truncateProfile(text);
   if (!profile) {
-    hostLog("memory", "warn", "profile model returned empty text; keeping the previous profile", { reason: opts.reason });
+    recordProfileAttempt(false);
+    hostLog("memory", "warn", "profile model returned empty text; keeping the previous profile", { reason: opts.reason, failures: getProfileFailures() });
     return getProfile();
   }
   setProfile(profile, "model");
+  recordProfileAttempt(true);
   hostLog("memory", "info", "profile regenerated", { reason: opts.reason, chars: profile.length, memories: memories.length });
   return getProfile();
 }
 
-/** True when the counter or the age says the profile is due. Pure. */
-export function profileIsDue(input: { newSinceProfile: number; updatedAt: number | null; now?: number; threshold?: number; maxAgeMs?: number }): boolean {
+/**
+ * True when the counter or the age says the profile is due. Pure. After failed
+ * or empty regenerations (`failures` > 0) the attempt is held back for
+ * `profileBackoffMs(failures)` since `lastAttemptAt`, so a broken fast model is
+ * not re-invoked with the full material on every tick.
+ */
+export function profileIsDue(input: {
+  newSinceProfile: number;
+  updatedAt: number | null;
+  now?: number;
+  threshold?: number;
+  maxAgeMs?: number;
+  failures?: number;
+  lastAttemptAt?: number | null;
+}): boolean {
   const threshold = input.threshold ?? PROFILE_REGEN_THRESHOLD;
   const maxAge = input.maxAgeMs ?? PROFILE_MAX_AGE_MS;
   const now = input.now ?? Date.now();
+  const failures = input.failures ?? 0;
+  if (failures > 0 && input.lastAttemptAt != null && now - input.lastAttemptAt < profileBackoffMs(failures)) return false;
   if (input.newSinceProfile >= threshold) return true;
   if (input.newSinceProfile > 0 && (input.updatedAt === null || now - input.updatedAt > maxAge)) return true;
   return false;
@@ -233,7 +283,15 @@ let regenInFlight: Promise<MemoryProfile> | null = null;
  * share one in-flight regeneration. Never throws.
  */
 export async function maybeRegenerateProfile(reason: string, opts: Omit<RegenerateOptions, "reason"> = {}): Promise<boolean> {
-  if (!profileIsDue({ newSinceProfile: getNewSinceProfile(), updatedAt: getProfileUpdatedAt() })) return false;
+  if (
+    !profileIsDue({
+      newSinceProfile: getNewSinceProfile(),
+      updatedAt: getProfileUpdatedAt(),
+      failures: getProfileFailures(),
+      lastAttemptAt: getProfileLastAttemptAt(),
+    })
+  )
+    return false;
   if (regenInFlight) {
     await regenInFlight.catch(() => undefined);
     return false;

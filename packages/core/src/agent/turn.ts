@@ -6,7 +6,10 @@
 //        - tool_use blocks → policy → auto run / ask (approval) / deny
 //        - all results of one round go back in ONE user message
 //        - end_turn → done; pause_turn → continue; max_tokens → retry once
-//          with doubled budget (cap 64k); refusal → surface, run nothing
+//          with doubled budget (cap 64k); refusal → surface, run nothing;
+//          error/max_turns (CLI provider) → failed
+//        - any terminal path that persists tool_use blocks also persists a
+//          matching tool_result message so the transcript stays replayable
 //     3. every tool call is audited via opts.audit
 //     4. returns final text + the messages the host must persist
 import type {
@@ -32,7 +35,8 @@ import { ToolRegistry } from "../registry";
 import { prefixedId, shortId } from "../util/ids";
 
 export const DEFAULT_MAX_ITERATIONS = 40;
-export const DEFAULT_MAX_TOKENS = 8192;
+/** Thinking counts against max_tokens on current models, so match the provider's 16k default. */
+export const DEFAULT_MAX_TOKENS = 16_000;
 export const MAX_TOKENS_CAP = 64_000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
 /** Text content handed back to the model is clipped beyond this many chars. */
@@ -132,6 +136,10 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
   const turnId = opts.turnId ?? prefixedId("turn", now());
   const actor: Actor = opts.actor ?? { kind: "agent", conversationId: opts.conversation.id, turnId };
   const registry = toRegistry(opts.tools);
+  // A plain Tool[] means the host already chose exactly which tools this turn
+  // gets (e.g. the pulse engine passing its hidden `stay_quiet`); `hidden` only
+  // means "hidden from the main agent", so honour it just for a shared registry.
+  const visibleOnly = opts.tools instanceof ToolRegistry;
   const emit = safeEmitter(opts.onEvent);
   const signal = opts.signal;
   const maxIterations = opts.maxIterations ?? DEFAULT_MAX_ITERATIONS;
@@ -141,11 +149,11 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
     opts.systemBlocks ??
     buildSystemBlocks({
       address: opts.context.userAddress,
-      toolGuidance: registry.guidance(),
+      toolGuidance: registry.guidance({ visibleOnly }),
       voiceEnabled: opts.persona?.voiceEnabled,
       extraGuidance: opts.persona?.extraGuidance,
     });
-  const specs: ProviderToolSpec[] = registry.toProviderSpecs({ visibleOnly: true });
+  const specs: ProviderToolSpec[] = registry.toProviderSpecs({ visibleOnly });
 
   const messages: StoredMessage[] = [...opts.conversation.messages];
   const messagesToPersist: StoredMessage[] = [];
@@ -254,6 +262,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
           continue; // nothing appended; the same request is re-sent with more room
         }
         appendAssistant(end.content, roundText);
+        closeOrphanToolUses(toolUses, "Not executed: the response was truncated by the output limit.");
         return finish("failed", { error: `The response exceeded the output limit (${maxTokens} tokens) twice.` });
       }
 
@@ -261,7 +270,15 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
 
       // ---- refusal: surface, never run tools ----------------------------------
       if (end.stopReason === "refusal") {
+        closeOrphanToolUses(toolUses, "Not executed: the response was refused.");
         return finish("refused", { refusal: end.refusal ?? {} });
+      }
+
+      // ---- provider-reported failure (CLI error_during_execution / max_turns) ---
+      if (end.stopReason === "error" || end.stopReason === "max_turns") {
+        closeOrphanToolUses(toolUses, "Not executed: the provider reported an error.");
+        const why = end.error?.trim() || (end.stopReason === "max_turns" ? "the provider hit its turn limit" : "the provider reported an error");
+        return finish("failed", { error: `Provider error: ${why}` });
       }
 
       // ---- pause_turn: the server paused a long-running turn; just continue ----
@@ -325,6 +342,16 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
   function appendUser(msg: StoredMessage): void {
     messages.push(msg);
     messagesToPersist.push(msg);
+  }
+
+  /**
+   * Keep the transcript valid on terminal paths: every persisted tool_use must be
+   * followed by a tool_result, or the next turn is rejected by the API and the
+   * (shared) conversation is stuck until the message ages out of the window.
+   */
+  function closeOrphanToolUses(toolUses: readonly ToolUseBlock[], reason: string): void {
+    if (toolUses.length === 0 || executesToolsItself) return;
+    appendUser(opts.provider.toolResultsMessage(toolUses.map((tu) => ({ toolUseId: tu.id, result: errorResult(reason) }))));
   }
 }
 

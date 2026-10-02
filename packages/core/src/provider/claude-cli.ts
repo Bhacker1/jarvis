@@ -11,7 +11,14 @@ import { ProviderError, asProviderError } from "./errors";
 
 export const DEFAULT_CLAUDE_BIN = path.join(os.homedir(), ".local", "bin", "claude");
 export const MCP_TOOL_PREFIX = "mcp__jarvis__";
-const DISALLOWED_TOOLS = "Bash Edit Write NotebookEdit";
+/**
+ * Every Claude Code built-in is disabled (`--tools ""`) so the ONLY tools the model
+ * can call are the registry tools exposed through the MCP bridge — those go through
+ * JARVIS policy + audit. The explicit denylist is belt-and-braces for CLIs that
+ * ignore `--tools`.
+ */
+export const DISALLOWED_TOOLS =
+  "Bash Edit Write MultiEdit NotebookEdit Read Glob Grep LS WebFetch WebSearch Task Agent TodoWrite Skill BashOutput KillShell";
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const MAX_PROMPT_CHARS = 120_000;
 const MAX_HISTORY_CHARS = 60_000;
@@ -293,11 +300,14 @@ export class ClaudeCliProvider implements Provider {
       "--permission-mode",
       "bypassPermissions",
       "--strict-mcp-config",
+      "--tools",
+      "",
       "--disallowedTools",
       DISALLOWED_TOOLS,
     ];
+    // Replace (not append to) Claude Code's coding-agent prompt so it does not compete with the persona.
     const sys = system.map((s) => s.trim()).filter(Boolean).join("\n\n");
-    if (sys) args.push("--append-system-prompt", sys);
+    if (sys) args.push("--system-prompt", sys);
     if (this.mcpConfigPath) args.push("--mcp-config", this.mcpConfigPath);
     if (this.model) args.push("--model", this.model);
     if (resumeId) args.push("--resume", resumeId);
@@ -380,13 +390,23 @@ export class ClaudeCliProvider implements Provider {
         throw new ProviderError({ kind: "cli", retryable: false, message: `claude CLI failed: ${detail}` });
       }
 
-      yield {
+      // Text was streamed but the CLI still failed (is_error, error_* subtype,
+      // timeout kill, non-zero exit): persist the partial text, report failure.
+      const failed = exitCode !== 0 || result?.isError === true;
+      const subtypeReason = result ? stopReasonFor(result.subtype) : "end_turn";
+      const end: Extract<ProviderStreamEvent, { type: "message_end" }> = {
         type: "message_end",
-        stopReason: result ? stopReasonFor(result.subtype) : "end_turn",
+        stopReason: failed && subtypeReason === "end_turn" ? "error" : subtypeReason,
         // Only text is persisted: tool calls ran inside the CLI and have no results to replay.
         content: blocks.length ? blocks : [{ type: "text", text: "(no response)" }],
         usage: result?.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
       };
+      if (failed) {
+        end.error =
+          stderr.trim().split("\n").slice(-3).join(" ").slice(0, 400) ||
+          (result?.subtype && result.subtype !== "success" ? `claude CLI ${result.subtype}` : `claude exited ${exitCode}`);
+      }
+      yield end;
     } catch (e) {
       throw asProviderError(e, "cli");
     } finally {
@@ -446,7 +466,7 @@ export class ClaudeCliProvider implements Provider {
       "--disallowedTools",
       DISALLOWED_TOOLS,
     ];
-    if (opts.system?.trim()) args.push("--append-system-prompt", opts.system);
+    if (opts.system?.trim()) args.push("--system-prompt", opts.system);
     const model = opts.model ?? this.model;
     if (model) args.push("--model", model);
 

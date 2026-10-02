@@ -11,6 +11,7 @@ import {
   detectAnthropicCredentials,
   mapAnthropicError,
   prepareMessages,
+  supportsEffort,
 } from "../anthropic";
 import { ProviderError } from "../errors";
 
@@ -68,37 +69,67 @@ describe("buildTools", () => {
   });
 });
 
-describe("prepareMessages (preserved-thinking rule)", () => {
+describe("prepareMessages (window alignment, context stripping, thinking replay)", () => {
   const thinking = { type: "thinking", thinking: "hmm", signature: "sig" } as const;
   const text = { type: "text", text: "Hello, sir." } as const;
+  const ctx = (now: string) => ({ type: "text", text: `<context>\nnow: ${now}\n</context>` }) as const;
   const history: StoredMessage[] = [
-    { role: "user", content: "hi", text: "hi", createdAt: 1 },
+    { role: "user", content: [ctx("t1"), { type: "text", text: "hi" }], text: "hi", createdAt: 1 },
     { role: "assistant", content: [thinking, text], text: "Hello, sir.", model: "claude-opus-5-5", createdAt: 2 },
     { role: "assistant", content: [thinking], text: "", model: "claude-opus-5-5", createdAt: 3 },
-    { role: "user", content: [{ type: "text", text: "and?" }], text: "and?", createdAt: 4 },
+    { role: "user", content: [ctx("t2"), { type: "text", text: "and?" }], text: "and?", createdAt: 4 },
   ];
 
-  test("same model → content replayed unchanged", () => {
+  test("same model → thinking replayed unchanged; stale <context> removed from earlier user turns", () => {
     const out = prepareMessages(history, "claude-opus-5-5");
     expect(out).toHaveLength(4);
+    expect(out[0].content).toEqual([{ type: "text", text: "hi" }]);
     expect(out[1].content).toEqual([thinking, text]);
     expect(out[2].content).toEqual([thinking]);
+    // last user message keeps its context and carries the cache breakpoint
+    expect(out[3].content).toEqual([ctx("t2"), { type: "text", text: "and?", cache_control: { type: "ephemeral" } }]);
   });
 
-  test("different model → thinking stripped; empty assistant messages dropped", () => {
+  test("different model → thinking is NOT stripped client-side (server drops unbound blocks)", () => {
     const out = prepareMessages(history, "claude-sonnet-5-5");
-    expect(out).toHaveLength(3);
-    expect(out[1].content).toEqual([text]);
-    expect(out[2].role).toBe("user");
+    expect(out).toHaveLength(4);
+    expect(out[1].content).toEqual([thinking, text]);
+  });
+
+  test("window never starts on an assistant or tool_result-only message", () => {
+    const toolResult = { type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "[]" }] } as const;
+    const cut: StoredMessage[] = [
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "x", input: {} }], text: "", createdAt: 1 },
+      { role: "user", content: [toolResult], text: "", createdAt: 2 },
+      { role: "assistant", content: [text], text: "Hello, sir.", createdAt: 3 },
+      { role: "user", content: "next", text: "next", createdAt: 4 },
+      { role: "assistant", content: [text], text: "Hello, sir.", createdAt: 5 },
+    ];
+    const out = prepareMessages(cut, "m");
+    expect(out.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(out[0].content).toBe("next");
   });
 
   test("messages without a stored model are replayed as-is", () => {
-    const out = prepareMessages([{ role: "assistant", content: [thinking, text], text: "", createdAt: 1 }], "claude-sonnet-5-5");
-    expect(out[0].content).toEqual([thinking, text]);
+    const out = prepareMessages([{ role: "user", content: "q", text: "q", createdAt: 0 }, { role: "assistant", content: [thinking, text], text: "", createdAt: 1 }], "claude-sonnet-5-5");
+    expect(out[1].content).toEqual([thinking, { ...text, cache_control: { type: "ephemeral" } }]);
   });
 
   test("blank string messages are dropped", () => {
     expect(prepareMessages([{ role: "user", content: "   ", text: "", createdAt: 1 }], "m")).toEqual([]);
+  });
+});
+
+describe("supportsEffort (effort / adaptive thinking / fallbacks gate)", () => {
+  test("current models yes, Haiku 4.5 and Sonnet 4.5 no", () => {
+    expect(supportsEffort("claude-opus-5-5")).toBe(true);
+    expect(supportsEffort("claude-sonnet-5-5")).toBe(true);
+    expect(supportsEffort("claude-opus-4-5")).toBe(true);
+    expect(supportsEffort("claude-sonnet-4-6")).toBe(true);
+    expect(supportsEffort("claude-fable-5-1")).toBe(true);
+    expect(supportsEffort("claude-haiku-4-5")).toBe(false);
+    expect(supportsEffort("claude-sonnet-4-5")).toBe(false);
+    expect(supportsEffort("claude-3-5-haiku-latest")).toBe(false);
   });
 });
 

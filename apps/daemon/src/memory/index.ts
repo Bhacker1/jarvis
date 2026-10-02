@@ -7,7 +7,7 @@ import type { InternalEvents } from "../core/bus";
 import { bus } from "../core/bus";
 import { hostLog, trackedSetInterval } from "../core/host";
 import { KeyedDebouncer } from "./debounce";
-import { extractFromTurn, type TurnPayload } from "./extract";
+import { extractFromTurn, isNonHumanTurn, type TurnPayload } from "./extract";
 import { maybeRegenerateProfile, regenerateProfile } from "./profile";
 import { getLastNightlyAt, getTimezone, setLastNightlyAt } from "./settings";
 
@@ -17,12 +17,16 @@ export {
   applyCandidates,
   buildExchangeText,
   extractFromTurn,
+  isNonHumanTurn,
+  renderKnownSubjects,
+  isAssistantBehaviourInstruction,
   parseExtractorOutput,
   normaliseSubjectKey,
   EXTRACTOR_SYSTEM,
   EXTRACTOR_JSON_SCHEMA,
   MIN_CONFIDENCE,
   DUPLICATE_SKIP_SCORE,
+  MAX_INFERRED_PREFERENCE_CONFIDENCE,
   EXCHANGE_CHAR_CAP,
   type ApplyOptions,
   type ApplyResult,
@@ -44,6 +48,8 @@ export {
   MemoryProviderUnavailableError,
   PROFILE_SYSTEM,
   PROFILE_REGEN_THRESHOLD,
+  PROFILE_BACKOFF_MS,
+  profileBackoffMs,
   type RegenerateOptions,
 } from "./profile";
 export { setProviderForTests, resolveProvider, isProviderReady } from "./provider";
@@ -120,6 +126,7 @@ export async function runScheduledCheck(nowMs = Date.now()): Promise<"nightly" |
 export function onTurnCompleted(p: InternalEvents["turn_completed"]): void {
   if (!debouncer) return;
   if (p.isPulse) return;
+  if (isNonHumanTurn(p)) return; // protocol steps / jobs: the "user" text is JARVIS's own prompt
   if (p.status !== "succeeded") return;
   if (!p.conversationId) return;
   if (!(p.userText ?? "").trim() && !(p.assistantText ?? "").trim()) return;

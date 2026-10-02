@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { existsSync } from "node:fs";
 import type { Connector } from "@jarvis/core";
 import { asString, runOsa } from "../../_util/sys-osa";
-import { expandPath, isProtectedPath, tildify } from "../../_util/sys-paths";
+import { expandPath, isProtectedPath, isSensitiveUserPath, tildify } from "../../_util/sys-paths";
 import { appleAppSelfTest, appleAppStatus, automationRequirement } from "../../_util/sys-apple";
 import { defineTool, errorResult, textResult } from "../../_util/sys-result";
 
@@ -50,7 +50,7 @@ export const finderConnector: Connector = {
       async run(ctx, input) {
         const paths = input.paths.map((p) => expandPath(p));
         for (const p of paths) {
-          if (isProtectedPath(p)) return errorResult(`Refusing to trash a protected path: ${p}`);
+          if (isProtectedPath(p) || isSensitiveUserPath(p, { dataDir: ctx.dataDir })) return errorResult(`Refusing to trash a protected path: ${p}`);
           if (!existsSync(p)) return errorResult(`No such path: ${tildify(p)}`);
         }
         ctx.log("warn", "finder_move_to_trash", { count: paths.length });

@@ -77,7 +77,7 @@ r.put("/profile", async (c) => {
 
 r.post("/profile/regenerate", async (c) => {
   try {
-    return c.json(await regenerateProfile({ reason: "manual" }));
+    return c.json(await regenerateProfile({ reason: "manual", force: true }));
   } catch (e) {
     if (e instanceof MemoryProviderUnavailableError) return c.json({ error: e.message }, 503);
     const message = (e as Error)?.message ?? String(e);

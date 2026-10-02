@@ -156,12 +156,12 @@ function channelCapabilities(channel: string): ChannelCapabilities {
   }
 }
 
-async function memoryContext(inputText: string): Promise<{ profileSummary: string; memories: { subject: string; content: string }[] }> {
+async function memoryContext(inputText: string, opts: { touch?: boolean } = {}): Promise<{ profileSummary: string; memories: { subject: string; content: string }[] }> {
   const empty = { profileSummary: "", memories: [] as { subject: string; content: string }[] };
   const fn = (memoryMod as AnyModule).buildMemoryContext;
   if (typeof fn !== "function") return empty;
   try {
-    const r = await (fn as (t: string) => unknown)(inputText);
+    const r = await (fn as (t: string, o: { touch?: boolean }) => unknown)(inputText, opts);
     if (!r || typeof r !== "object") return empty;
     const o = r as { profileSummary?: unknown; memories?: unknown };
     return {
@@ -553,8 +553,13 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
 
     if (opts.input?.text) publishTurnEvent(conversationId, { type: "user_message", text: opts.input.text, createdAt: Date.now() });
 
+    const actor: Actor = opts.actor ?? { kind: "agent", conversationId, turnId };
+    // Automated turns (pulse heartbeat, protocol runs) carry a synthetic prompt, not the
+    // user's words: FTS-searching it would surface noise and stamp last_used_at 48x/day.
+    // They get pinned memories only and never count as "use".
+    const automated = actor.kind === "pulse" || actor.kind === "protocol";
     const history = mk2.toStoredMessages(mk2.listMessages(conversationId, HISTORY_LIMIT));
-    const mem = await memoryContext(inputText);
+    const mem = await memoryContext(automated ? "" : inputText, { touch: !automated });
     const pending = getApprovalBroker().listPending();
     const extraParts: string[] = [];
     if (conversation.summary?.trim()) extraParts.push(`earlier in this conversation (summary):\n${conversation.summary.trim()}`);
@@ -573,11 +578,13 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       ...(extraParts.length ? { extra: extraParts.join("\n\n") } : {}),
     };
 
-    const actor: Actor = opts.actor ?? { kind: "agent", conversationId, turnId };
+    // Pulse/protocol inputs are untrusted event payloads (mail bodies, feed items,
+    // page diffs) rendered verbatim, so they must not mint standing memories.
+    const toolFilter = automated ? (t: Tool) => t.name !== "remember" && (opts.toolFilter ? opts.toolFilter(t) : true) : opts.toolFilter;
     const result = await runTurn({
       conversation: { id: conversationId, messages: history },
       input: opts.input ?? null,
-      tools: registryForTurn(opts.toolFilter),
+      tools: registryForTurn(toolFilter),
       policy: {
         overrides: new Proxy({} as Record<string, PolicyDecision | undefined>, { get: (_t, k) => (typeof k === "string" ? policyOverride(k) : undefined) }),
         shellAllowlist: setting("shell.allow"),

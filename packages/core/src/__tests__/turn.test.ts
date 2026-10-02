@@ -348,7 +348,8 @@ describe("runTurn", () => {
     expect(provider.requests).toHaveLength(1);
     expect(h.events.at(-1)).toEqual({ type: "turn_end", status: "refused" });
     expect(h.events.some((e) => e.type === "tool_result")).toBe(false);
-    expect(res.messagesToPersist.map((m) => m.role)).toEqual(["user", "assistant"]);
+    // the refused tool_use is closed with an error tool_result so the transcript stays valid
+    expect(res.messagesToPersist.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
   });
 
   // -------------------------------------------------------------------------
@@ -475,6 +476,61 @@ describe("runTurn", () => {
     // the first partial was dropped; only the final partial is persisted
     expect(res.messagesToPersist.map((m) => m.role)).toEqual(["user", "assistant"]);
     expect(res.text).toBe("still partial…");
+  });
+
+  test("max_tokens twice with a truncated tool_use → a tool_result is still persisted (transcript stays valid)", async () => {
+    const tu = { id: "tu_trunc", name: "write_file", input: { path: "/tmp/x", content: "…" } };
+    const provider = new MockProvider({
+      script: [
+        { text: "p1", toolUses: [tu], stopReason: "max_tokens" },
+        { text: "p2", toolUses: [tu], stopReason: "max_tokens" },
+      ],
+    });
+    const h = harness(provider, { maxTokens: 1000 });
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("failed");
+    expect(h.calls).toEqual([]); // nothing executed
+    expect(res.messagesToPersist.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    const blocks = toolResultBlocks(res.messagesToPersist[2]!);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.tool_use_id).toBe("tu_trunc");
+    expect(blocks[0]!.is_error).toBe(true);
+  });
+
+  test("refusal with tool_use blocks → tools never run, but a tool_result closes the round", async () => {
+    const provider = new MockProvider({
+      script: [{ text: "no", toolUses: [{ id: "tu_r", name: "gmail_send", input: { to: "a@b.c", subject: "s", body: "b" } }], stopReason: "refusal" }],
+    });
+    const h = harness(provider);
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("refused");
+    expect(h.calls).toEqual([]);
+    expect(res.messagesToPersist.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(toolResultBlocks(res.messagesToPersist[2]!)[0]!.tool_use_id).toBe("tu_r");
+  });
+
+  test("provider stop reasons error / max_turns → failed with the provider's reason", async () => {
+    const provider = new MockProvider({ script: [{ text: "partial", stopReason: "error" }] });
+    const h = harness(provider);
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("failed");
+    expect(res.error).toContain("Provider error");
+    const res2 = await runTurn(harness(new MockProvider({ script: [{ text: "t", stopReason: "max_turns" }] })).opts);
+    expect(res2.status).toBe("failed");
+    expect(res2.error).toContain("turn limit");
+  });
+
+  test("a hidden tool passed in a plain Tool[] (host-filtered, e.g. pulse stay_quiet) is offered to the model", async () => {
+    const quiet: Tool = { name: "stay_quiet", description: "q", inputSchema: z.object({}), risk: "read", hidden: true, run: async () => ({ content: [] }) };
+    const provider = new MockProvider({ script: [{ text: "ok" }] });
+    const h = harness(provider, { tools: [quiet] });
+    await runTurn(h.opts);
+    expect(provider.requests[0]!.tools.map((t) => t.name)).toEqual(["stay_quiet"]);
+    // …but through a shared registry `hidden` still hides it from the main agent
+    const reg = new ToolRegistry().register(quiet);
+    const provider2 = new MockProvider({ script: [{ text: "ok" }] });
+    await runTurn(harness(provider2, { tools: reg }).opts);
+    expect(provider2.requests[0]!.tools.map((t) => t.name)).toEqual([]);
   });
 
   test("max_tokens: the retry succeeds", async () => {

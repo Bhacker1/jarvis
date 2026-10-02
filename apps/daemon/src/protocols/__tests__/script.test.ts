@@ -91,6 +91,18 @@ describe("runScript subprocess", () => {
     expect(res.stdout).not.toContain("never");
   }, 30_000);
 
+  test("timeout kills grandchildren too and does not hang on an inherited stderr", async () => {
+    const { dir } = script.prepareScriptDir("orphan", "Bun.spawn(['sleep', '23']); console.log('spawned'); await Bun.sleep(20_000);", DATA);
+    const t0 = Date.now();
+    const res = await script.runScript({ dir, env: script.scriptEnv({ runId: "r", protocolId: "orphan", apiBase: "http://127.0.0.1:1" }), timeoutMs: 1_000 });
+    expect(res.timedOut).toBe(true);
+    expect(res.stdout).toContain("spawned");
+    expect(Date.now() - t0).toBeLessThan(8_000);
+    await Bun.sleep(200);
+    const left = Bun.spawnSync(["pgrep", "-f", "sleep 23"]);
+    expect(left.stdout.toString().trim()).toBe("");
+  }, 30_000);
+
   test("abort signal cancels", async () => {
     const { dir } = script.prepareScriptDir("cancel", "await Bun.sleep(20_000);", DATA);
     const ctl = new AbortController();

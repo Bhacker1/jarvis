@@ -101,6 +101,15 @@ function statusTool(): Tool {
   });
 }
 
+/**
+ * A ref / range the model may pass to git positionally: no leading dash (so it
+ * can never be parsed as an option such as --output=<file>), no whitespace or
+ * shell-ish characters. Allows A..B and A...B ranges, HEAD~2, @{u}, refs/heads/x.
+ */
+export function isSafeRef(ref: string): boolean {
+  return ref.length <= 256 && !ref.startsWith("-") && /^[A-Za-z0-9._\/~^@{}-]+$/.test(ref);
+}
+
 function logTool(): Tool {
   return defineTool({
     name: "git_log",
@@ -116,7 +125,10 @@ function logTool(): Tool {
       const cwd = await ensureRepo(resolveRepo(ctx, input.repo), ctx.signal);
       const limit = clampInt(input.limit, 20, 1, 200);
       const args = ["log", `-n${limit}`, "--date=relative", "--pretty=format:%h%x1f%an%x1f%ad%x1f%s"];
-      if (input.ref) args.push(input.ref);
+      if (input.ref) {
+        if (!isSafeRef(input.ref)) return errorResult(`Invalid ref: ${input.ref}`);
+        args.push(input.ref);
+      }
       if (input.path) args.push("--", input.path);
       const r = await git(args, cwd, { signal: ctx.signal });
       if (r.exitCode !== 0) return errorResult(describeRun(r, { label: "git log failed" }));
@@ -150,7 +162,10 @@ function diffTool(): Tool {
       const args = ["diff", "--no-color"];
       if (input.staged) args.push("--cached");
       if (input.statOnly) args.push("--stat");
-      if (input.ref) args.push(input.ref);
+      if (input.ref) {
+        if (!isSafeRef(input.ref)) return errorResult(`Invalid ref: ${input.ref}`);
+        args.push(input.ref);
+      }
       if (input.path) args.push("--", input.path);
       const r = await git(args, cwd, { signal: ctx.signal });
       if (r.exitCode !== 0 && r.exitCode !== 1) return errorResult(describeRun(r, { label: "git diff failed" }));

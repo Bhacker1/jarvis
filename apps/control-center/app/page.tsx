@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import type { Job, Task, Briefing, SystemInfo, Approval, Pulse, Protocol } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useGlobal } from "@/lib/ws";
+import { useGlobal, unwrapApproval } from "@/lib/ws";
 import { Card, PageTitle, StatusPill, Empty, Badge, Input, Button, cn } from "@/components/ui";
 import { Pill, SectionTitle } from "@/components/mk2";
 import { ApprovalCard } from "@/components/ApprovalCard";
@@ -80,8 +80,9 @@ export default function Dashboard() {
 
   useGlobal((e) => {
     if (e.kind === "approval") {
-      const a = e.data as Approval | undefined;
-      if (a?.id) {
+      // Daemon broadcasts `{ approval }` (agent/index.ts); tolerate a bare Approval too.
+      const a = unwrapApproval(e.data);
+      if (a) {
         setApprovals((prev) => {
           const list = prev ?? [];
           if (a.status !== "pending") return list.filter((x) => x.id !== a.id);
@@ -90,6 +91,9 @@ export default function Dashboard() {
         api.system().then(setSys).catch(() => {});
         return;
       }
+      // Unrecognised payload shape: refetch pending approvals rather than silently dropping it.
+      refreshMk2();
+      return;
     }
     if (e.kind === "pulse") {
       const p = e.data as Pulse | undefined;

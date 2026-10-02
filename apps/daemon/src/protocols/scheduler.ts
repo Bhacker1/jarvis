@@ -9,7 +9,7 @@ import * as mk2 from "../db/repo-mk2";
 import * as repo from "../db/repo";
 import { bus } from "../core/bus";
 import { hostLog, trackedSetInterval } from "../core/host";
-import { isRunning, startRun } from "./runner";
+import { MAX_PROTOCOL_CHAIN_DEPTH, chainDepthOf, isRunning, startRun } from "./runner";
 
 const SCOPE = "protocols";
 export const TICK_MS = 30_000;
@@ -138,12 +138,19 @@ export function dueProtocols(protocols: Protocol[], now: Date, timeZone?: string
 
 export function protocolsForEvent(protocols: Protocol[], event: JarvisEvent, isBusy: (id: string) => boolean = isRunning): Protocol[] {
   const out: Protocol[] = [];
+  const isProtocolEvent = event.type.startsWith("protocol.");
   const sourceProtocolId = (event.data as { protocolId?: unknown } | undefined)?.protocolId;
+  // protocol.* events are the one event family protocols themselves produce, so
+  // they can loop (A finishes → B runs → B finishes → A runs …). Two guards:
+  // wildcard triggers never see them (only an exact `protocol.finished` /
+  // `protocol.failed` subscription does), and chains stop after a few hops.
+  if (isProtocolEvent && chainDepthOf(event) >= MAX_PROTOCOL_CHAIN_DEPTH) return out;
   for (const p of protocols) {
     if (p.status !== "active") continue;
     if (p.trigger.type !== "event") continue;
     // A protocol must never re-trigger itself through its own finished/failed event.
-    if (event.type.startsWith("protocol.") && sourceProtocolId === p.id) continue;
+    if (isProtocolEvent && sourceProtocolId === p.id) continue;
+    if (isProtocolEvent && p.trigger.eventType !== event.type) continue;
     if (isBusy(p.id)) continue;
     if (matchesEventTrigger(p.trigger, event)) out.push(p);
   }

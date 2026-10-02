@@ -46,6 +46,15 @@ Then open **http://127.0.0.1:4321**
 - **Desktop app:** `pnpm --filter @jarvis/desktop dev` (spawns the daemon, opens the window).
 - **iPhone:** `bash scripts/serve-tailscale.sh` then open the `*.ts.net` URL in Safari →
   Add to Home Screen → enable notifications in Settings.
+- **API access from a browser is gated** (`apps/daemon/src/core/ui-auth.ts`): every
+  `/api/*` request and the `/ws` upgrade must come to a loopback/private/`*.ts.net` Host,
+  must not name a foreign `Origin`, and must carry the UI token — a random secret in
+  `~/.jarvis2/ui-token` (0600) that the Control Center receives automatically as an
+  HttpOnly `jarvis_ui` cookie when its HTML is served. Scripts send it as
+  `X-Jarvis-UI: $(cat ~/.jarvis2/ui-token)`; the MCP bridge and protocol scripts keep
+  using `X-Jarvis-Internal`. There is no wildcard CORS any more. For `next dev` on another
+  port set `JARVIS_ALLOWED_ORIGINS=http://localhost:3000` (and `NEXT_PUBLIC_DAEMON_URL`);
+  `JARVIS_ALLOWED_HOSTS` adds extra hostnames the daemon may be addressed as.
 
 ## Phases
 

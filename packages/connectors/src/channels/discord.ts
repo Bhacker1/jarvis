@@ -49,6 +49,8 @@ export class DiscordChannel extends ChannelBase implements Channel {
   readonly capabilities: ChannelCapabilities = { markdown: "light", maxLength: DISCORD_MAX_LEN, images: true, inbound: true };
   readonly requirements = discordRequirements;
   private client: Client | null = null;
+  /** Set when the gateway login died after start(); surfaced via status() so the host can restart. */
+  private dead: string | null = null;
 
   constructor() {
     super("discord");
@@ -57,6 +59,7 @@ export class DiscordChannel extends ChannelBase implements Channel {
   status(ctx: ConnectorContext): ConnectorStatus {
     const token = secretOrSetting(ctx, DISCORD_TOKEN_KEY);
     if (!token) return { state: "needs_setup", detail: "Missing Discord bot token (secret `discord.botToken`) — Developer Portal → Bot → Reset Token; enable the Message Content intent.", missing: [DISCORD_TOKEN_KEY] };
+    if (this.dead) return { state: "error", detail: `Discord gateway login failed: ${this.dead}` };
     const allow = getAllowlist(ctx, this.id);
     const live = this.client?.isReady() ? `connected as ${this.client.user?.tag ?? "bot"}` : this.client ? "connecting" : "not started";
     return { state: "ready", detail: `Token present; ${live}; ${allow.length} paired target(s)${allow.length ? "" : " — DM the bot or mention it to receive a pairing code"}.` };
@@ -109,8 +112,10 @@ export class DiscordChannel extends ChannelBase implements Channel {
         }
       });
       this.client = client;
+      this.dead = null;
       client.login(token).catch((e) => {
         this.logError("login failed", e);
+        if (this.client === client) this.dead = errMsg(e);
         if (/disallowed intents/i.test(errMsg(e))) ctx.log("error", "discord: enable the MESSAGE CONTENT intent in the Developer Portal → Bot → Privileged Gateway Intents");
         if (/invalid token|TokenInvalid/i.test(errMsg(e))) ctx.log("error", "discord: the bot token was rejected — reset it in the Developer Portal");
         this.client = null;

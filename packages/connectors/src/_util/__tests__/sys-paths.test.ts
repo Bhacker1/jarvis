@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { expandPath, formatBytes, isProtectedPath, isWithin, tildify } from "../sys-paths";
+import { expandPath, formatBytes, isProtectedPath, isSensitiveUserPath, isWithin, tildify } from "../sys-paths";
 
 const home = "/Users/tester";
 
@@ -58,5 +58,19 @@ describe("formatBytes", () => {
     expect(formatBytes(1536)).toBe("1.5 KiB");
     expect(formatBytes(24 * 1024 ** 3)).toBe("24.0 GiB");
     expect(formatBytes(-1)).toBe("?");
+  });
+});
+
+describe("isSensitiveUserPath", () => {
+  const dataDir = home + "/.jarvis2";
+  test("data dir, ~/Library and dotfiles are sensitive", () => {
+    for (const p of [dataDir, dataDir + "/secret.key", home + "/Library/LaunchAgents/evil.plist", home + "/.zshrc", home + "/.ssh/authorized_keys", home + "/.config/x/y"]) {
+      expect(isSensitiveUserPath(p, { home, dataDir })).toBe(true);
+    }
+  });
+  test("ordinary user dirs are not", () => {
+    for (const p of [home + "/Desktop/a.txt", home + "/Documents/.hidden", home + "/Projects/x/.env", "/tmp/x", "/Users/Shared/x"]) {
+      expect(isSensitiveUserPath(p, { home, dataDir })).toBe(false);
+    }
   });
 });

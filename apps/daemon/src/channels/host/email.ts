@@ -105,6 +105,25 @@ export function toInbound(summary: EmailSummaryLike, full: EmailMessageLike | nu
   };
 }
 
+/**
+ * Gmail's `Authentication-Results` verdict for an inbound mail. Accepted when DKIM
+ * passes for the sender's domain (or its parent), or SPF passes for that domain
+ * with DMARC not failing. Without headers (read failed / unavailable) → false,
+ * so a spoofed From can never issue instructions or approvals. Exported for tests.
+ */
+export function isAuthenticated(full: EmailMessageLike | null, address: string): boolean {
+  const ar = full?.headers?.["authentication-results"] ?? full?.headers?.["arc-authentication-results"];
+  if (!ar) return false;
+  const domain = address.split("@")[1]?.toLowerCase() ?? "";
+  if (!domain) return false;
+  const h = ar.toLowerCase();
+  const sameOrg = (d: string) => d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`);
+  const dkim = [...h.matchAll(/dkim=pass[^;]*?header\.(?:i|d)=@?([a-z0-9.-]+)/g)].some((m) => sameOrg(m[1]!));
+  if (dkim) return true;
+  const spf = [...h.matchAll(/spf=pass[^;]*?(?:envelope-from|smtp\.mailfrom)=["']?(?:[^;"'\s@]*@)?([a-z0-9.-]+)/g)].some((m) => sameOrg(m[1]!));
+  return spf && !/dmarc=fail/.test(h);
+}
+
 function replySubject(msg: OutboundMessage): string {
   const raw = msg.replyTo?.channel === EMAIL_CHANNEL_ID ? (msg.replyTo.raw as { subject?: unknown } | undefined) : undefined;
   const prev = typeof raw?.subject === "string" ? raw.subject.trim() : "";
@@ -189,7 +208,12 @@ export class EmailChannel implements Channel {
         return 0;
       }
       const rows = await deps.gmailSearch(q, EMAIL_SEARCH_MAX);
-      const seen = ctx.getSetting<unknown>(EMAIL_SEEN_KEY, []);
+      const stored = ctx.getSetting<unknown>(EMAIL_SEEN_KEY, null);
+      // No seen list yet (first start, or the prime poll failed): this poll IS the
+      // prime — remember everything, hand nothing to the agent. Otherwise every old
+      // unread mail would be replayed as a fresh instruction.
+      if (stored === null) prime = true;
+      const seen = stored ?? [];
       const fresh = unseen(seen, rows.map((r) => r.id));
       if (prime || !fresh.length) {
         ctx.setSetting(EMAIL_SEEN_KEY, rememberSeen(seen, fresh));
@@ -212,8 +236,13 @@ export class EmailChannel implements Channel {
           try {
             full = await deps.gmailRead(id);
           } catch (e) {
-            ctx.log("warn", "gmail read failed; using snippet", { error: e instanceof Error ? e.message : String(e) });
+            ctx.log("warn", "gmail read failed", { error: e instanceof Error ? e.message : String(e) });
           }
+        }
+        // From is trivially forgeable: only act on mail Gmail authenticated for that sender.
+        if (!isAuthenticated(full, address)) {
+          ctx.log("warn", "email from allowlisted address failed sender authentication; ignored", { from: maskEmail(address), messageId: id });
+          continue;
         }
         const inbound = toInbound(row, full);
         if (!inbound.text.trim()) continue;

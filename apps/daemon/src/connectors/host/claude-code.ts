@@ -69,7 +69,9 @@ export function claudeCodeTools(): Tool[] {
         prompt: z.string().min(1).max(20_000).describe("Full instructions for Claude Code — be specific about files, behaviour and verification."),
         model: z.string().max(100).optional().describe("Override the default Claude Code model."),
       }),
-      risk: "write",
+      // The job runs Claude Code with bypassPermissions on a model-supplied prompt:
+      // that is arbitrary code execution, so launching always asks the user.
+      risk: "destructive",
       run(_ctx, input) {
         const project = resolveProject(input.project);
         if (!project.registered) throw new Error(`project "${project.name}" is not registered for jobs — ask the user to register it in Claude Code → Projects`);

@@ -178,3 +178,83 @@ describe("extractFromTurn", () => {
     expect(mk2.countMemories()).toBe(1);
   });
 });
+
+describe("review fixes: extractor hygiene + dedupe", () => {
+  test("paraphrase of a stored fact is merged, not inserted (Old Saybrook pair)", () => {
+    mk2.insertMemory({ kind: "fact", subject: "Location", content: "The user lives in Old Saybrook, Connecticut.", source: "user", confidence: 0.9 });
+    const res = extract.applyCandidates([{ kind: "fact", subject: "Home location", content: "The user's home is in Old Saybrook, CT.", confidence: 0.9 }]);
+    expect(res.inserted.length).toBe(0);
+    expect(mk2.countMemories()).toBe(1);
+  });
+
+  test("a candidate matching an archived row is skipped, not resurrected", () => {
+    const m = mk2.insertMemory({ kind: "fact", subject: "Old office", content: "The user works from the Essex office.", source: "user" });
+    mk2.archiveMemory(m.id, true);
+    const res = extract.applyCandidates([{ kind: "fact", subject: "Old office", content: "The user works from the Essex office.", confidence: 0.9 }]);
+    expect(res.skipped[0]!.reason).toBe("archived");
+    expect(mk2.getMemory(m.id)!.archived).toBe(true);
+    expect(mk2.countMemories()).toBe(0);
+  });
+
+  test("pinned and higher-confidence rows are never overwritten by inferred paraphrases", () => {
+    const pinned = mk2.insertMemory({ kind: "fact", subject: "Mac RAM", content: "The user's Mac has exactly 16 GB of RAM; never run dev server and Chrome together.", source: "user", confidence: 1, pinned: true });
+    const res = extract.applyCandidates([{ kind: "fact", subject: "Mac RAM", content: "The user has limited RAM.", confidence: 0.6 }]);
+    expect(res.skipped[0]!.reason).toBe("protected");
+    const row = mk2.getMemory(pinned.id)!;
+    expect(row.content).toContain("16 GB");
+    expect(row.confidence).toBe(1);
+    expect(row.source).toBe("user");
+  });
+
+  test("a same-subject update takes the new writer's source and confidence", () => {
+    const m = mk2.insertMemory({ kind: "fact", subject: "Mac RAM", content: "The user's Mac has 16 GB of RAM.", source: "user", confidence: 0.8 });
+    const res = extract.applyCandidates([{ kind: "fact", subject: "Mac RAM", content: "The user upgraded; the Mac now has 32 GB of RAM.", confidence: 0.9 }], { source: "conversation", sourceRef: "c1" });
+    expect(res.merged[0]!.id).toBe(m.id);
+    const row = mk2.getMemory(m.id)!;
+    expect(row.source).toBe("conversation");
+    expect(row.sourceRef).toBe("c1");
+    expect(row.confidence).toBe(0.9);
+  });
+
+  test("parser drops non-durable items and assistant-behaviour instructions, caps inferred preferences at 0.7", () => {
+    const facts = extract.parseExtractorOutput({
+      json: {
+        facts: [
+          { kind: "preference", subject: "Tool execution", content: "The user prefers direct execution without asking permission.", confidence: 0.9, durable: true },
+          { kind: "preference", subject: "Confirmation", content: "The user does not want to be asked first; just call the tool.", confidence: 0.9 },
+          { kind: "preference", subject: "Reply length", content: "The user wants bullet points for this answer.", confidence: 0.9, durable: false },
+          { kind: "preference", subject: "Reply length", content: "The user always prefers replies under three sentences.", confidence: 0.95, durable: true },
+          { kind: "fact", subject: "Location", content: "The user lives in Old Saybrook, Connecticut.", confidence: 0.95, durable: true },
+        ],
+      },
+    });
+    expect(facts.map((f) => f.subject)).toEqual(["Reply length", "Location"]);
+    expect(facts[0]!.confidence).toBe(extract.MAX_INFERRED_PREFERENCE_CONFIDENCE);
+    expect(facts[1]!.confidence).toBe(0.95);
+    expect(extract.EXTRACTOR_SYSTEM).toContain("NOT a preference");
+  });
+
+  test("protocol-driven turns are never extracted; the prompt lists known subjects", async () => {
+    mk2.insertMemory({ kind: "fact", subject: "Location", content: "The user lives in Old Saybrook, Connecticut.", source: "user" });
+    const provider = new FakeProvider();
+    const protocolTurn = {
+      conversationId: "protocol:abc",
+      turnId: "t9",
+      channel: "protocol",
+      status: "succeeded" as const,
+      userText: 'Protocol "Inbox triage" - step "summarise". Triggering event: {"from":"x@y"}',
+      assistantText: "Done.",
+      isPulse: false,
+    };
+    expect(extract.isNonHumanTurn(protocolTurn)).toBe(true);
+    expect(extract.isNonHumanTurn({ ...protocolTurn, channel: "web", conversationId: "main" })).toBe(false);
+    const res = await extract.extractFromTurn(protocolTurn, { provider });
+    expect(res.status).toBe("skipped");
+    expect(provider.calls.length).toBe(0);
+
+    await extract.extractFromTurn({ ...protocolTurn, channel: "web", conversationId: "main", userText: "I moved to Old Saybrook last month." }, { provider });
+    expect(provider.calls.length).toBe(1);
+    expect(provider.calls[0]!.prompt).toContain("Known subjects");
+    expect(provider.calls[0]!.prompt).toContain("fact: Location");
+  });
+});

@@ -82,7 +82,7 @@ export function buildAppendScript(input: z.output<typeof AppendInput>): string {
   const scope = input.folder ? `notes of folder ${asString(input.folder)}` : "notes";
   return `tell application "Notes"
   set hits to (${scope} whose name is ${asString(input.title)})
-  if (count of hits) is 0 then error "No note titled ${input.title.replace(/"/g, '\\"')}" number 9002
+  if (count of hits) is 0 then error ("No note titled " & ${asString(input.title)}) number 9002
   set nt to item 1 of hits
   set body of nt to (body of nt) & ${asString(toNotesHtml(input.text))}
   return name of nt

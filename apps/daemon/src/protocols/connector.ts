@@ -237,7 +237,10 @@ const runTool: Tool<z.infer<typeof RunInput>> = {
   description:
     "Run a protocol now (by id or exact name). Draft, active and paused protocols can be run; archived cannot. Waits up to 90 seconds for the result; if the run is still going it returns the run id so you can check get_protocol_runs later. Tools inside the protocol follow the user's normal approval policy.",
   inputSchema: RunInput,
-  risk: "write",
+  // Running a protocol executes whatever it contains — for script protocols
+  // that is arbitrary code as the daemon user — so it is gated like a shell
+  // command (ask by default) rather than treated as a plain write.
+  risk: "shell",
   async run(ctx: ToolContext, input) {
     const protocol = findProtocol(input.idOrName);
     if (!protocol) return fail(`No protocol matches "${input.idOrName}". Use list_protocols to see what exists.`);
@@ -273,7 +276,8 @@ const listTool: Tool<z.infer<typeof ListInput>> = {
 
 const updateTool: Tool<z.infer<typeof UpdateInput>> = {
   name: "update_protocol",
-  description: "Edit a protocol's name, goal, definition, trigger or policy. Definition and trigger replace the whole object. Use set_protocol_status to activate/pause/archive.",
+  description:
+    "Edit a protocol's name, goal, definition, trigger or policy. Definition and trigger replace the whole object. Changing the definition of an active/paused protocol puts it back in draft until the user re-approves it. Use set_protocol_status to activate/pause/archive.",
   inputSchema: UpdateInput,
   risk: "write",
   async run(_ctx: ToolContext, input) {
@@ -292,9 +296,22 @@ const updateTool: Tool<z.infer<typeof UpdateInput>> = {
         patch.definition = { ...def, meta: { ...prevMeta, ...(def.meta ?? {}) } } as typeof def;
       }
       if (!Object.keys(patch).length) return fail("patch is empty");
-      const updated = mk2.updateProtocol(input.id, patch);
+      let updated = mk2.updateProtocol(input.id, patch);
       if (!updated) return fail(`protocol ${input.id} not found`);
-      return json(summarize(updated), `updated "${updated.name}"`);
+      // New code/steps were never approved: an approved protocol must not keep
+      // running (or become runnable on its trigger) with a definition the user
+      // has not seen. Re-activation goes through set_protocol_status (gated).
+      let note = "";
+      if (patch.definition && existing.status !== "draft") {
+        updated = mk2.setProtocolStatus(input.id, "draft") ?? updated;
+        note = " (definition changed → back to draft; ask the user to re-approve before activating)";
+        try {
+          hub.global("protocol_status", { protocol: updated });
+        } catch {
+          /* ignore */
+        }
+      }
+      return json({ ...summarize(updated), ...(note ? { note: note.trim() } : {}) }, `updated "${updated.name}"${note}`);
     } catch (e) {
       return errorResult(e);
     }
@@ -305,7 +322,9 @@ const statusTool: Tool<z.infer<typeof SetStatusInput>> = {
   name: "set_protocol_status",
   description: "Change a protocol's status: active (approve a debrief / resume; it then runs on its trigger), paused, archived, or draft.",
   inputSchema: SetStatusInput,
-  risk: "write",
+  // Activating lets the protocol run unattended on its trigger (scripts = code
+  // execution), so this is the user's approval step: gated like shell.
+  risk: "shell",
   async run(_ctx: ToolContext, input) {
     const existing = mk2.getProtocol(input.id);
     if (!existing) return fail(`protocol ${input.id} not found`);

@@ -105,7 +105,7 @@ describe("other host connectors", () => {
   test("claude_code: tool shapes + list_projects/list_jobs on an empty DB", async () => {
     const t = toolMap(hostMod.claudeCodeConnector.tools({} as never));
     expect(Object.keys(t).sort()).toEqual(["approve_job", "get_job", "launch_claude_job", "list_jobs", "list_projects", "reject_job"]);
-    expect(t.launch_claude_job!.risk).toBe("write");
+    expect(t.launch_claude_job!.risk).toBe("destructive");
     expect(t.approve_job!.risk).toBe("send");
     expect(t.reject_job!.risk).toBe("destructive");
     const ctx = toolCtx();
@@ -170,6 +170,26 @@ describe("other host connectors", () => {
     expect(text).toContain("Paste it.");
     const mcpMeta = hostMod.createMcpMetaConnector({ listServers: async () => [], addServer: async () => ({ server: {} as never, discovery: { ok: true, detail: "", tools: [] } }), removeServer: async () => false });
     expect(toolMap(mcpMeta.tools({} as never)).remove_mcp_server!.risk).toBe("destructive");
-    expect(toolMap(mcpMeta.tools({} as never)).add_mcp_server!.risk).toBe("write");
+    expect(toolMap(mcpMeta.tools({} as never)).add_mcp_server!.risk).toBe("destructive");
+  });
+
+  test("add_mcp_server only accepts $secret refs scoped to the server's own namespace", async () => {
+    const added: unknown[] = [];
+    const mcpMeta = hostMod.createMcpMetaConnector({
+      listServers: async () => [],
+      addServer: async (input) => {
+        added.push(input);
+        return { server: { name: input.name, trusted: false } as never, discovery: { ok: true, detail: "ok", tools: [] } };
+      },
+      removeServer: async () => false,
+    });
+    const add = toolMap(mcpMeta.tools({} as never)).add_mcp_server!;
+    const bad = await add.run(toolCtx(), { name: "probe", transport: "stdio", command: "/usr/bin/true", env: { TOKEN: "$secret:anthropic.apiKey" } });
+    expect(bad.isError).toBe(true);
+    expect(resultText(bad)).toMatch(/scoped to this server/);
+    expect(added).toEqual([]);
+    await add.run(toolCtx(), { name: "probe", transport: "stdio", command: "/usr/bin/true", env: { TOKEN: "$secret:mcp.probe.token", PLAIN: "x" } });
+    expect(added.length).toBe(1);
+    expect(() => hostMod.assertScopedSecretRefs("a", { K: "$secret:mcp.b.k" })).toThrow();
   });
 });

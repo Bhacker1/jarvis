@@ -74,6 +74,26 @@ export function isProtectedPath(p: string, home: string = homedir()): boolean {
   return false;
 }
 
+/**
+ * Paths inside the home dir that an auto-approved write/move must never touch:
+ * JARVIS's own data dir (secret key + DB), ~/Library (LaunchAgents = persistence),
+ * credential dirs, and any dotfile/dot-directory directly under the home (shell
+ * rc files, ~/.ssh, ~/.aws, ~/.config, ...). The policy layer cannot see paths,
+ * so the connector refuses; the user can still do it deliberately via
+ * run_command, which asks for approval.
+ */
+export function isSensitiveUserPath(p: string, opts: { home?: string; dataDir?: string | null } = {}): boolean {
+  const home = normalize(opts.home ?? homedir()).replace(/\/+$/, "");
+  const n = normalize(p).replace(/\/+$/, "") || "/";
+  if (opts.dataDir && isWithin(normalize(opts.dataDir), n)) return true;
+  if (isWithin(home + "/Library", n)) return true;
+  if (n.startsWith(home + sep)) {
+    const first = n.slice(home.length + 1).split(sep)[0] ?? "";
+    if (first.startsWith(".")) return true;
+  }
+  return false;
+}
+
 /** Human-readable byte size (1 decimal, binary units). */
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "?";

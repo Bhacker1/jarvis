@@ -225,9 +225,22 @@ function publishRun(run: ProtocolRun | null): void {
   }
 }
 
-function emitFinished(protocol: Protocol, run: ProtocolRun): void {
+/** Max protocol→protocol hops: an event-triggered run whose trigger was itself a protocol event is one hop; stop at this depth. */
+export const MAX_PROTOCOL_CHAIN_DEPTH = 3;
+
+/** Depth of the protocol→protocol chain that produced `event` (0 for events not emitted by a run). */
+export function chainDepthOf(event: { type: string; data?: unknown } | undefined | null): number {
+  if (!event || !event.type.startsWith("protocol.")) return 0;
+  const d = (event.data as { chainDepth?: unknown } | undefined)?.chainDepth;
+  return typeof d === "number" && Number.isFinite(d) && d > 0 ? Math.floor(d) : 1;
+}
+
+function emitFinished(protocol: Protocol, run: ProtocolRun, triggerEvent?: unknown): void {
   if (run.status !== "succeeded" && run.status !== "failed") return;
   const ok = run.status === "succeeded";
+  // How many protocol→protocol hops led here (scheduler caps the chain).
+  const src = triggerEvent && typeof triggerEvent === "object" && typeof (triggerEvent as { type?: unknown }).type === "string" ? (triggerEvent as { type: string; data?: unknown }) : null;
+  const chainDepth = chainDepthOf(src) + 1;
   try {
     emitEvent(
       {
@@ -240,6 +253,7 @@ function emitFinished(protocol: Protocol, run: ProtocolRun): void {
           protocolId: protocol.id,
           protocolName: protocol.name,
           runId: run.id,
+          chainDepth,
           status: run.status,
           trigger: run.trigger,
           error: run.error ?? null,
@@ -376,7 +390,7 @@ async function execute(protocol: Protocol, runId: string, trigger: string, opts:
   logEntry(runId, outcome.status === "failed" ? "error" : "info", `run ${outcome.status}${outcome.error ? `: ${outcome.error}` : ""}`);
   run = mk2.finishProtocolRun(runId, outcome) ?? mk2.getProtocolRun(runId)!;
   publishRun(run);
-  emitFinished(protocol, run);
+  emitFinished(protocol, run, opts.event);
   return run;
 }
 

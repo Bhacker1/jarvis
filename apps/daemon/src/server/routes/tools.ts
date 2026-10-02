@@ -9,6 +9,7 @@ import * as mk2 from "../../db/repo-mk2";
 import { requireInternal } from "../../core/internal-token";
 import { systemActor, userActor } from "../../core/host";
 import { executeTool, getToolRegistry, listToolRows, toolRow } from "../../agent";
+import { redactToolCall } from "../../agent/redact";
 
 const r = new Hono();
 
@@ -30,7 +31,8 @@ r.get("/calls", (c) => {
   const errorsOnly = /^(1|true|yes)$/i.test(c.req.query("errorsOnly") ?? "");
   const sinceRaw = c.req.query("since");
   const since = sinceRaw ? Number(sinceRaw) : undefined;
-  return c.json(mk2.listToolCalls({ limit, toolName, errorsOnly, since: Number.isFinite(since) ? since : undefined }));
+  // Inputs are stored in full for audit; over the API, secret-looking values are masked (same as GET /api/mcp).
+  return c.json(mk2.listToolCalls({ limit, toolName, errorsOnly, since: Number.isFinite(since) ? since : undefined }).map(redactToolCall));
 });
 
 /** Resolve who is calling: internal token → system/protocol; otherwise the same-origin UI. */

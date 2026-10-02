@@ -10,6 +10,7 @@ import * as repo from "../db/repo";
 import * as orch from "../orchestrator";
 import { hub, type Conn } from "./ws";
 import { resolveStaticFile, mimeFor } from "./static";
+import { isAllowlistedOrigin, uiAuth, uiCookieHeader, UI_HEADER } from "../core/ui-auth";
 
 import systemRouter from "./routes/system";
 import projectsRouter from "./routes/projects";
@@ -37,7 +38,20 @@ const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
 
 export const app = new Hono();
 
-app.use("/api/*", cors());
+// No wildcard CORS: the UI is same-origin. Only operator-allowlisted dev origins
+// (JARVIS_ALLOWED_ORIGINS) get CORS headers, and every /api + /ws request must
+// pass the Host/Origin/UI-token gate (core/ui-auth.ts). Preflights are answered first.
+app.use(
+  "/api/*",
+  cors({
+    origin: (origin) => (isAllowlistedOrigin(origin) ? origin : null),
+    allowHeaders: ["Content-Type", "Authorization", "X-Jarvis-Internal", UI_HEADER],
+    allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    credentials: true,
+  }),
+);
+app.use("/api/*", uiAuth);
+app.use("/ws", uiAuth);
 app.get("/health", (c) => c.text("ok"));
 
 app.route("/api/system", systemRouter);
@@ -123,6 +137,7 @@ const uiExists = fs.existsSync(UI_DIST);
 
 app.get("/*", async (c) => {
   if (!uiExists) {
+    c.header("Set-Cookie", uiCookieHeader());
     return c.html(
       `<!doctype html><meta charset=utf-8><title>JARVIS daemon</title>
        <body style="font:16px system-ui;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#111">
@@ -145,9 +160,11 @@ app.get("/*", async (c) => {
     return c.text("Not found", 404);
   }
   const data = await fs.promises.readFile(file);
-  return new Response(data, {
-    headers: { "Content-Type": mimeFor(file), "Cache-Control": "no-store" },
-  });
+  const mime = mimeFor(file);
+  const headers: Record<string, string> = { "Content-Type": mime, "Cache-Control": "no-store" };
+  // The UI picks up its API token here (HttpOnly cookie, same-origin only).
+  if (mime.startsWith("text/html")) headers["Set-Cookie"] = uiCookieHeader();
+  return new Response(data, { headers });
 });
 
 export { websocket };

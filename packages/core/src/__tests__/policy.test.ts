@@ -83,6 +83,26 @@ describe("isShellAllowlisted", () => {
     expect(isShellAllowlisted("cat < file", ALLOW)).toBe(true); // input redirect is fine
   });
 
+  test("never allowlists zsh parenthesis constructs or dynamic named dirs", () => {
+    expect(isShellAllowlisted("ls =(touch /tmp/pwned)", ALLOW)).toBe(false);
+    expect(isShellAllowlisted("ls /tmp/*(e:'touch /tmp/pwned':)", ALLOW)).toBe(false);
+    expect(isShellAllowlisted("ls <(id)", ALLOW)).toBe(false);
+    expect(isShellAllowlisted("ls ~[x]", ALLOW)).toBe(false);
+    expect(isShellAllowlisted("ls (x)", ALLOW)).toBe(false);
+  });
+
+  test("the allowlist applies ONLY to run_command; other shell tools always ask", () => {
+    const applescript = tool("run_applescript", "shell");
+    const jxa = tool("run_jxa", "shell");
+    expect(resolveDecision({ tool: applescript, shellAllowlist: ALLOW, input: { script: 'date (do shell script "echo hi")' } })).toBe("ask");
+    expect(resolveDecision({ tool: applescript, shellAllowlist: ALLOW, input: { script: "date string of x" } })).toBe("ask");
+    expect(resolveDecision({ tool: jxa, shellAllowlist: ALLOW, input: { script: "date=1,date" } })).toBe("ask");
+    // even a `command` key on a non-run_command shell tool is not allowlisted
+    expect(resolveDecision({ tool: tool("other_shell", "shell"), shellAllowlist: ALLOW, input: { command: "ls" } })).toBe("ask");
+    // explicit per-tool auto override still wins
+    expect(resolveDecision({ tool: applescript, overrides: { run_applescript: "auto" }, input: { script: "x" } })).toBe("auto");
+  });
+
   test("ignores invalid regex patterns and supports /…/flags form", () => {
     expect(isShellAllowlisted("ls", ["([unclosed", "^ls$"])).toBe(true);
     expect(isShellAllowlisted("ls", ["([unclosed"])).toBe(false);
@@ -95,7 +115,7 @@ describe("extractShellCommand", () => {
     expect(extractShellCommand("ls")).toBe("ls");
     expect(extractShellCommand({ command: "ls" })).toBe("ls");
     expect(extractShellCommand({ cmd: "pwd" })).toBe("pwd");
-    expect(extractShellCommand({ script: "tell app \"Finder\"" })).toBe('tell app "Finder"');
+    expect(extractShellCommand({ script: "tell app \"Finder\"" })).toBeNull(); // scripts are not command lines
     expect(extractShellCommand({ command: ["git", "status"] })).toBe("git status");
     expect(extractShellCommand({ other: 1 })).toBeNull();
     expect(extractShellCommand(null)).toBeNull();

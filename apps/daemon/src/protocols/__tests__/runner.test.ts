@@ -364,4 +364,20 @@ describe("connector tools", () => {
     const missing = await connectorTool("run_protocol").run(ctxFor({ kind: "system" }), { idOrName: "does-not-exist" });
     expect(missing.isError).toBe(true);
   });
+
+  test("running/activating is shell-risk (approval-gated); editing an approved definition demotes to draft", async () => {
+    expect(connectorTool("run_protocol").risk).toBe("shell");
+    expect(connectorTool("set_protocol_status").risk).toBe("shell");
+    expect(connectorTool("propose_protocol").risk).toBe("write");
+    const p = makeToolchain({ name: "Approved", status: "active", definition: { kind: "toolchain", steps: [{ id: "a", tool: "echo", input: { text: "hi" }, onError: "stop" }] } });
+    const upd = await connectorTool("update_protocol").run(ctxFor({ kind: "agent", conversationId: "main", turnId: "t" }), {
+      id: p.id,
+      patch: { definition: { steps: [{ id: "a", tool: "echo", input: { text: "changed" } }] } },
+    });
+    expect(upd.isError).toBeFalsy();
+    expect(mk2.getProtocol(p.id)!.status).toBe("draft");
+    const rename = await connectorTool("update_protocol").run(ctxFor({ kind: "system" }), { id: p.id, patch: { name: "Still draft" } });
+    expect(rename.isError).toBeFalsy();
+    expect(mk2.getProtocol(p.id)!.status).toBe("draft");
+  });
 });

@@ -10,7 +10,8 @@
 //                 run) it is reused instead of launching a second one.
 //
 // Only Bun globals (WebSocket, fetch, Bun.spawn) — no puppeteer.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 export const DEFAULT_CDP_PORT = 9333;
 export const DEFAULT_IDLE_MS = 5 * 60_000;
@@ -30,6 +31,17 @@ export const CHROME_CANDIDATES = [
 export function findChrome(): string | null {
   for (const p of CHROME_CANDIDATES) if (existsSync(p)) return p;
   return null;
+}
+
+/** True when the browser listening on `port` was launched from `userDataDir` (per its DevToolsActivePort file). */
+export function isOurChrome(userDataDir: string, port: number, webSocketDebuggerUrl: string): boolean {
+  try {
+    const [p, wsPath] = readFileSync(join(userDataDir, "DevToolsActivePort"), "utf8").split("\n").map((l) => l.trim());
+    if (Number(p) !== port || !wsPath) return false;
+    return new URL(webSocketDebuggerUrl).pathname === wsPath;
+  } catch {
+    return false;
+  }
 }
 
 export class CdpError extends Error {
@@ -307,6 +319,12 @@ export class HeadlessChrome {
     // Reuse a listener on our port when there is one (previous daemon run, or a crash left it up).
     let version = await fetchVersion(this.port);
     if (version?.webSocketDebuggerUrl) {
+      // Chrome writes `<user-data-dir>/DevToolsActivePort` ("<port>\n<ws path>"). Only reuse a browser
+      // that provably runs from OUR dedicated profile; never silently drive the user's own Chrome/Electron
+      // that happens to be listening on the same port (it would have their real cookies and sessions).
+      if (!isOurChrome(this.opts.userDataDir, this.port, version.webSocketDebuggerUrl)) {
+        throw new CdpError(`Port ${this.port} is already in use by another browser that is not JARVIS's headless profile; refusing to attach. Quit it or change the browser port setting.`);
+      }
       this.reused = true;
       this.log("info", "browser: reusing Chrome already listening", { port: this.port, browser: version.Browser });
     } else {

@@ -331,6 +331,8 @@ export type ProviderStreamEvent =
       content: unknown;
       usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
       refusal?: { category?: string | null; explanation?: string | null };
+      /** Set with stopReason "error"/"max_turns": why the provider could not finish the turn. */
+      error?: string;
     };
 
 export interface Provider {

@@ -2,8 +2,11 @@
 // caching, server-side fallbacks, optional server tools (web_search / web_fetch) and
 // strict client tools; maps every stream to provider-neutral ProviderStreamEvents.
 //
-// Thinking: the `thinking` param is deliberately OMITTED (adaptive is the default on
-// Opus 5.5 and the fast model ignores it). Depth is controlled by output_config.effort.
+// Thinking: on models with adaptive thinking (Opus 4.5+/5.x, Sonnet 4.6+, Fable) we send
+// `thinking: {type: "adaptive", block_binding: {prefix_mismatch_behavior: "drop_block"}}`
+// so a preserved-thinking block whose prefix changed (the daemon's sliding history
+// window) is dropped by the server instead of failing the request. Depth is
+// output_config.effort. Older models (Haiku 4.5) reject effort/adaptive → omitted.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +38,25 @@ export const DEFAULT_FAST_MODEL = "claude-haiku-4-5";
 export const DEFAULT_MAX_TOKENS = 16_000;
 export const DEFAULT_FAST_MAX_TOKENS = 2_048;
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
+
+/**
+ * Does this model accept `output_config.effort`, adaptive thinking and server-side
+ * fallbacks? True for Opus 4.5+, Opus/Sonnet 5.x, Sonnet 4.6+ and Fable; false for
+ * Haiku 4.5 / Sonnet 4.5 and older (they 400 on `effort`).
+ */
+export function supportsEffort(model: string): boolean {
+  const m = model.toLowerCase();
+  if (/fable/.test(m)) return true;
+  const v = /claude-(opus|sonnet)-(\d+)(?:[-.](\d+))?/.exec(m);
+  if (!v) return false;
+  const family = v[1]!;
+  const major = Number(v[2]);
+  const minor = Number(v[3] ?? 0);
+  if (major >= 5) return true;
+  if (major === 4) return family === "opus" ? minor >= 5 : minor >= 6;
+  return false;
+}
 const SERVER_TOOL_MAX_USES = 5;
 /** Tool result text beyond this is truncated (spec: keep under ~20k chars). */
 const TOOL_RESULT_MAX_CHARS = 60_000;
@@ -116,17 +138,35 @@ export function buildTools(tools: ProviderToolSpec[], serverTools: ProviderTurnR
   return out;
 }
 
-const THINKING_TYPES = new Set(["thinking", "redacted_thinking"]);
+const CONTEXT_BLOCK_RE = /^\s*<context>[\s\S]*?<\/context>\s*$/;
+
+/** True for a user message made only of tool_result blocks (never a valid first message). */
+function isToolResultOnly(m: StoredMessage): boolean {
+  if (m.role !== "user" || !Array.isArray(m.content)) return false;
+  const blocks = m.content as { type?: string }[];
+  return blocks.length > 0 && blocks.every((b) => b.type === "tool_result");
+}
 
 /**
- * Convert stored history to API messages. Preserved-thinking rule: an assistant message
- * produced by a *different* model has its thinking blocks stripped (they would be
- * rejected or silently dropped); same-model history is replayed byte-for-byte.
- * Assistant messages left empty after stripping are dropped.
+ * Convert stored history to API messages.
+ *  - The window must start at a user message that is not tool_result-only: the
+ *    host's `LIMIT n` can cut inside a tool round, which the API rejects.
+ *  - The volatile `<context>` text block is kept only on the LAST user message;
+ *    earlier copies carry stale times/approval codes and would also make the
+ *    prefix unique per turn. Stripping is deterministic, so the prefix is stable.
+ *  - Thinking blocks are replayed unchanged (never stripped client-side — the
+ *    server drops what it cannot bind; see `thinking.block_binding`).
+ *  - The last content block of the last message gets a cache breakpoint so the
+ *    append-only history is cached across turns.
  */
-export function prepareMessages(messages: StoredMessage[], model: string): BetaMessageParam[] {
+export function prepareMessages(messages: StoredMessage[], _model: string): BetaMessageParam[] {
   const out: BetaMessageParam[] = [];
+  let started = false;
   for (const m of messages) {
+    if (!started) {
+      if (m.role !== "user" || isToolResultOnly(m)) continue;
+      started = true;
+    }
     let content = m.content as string | BetaContentBlockParam[];
     if (content == null) continue;
     if (typeof content === "string") {
@@ -135,11 +175,28 @@ export function prepareMessages(messages: StoredMessage[], model: string): BetaM
       continue;
     }
     if (!Array.isArray(content)) continue;
-    if (m.role === "assistant" && m.model && m.model !== model) {
-      content = content.filter((b) => !THINKING_TYPES.has((b as { type?: string }).type ?? ""));
-    }
     if (content.length === 0) continue;
-    out.push({ role: m.role, content });
+    out.push({ role: m.role, content: [...content] });
+  }
+
+  // Strip <context> blocks from every user message except the last user message.
+  let lastUser = -1;
+  for (let i = out.length - 1; i >= 0; i--) if (out[i]!.role === "user") { lastUser = i; break; }
+  for (let i = 0; i < out.length; i++) {
+    const msg = out[i]!;
+    if (i === lastUser || msg.role !== "user" || !Array.isArray(msg.content)) continue;
+    const kept = msg.content.filter((b) => !(b.type === "text" && CONTEXT_BLOCK_RE.test(b.text)));
+    msg.content = kept.length ? kept : [{ type: "text", text: "(empty message)" }];
+  }
+
+  // Cache breakpoint on the final block of the final message (history prefix is append-only).
+  const last = out[out.length - 1];
+  if (last && Array.isArray(last.content) && last.content.length) {
+    const blocks = last.content as BetaContentBlockParam[];
+    const tail = blocks[blocks.length - 1]!;
+    if (tail.type !== "thinking" && tail.type !== "redacted_thinking") {
+      blocks[blocks.length - 1] = { ...tail, cache_control: { type: "ephemeral" } } as BetaContentBlockParam;
+    }
   }
   return out;
 }
@@ -309,10 +366,13 @@ export class AnthropicProvider implements Provider {
       max_tokens: req.maxTokens ?? this.maxTokens,
       system: buildSystemBlocks(req.system),
       messages: prepareMessages(req.messages, model),
-      output_config: { effort: req.effort ?? this.effort },
-      betas: [FALLBACK_BETA],
-      fallbacks: "default",
     };
+    if (supportsEffort(model)) {
+      params.output_config = { effort: req.effort ?? this.effort };
+      params.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+      params.betas = [FALLBACK_BETA, THINKING_BINDING_BETA];
+      params.fallbacks = "default";
+    }
     const tools = buildTools(req.tools, req.serverTools);
     if (tools.length) params.tools = tools;
     if (params.messages.length === 0) {

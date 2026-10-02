@@ -108,6 +108,45 @@ export function tokenSimilarity(a: string, b: string): number {
   return inter / (ta.size + tb.size - inter);
 }
 
+/** Function words + the "The user ..." scaffolding every memory sentence shares; ignored by `memorySimilarity`. */
+const SIMILARITY_STOPWORDS = new Set([
+  "the", "user", "users", "is", "are", "was", "be", "in", "on", "at", "of", "to", "for", "and", "or", "an", "has",
+  "have", "had", "his", "her", "their", "its", "it", "that", "this", "with", "from", "by", "as", "they", "he", "she",
+]);
+
+function contentTokens(text: string): Set<string> {
+  return new Set(tokenize(text.replace(/'s\b/gi, "")).filter((t) => !SIMILARITY_STOPWORDS.has(t)));
+}
+
+/**
+ * Paraphrase-tolerant similarity between two memories (0..1), used for dedupe.
+ * Max of: Jaccard on stopword-stripped content, Jaccard on stripped subject+content,
+ * and — when one subject's tokens are contained in the other's ("Location" ⊂ "Home
+ * location") — the overlap coefficient (|A∩B| / min(|A|,|B|)) of the combined tokens.
+ */
+export function memorySimilarity(a: { subject: string; content: string }, b: { subject: string; content: string }): number {
+  const jaccard = (x: Set<string>, y: Set<string>) => {
+    if (x.size === 0 || y.size === 0) return 0;
+    let inter = 0;
+    for (const t of x) if (y.has(t)) inter++;
+    return inter / (x.size + y.size - inter);
+  };
+  const ca = contentTokens(a.content);
+  const cb = contentTokens(b.content);
+  const fa = contentTokens(`${a.subject} ${a.content}`);
+  const fb = contentTokens(`${b.subject} ${b.content}`);
+  let score = Math.max(tokenSimilarity(a.content, b.content), jaccard(ca, cb), jaccard(fa, fb));
+  const sa = contentTokens(a.subject);
+  const sb = contentTokens(b.subject);
+  const contained = sa.size > 0 && sb.size > 0 && ([...sa].every((t) => sb.has(t)) || [...sb].every((t) => sa.has(t)));
+  if (contained && fa.size > 0 && fb.size > 0) {
+    let inter = 0;
+    for (const t of fa) if (fb.has(t)) inter++;
+    score = Math.max(score, inter / Math.min(fa.size, fb.size));
+  }
+  return Math.min(1, score);
+}
+
 /** Build a safe FTS5 MATCH expression: each token quoted, OR-joined. */
 export function ftsQuery(text: string, mode: "or" | "and" = "or"): string | null {
   const toks = tokenize(text).slice(0, 24);
@@ -395,10 +434,12 @@ export function getMemory(id: string): Memory | null {
 
 export function updateMemory(
   id: string,
-  patch: Partial<Pick<Memory, "kind" | "subject" | "content" | "confidence" | "pinned" | "archived">>,
+  patch: Partial<Pick<Memory, "kind" | "subject" | "content" | "confidence" | "pinned" | "archived" | "source" | "sourceRef">>,
 ): Memory | null {
   const set: Partial<MemoryRow> = { updatedAt: now() };
   if (patch.kind !== undefined) set.kind = patch.kind;
+  if (patch.source !== undefined) set.source = patch.source;
+  if (patch.sourceRef !== undefined) set.sourceRef = patch.sourceRef;
   if (patch.subject !== undefined) set.subject = patch.subject.trim();
   if (patch.content !== undefined) set.content = patch.content.trim();
   if (patch.confidence !== undefined) set.confidence = clamp01(patch.confidence);
@@ -581,16 +622,20 @@ export function findDuplicateMemory(
   });
   let best: { memory: Memory; score: number } | null = null;
   for (const h of hits) {
-    const sim = Math.max(
-      tokenSimilarity(candidate.content, h.memory.content),
-      tokenSimilarity(`${candidate.subject} ${candidate.content}`, `${h.memory.subject} ${h.memory.content}`),
-    );
+    const sim = memorySimilarity(candidate, h.memory);
     if (sim >= threshold && (!best || sim > best.score)) best = { memory: h.memory, score: sim };
   }
   return best ? { ...best, reason: "content" } : null;
 }
 
-/** Insert unless a duplicate exists; on duplicate, refresh content/confidence and return it. */
+/**
+ * Insert unless a duplicate exists; on duplicate, refresh content/confidence and
+ * return it. A same-subject match takes the new wording, and then the row is
+ * attributed to the new writer (source/sourceRef/confidence) rather than keeping
+ * the old label on text it never wrote. Pinned rows never have their content
+ * replaced — only their confidence bumped — so a vaguer restatement cannot
+ * degrade something the user deliberately pinned.
+ */
 export function rememberMemory(
   data: Parameters<typeof insertMemory>[0],
   opts: { threshold?: number; mergeOnDuplicate?: boolean } = {},
@@ -598,9 +643,11 @@ export function rememberMemory(
   const dup = findDuplicateMemory(data, { threshold: opts.threshold });
   if (dup) {
     if (opts.mergeOnDuplicate !== false) {
+      const replace = dup.reason === "subject" && !dup.memory.pinned && data.content.trim() !== dup.memory.content;
       const merged = updateMemory(dup.memory.id, {
-        content: dup.reason === "subject" ? data.content : dup.memory.content,
-        confidence: Math.max(dup.memory.confidence, data.confidence ?? 0.8),
+        content: replace ? data.content : dup.memory.content,
+        confidence: replace ? (data.confidence ?? 0.8) : Math.max(dup.memory.confidence, data.confidence ?? 0.8),
+        ...(replace ? { source: data.source ?? "user", sourceRef: data.sourceRef ?? null } : {}),
         archived: false,
       });
       return { memory: merged ?? dup.memory, created: false };

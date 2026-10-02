@@ -1,7 +1,9 @@
 // Tool approval policy (spec §2).
 //
 //   risk → default:  read→auto, write→auto, send→ask, destructive→ask,
-//                    shell→ask unless the command matches the shell allowlist.
+//                    shell→ask; ONLY run_command may be auto-approved, and only
+//                    when its `command` matches the shell allowlist. Other
+//                    shell-risk tools (run_applescript, run_jxa, …) always ask.
 //   Per-tool override `policy.<toolName>` (auto|ask|deny) always wins.
 //   Untrusted connectors (e.g. MCP servers not yet marked trusted) are raised
 //   from auto → ask; `deny` is never relaxed.
@@ -16,7 +18,7 @@ export interface ResolveDecisionInput {
    * not applicable" and is treated as trusted. `false` raises auto → ask.
    */
   connectorTrusted?: boolean;
-  /** Regex source strings (settings `shell.allow`). Only consulted for shell tools. */
+  /** Regex source strings (settings `shell.allow`). Only consulted for `run_command`. */
   shellAllowlist?: readonly string[] | null;
   /** The tool input, used to extract the shell command for allowlist matching. */
   input?: unknown;
@@ -52,7 +54,10 @@ export function resolveDecision(opts: ResolveDecisionInput): PolicyDecision {
 
   let decision: PolicyDecision;
   if (tool.risk === "shell") {
-    const cmd = extractShellCommand(opts.input);
+    // The allowlist is a *shell command line* allowlist: it only makes sense for
+    // run_command. Matching it against AppleScript/JXA source (`date (do shell
+    // script …)`) would auto-run arbitrary code, so every other shell tool asks.
+    const cmd = tool.name === ALLOWLISTABLE_SHELL_TOOL ? extractShellCommand(opts.input) : null;
     decision = cmd !== null && isShellAllowlisted(cmd, opts.shellAllowlist ?? []) ? "auto" : "ask";
   } else {
     decision = DEFAULT_POLICY[tool.risk] ?? "ask";
@@ -62,14 +67,17 @@ export function resolveDecision(opts: ResolveDecisionInput): PolicyDecision {
   return decision;
 }
 
-/** Input keys that conventionally carry the command for shell-risk tools. */
-const COMMAND_KEYS = ["command", "cmd", "script", "source", "code"] as const;
+/** The only shell-risk tool whose input is a shell command line the allowlist may match. */
+export const ALLOWLISTABLE_SHELL_TOOL = "run_command";
+
+/** Input keys that carry a shell command line. Script/source/code keys are deliberately NOT here. */
+const COMMAND_KEYS = ["command", "cmd"] as const;
 
 /**
  * Pull the command string out of a shell tool's input. Accepts a bare string,
- * `{command}`, `{cmd}`, `{script}`, `{source}`, `{code}`, or `{command: string[]}`
- * (argv form, joined with spaces). Returns null when nothing usable is found —
- * which makes the policy fall back to `ask`.
+ * `{command}`, `{cmd}`, or `{command: string[]}` (argv form, joined with spaces).
+ * Returns null when nothing usable is found — which makes the policy fall back
+ * to `ask`. `script`/`source`/`code` inputs are never treated as a command line.
  */
 export function extractShellCommand(input: unknown): string | null {
   if (typeof input === "string") return input;
@@ -85,8 +93,13 @@ export function extractShellCommand(input: unknown): string | null {
 
 /** Shell control operators that chain commands. Each segment must be allowlisted on its own. */
 const CHAIN_SPLIT = /\|\||&&|\||;|\n|&(?![>&])/;
-/** Constructs that can smuggle a second command past a prefix match. */
-const SUBSTITUTION = /\$\(|`|<\(|>\(|\$\{/;
+/**
+ * Constructs that can smuggle a second command past a prefix match: `$(…)`,
+ * backticks, `${…}`, and — because run_command executes via zsh — ANY
+ * parenthesis (process substitution `<(…)`, `>(…)`, `=(…)`, glob qualifiers
+ * `*(e:cmd:)`, subshells) plus dynamic named directories `~[…]`.
+ */
+const SUBSTITUTION = /\$\(|`|\$\{|[()]|~\[/;
 /** Output redirection writes files; never auto-approve it. */
 const REDIRECT = /(^|[^<>])>{1,2}(?![&])/;
 
@@ -111,8 +124,9 @@ export function compileAllowPattern(pattern: string): RegExp | null {
  * approval step):
  *  - the command is split on `;`, `&&`, `||`, `|`, `&` and newlines; EVERY
  *    segment must match at least one pattern;
- *  - command/process substitution (`$(…)`, backticks, `<(…)`, `${…}`) is never
- *    allowlisted;
+ *  - command/process substitution (`$(…)`, backticks, `${…}`), any parenthesis
+ *    (zsh `=(…)`, `<(…)`, `(e:…:)` glob qualifiers, subshells) and `~[` are
+ *    never allowlisted;
  *  - output redirection (`>`, `>>`) is never allowlisted;
  *  - invalid regex patterns are ignored; an empty allowlist matches nothing.
  */

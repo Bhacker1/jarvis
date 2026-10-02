@@ -26,6 +26,8 @@ export const MEMORY_SETTING_KEYS = {
   profileNotes: MEMORY_PROFILE_NOTES_SETTING,
   lastExtractedAt: MEMORY_LAST_EXTRACTED_SETTING,
   lastNightlyAt: "memory.lastNightlyAt",
+  profileLastAttemptAt: "memory.profileLastAttemptAt",
+  profileFailures: "memory.profileFailures",
 } as const;
 
 function readSetting<T>(key: string, fallback: T, guard: (v: unknown) => v is T): T {
@@ -136,4 +138,19 @@ export function getLastNightlyAt(): number | null {
 
 export function setLastNightlyAt(at = Date.now()): void {
   writeSetting(MEMORY_SETTING_KEYS.lastNightlyAt, at);
+}
+
+/** Consecutive failed/empty automatic profile regenerations (reset on success). */
+export function getProfileFailures(): number {
+  return Math.max(0, Math.floor(readSetting<number>(MEMORY_SETTING_KEYS.profileFailures, 0, isFiniteNumber)));
+}
+
+export function getProfileLastAttemptAt(): number | null {
+  return readSetting<number | null>(MEMORY_SETTING_KEYS.profileLastAttemptAt, null, (x): x is number | null => x === null || isFiniteNumber(x));
+}
+
+/** Records the outcome of a regeneration attempt for the backoff in `profileIsDue`. */
+export function recordProfileAttempt(ok: boolean, at = Date.now()): void {
+  writeSetting(MEMORY_SETTING_KEYS.profileLastAttemptAt, at);
+  writeSetting(MEMORY_SETTING_KEYS.profileFailures, ok ? 0 : getProfileFailures() + 1);
 }

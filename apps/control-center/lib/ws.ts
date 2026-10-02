@@ -1,6 +1,17 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { JobEvent, GlobalEvent } from "@jarvis/shared";
+import type { JobEvent, GlobalEvent, Approval } from "@jarvis/shared";
+
+/**
+ * The daemon broadcasts approvals as `hub.global("approval", { approval })`.
+ * Unwrap that envelope, tolerating a bare Approval for forward/backward compat.
+ */
+export function unwrapApproval(data: unknown): Approval | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const env = data as { approval?: unknown; id?: unknown };
+  const a = (env.approval && typeof env.approval === "object" ? env.approval : data) as Partial<Approval>;
+  return typeof a.id === "string" && a.id ? (a as Approval) : undefined;
+}
 
 export function wsUrl(): string {
   const env = process.env.NEXT_PUBLIC_DAEMON_URL;

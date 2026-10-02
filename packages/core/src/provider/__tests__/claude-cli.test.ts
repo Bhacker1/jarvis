@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderStreamEvent, StoredMessage } from "../../types";
-import { ClaudeCliProvider, type CliProcess, deriveConversationKey, parseCliLine, renderHistory, type SpawnFn, stopReasonFor, stripMcpPrefix } from "../claude-cli";
+import { ClaudeCliProvider, type CliProcess, DISALLOWED_TOOLS, deriveConversationKey, parseCliLine, renderHistory, type SpawnFn, stopReasonFor, stripMcpPrefix } from "../claude-cli";
 
 const BIN = "/fake/claude";
 const exists = (p: string) => p === BIN;
@@ -132,12 +132,32 @@ describe("ClaudeCliProvider.stream", () => {
     expect(argv).toContain("--verbose");
     expect(argv).toContain("--strict-mcp-config");
     expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
-    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe("Bash Edit Write NotebookEdit");
-    expect(argv[argv.indexOf("--append-system-prompt") + 1]).toBe("Persona\n\nGuidance");
+    expect(argv[argv.indexOf("--tools") + 1]).toBe(""); // no Claude Code built-ins: only the MCP bridge
+    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe(DISALLOWED_TOOLS);
+    expect(DISALLOWED_TOOLS.split(" ")).toEqual(expect.arrayContaining(["Bash", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Task"]));
+    expect(argv[argv.indexOf("--system-prompt") + 1]).toBe("Persona\n\nGuidance");
+    expect(argv).not.toContain("--append-system-prompt");
     expect(argv[argv.indexOf("--mcp-config") + 1]).toBe("/tmp/mcp.json");
     expect(argv).not.toContain("--resume");
 
     expect(p.getSessionId(deriveConversationKey(messages))).toBe("sess-A");
+  });
+
+  test("partial text followed by a CLI error is reported as stopReason error, not end_turn", async () => {
+    const failing = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "sess-E" }),
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Starting… " }] } }),
+      JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, session_id: "sess-E" }),
+    ];
+    const { spawn } = spawnRecorder(failing);
+    const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists });
+    const events = await collect(p.stream({ model: "m", system: [], messages: [user("go", 1)], tools: [] }));
+    const end = events.at(-1)!;
+    expect(end.type).toBe("message_end");
+    if (end.type !== "message_end") throw new Error("unreachable");
+    expect(end.stopReason).toBe("error");
+    expect(end.error).toContain("error_during_execution");
+    expect(end.content).toEqual([{ type: "text", text: "Starting… " }]); // partial text is still persisted
   });
 
   test("second turn of the same conversation resumes the session and sends only the last message", async () => {
@@ -150,7 +170,7 @@ describe("ClaudeCliProvider.stream", () => {
     const argv = calls[1];
     expect(argv[argv.indexOf("--resume") + 1]).toBe("sess-A");
     expect(argv[argv.indexOf("-p") + 1]).toBe("and now?");
-    expect(argv).not.toContain("--append-system-prompt");
+    expect(argv).not.toContain("--system-prompt");
   });
 
   test("without a known session, earlier history is rendered into the prompt", async () => {
@@ -219,7 +239,7 @@ describe("ClaudeCliProvider.complete", () => {
     const argv = calls[0];
     expect(argv[argv.indexOf("--output-format") + 1]).toBe("json");
     expect(argv[argv.indexOf("-p") + 1]).toContain("JSON Schema");
-    expect(argv[argv.indexOf("--append-system-prompt") + 1]).toBe("Be terse");
+    expect(argv[argv.indexOf("--system-prompt") + 1]).toBe("Be terse");
     expect(argv).not.toContain("--mcp-config");
   });
 

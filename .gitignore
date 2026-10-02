@@ -17,3 +17,4 @@ uploads/
 # os / logs
 .DS_Store
 *.log
+.review/

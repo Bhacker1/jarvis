@@ -6,7 +6,7 @@ export { claudeCodeConnector, claudeCodeTools, jobTranscriptTail, renderJob } fr
 export { googleConnector, googleTools, googleEventSources, googleConnectorStatus, GOOGLE_HELP } from "./google";
 export { appleHealthConnector, healthTools, resolveMetric, METRIC_ALIASES } from "./apple-health";
 export { createConnectorsMetaConnector, renderSetupInstructions, renderConnectorLine, type ConnectorsMetaDeps } from "./connectors-meta";
-export { createMcpMetaConnector, renderMcpServer, type McpMetaDeps } from "./mcp-meta";
+export { assertScopedSecretRefs, createMcpMetaConnector, renderMcpServer, type McpMetaDeps } from "./mcp-meta";
 
 import type { Connector } from "@jarvis/core";
 import { tasksConnector } from "./tasks";

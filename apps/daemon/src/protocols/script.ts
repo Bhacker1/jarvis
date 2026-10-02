@@ -4,7 +4,10 @@
 // (core/internal-token). Scripts import `../_lib/jarvis.ts` for `callTool`,
 // which proxies to POST /api/tools/call so tool policy still applies.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import type { Readable } from "node:stream";
 import { DATA_DIR, PORT } from "../config";
 import { internalEnvFor } from "../core/internal-token";
 
@@ -249,38 +252,57 @@ export interface ScriptRunResult {
   durationMs: number;
 }
 
-/** Reads a stream into a string capped at `cap` chars (keeps the head, notes the truncation). */
-async function readCapped(stream: ReadableStream<Uint8Array> | null | undefined, cap: number, onChunk?: (text: string) => void): Promise<string> {
-  if (!stream) return "";
+/**
+ * Reads a Node readable into a string capped at `cap` chars (keeps the head,
+ * notes the truncation). `stop()` ends the read early: a grandchild that
+ * inherited the pipe must never pin the run after the script itself exited.
+ */
+function readCapped(stream: Readable | null | undefined, cap: number, onChunk?: (text: string) => void): { done: Promise<string>; stop: () => void } {
+  if (!stream) return { done: Promise.resolve(""), stop: () => {} };
   const decoder = new TextDecoder();
   let out = "";
   let dropped = 0;
-  const reader = stream.getReader();
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      const text = decoder.decode(value, { stream: true });
-      onChunk?.(text);
-      if (out.length < cap) {
-        const room = cap - out.length;
-        if (text.length <= room) out += text;
-        else {
-          out += text.slice(0, room);
-          dropped += text.length - room;
-        }
-      } else dropped += text.length;
-    }
-    const tail = decoder.decode();
-    if (tail) {
-      if (out.length < cap) out += tail.slice(0, cap - out.length);
-      else dropped += tail.length;
-    }
-  } catch {
-    /* stream closed */
-  }
-  if (dropped > 0) out += `\n…(${dropped} more chars truncated)`;
-  return out;
+  let finish!: () => void;
+  const done = new Promise<string>((resolve) => {
+    let settled = false;
+    finish = () => {
+      if (settled) return;
+      settled = true;
+      const tail = decoder.decode();
+      if (tail) {
+        if (out.length < cap) out += tail.slice(0, cap - out.length);
+        else dropped += tail.length;
+      }
+      if (dropped > 0) out += `\n…(${dropped} more chars truncated)`;
+      resolve(out);
+    };
+  });
+  stream.on("data", (value: Uint8Array) => {
+    const text = decoder.decode(value, { stream: true });
+    onChunk?.(text);
+    if (out.length < cap) {
+      const room = cap - out.length;
+      if (text.length <= room) out += text;
+      else {
+        out += text.slice(0, room);
+        dropped += text.length - room;
+      }
+    } else dropped += text.length;
+  });
+  stream.on("end", finish);
+  stream.on("close", finish);
+  stream.on("error", finish);
+  return {
+    done,
+    stop: () => {
+      finish();
+      try {
+        stream.destroy();
+      } catch {
+        /* ignore */
+      }
+    },
+  };
 }
 
 export interface RunScriptOptions {
@@ -294,9 +316,14 @@ export interface RunScriptOptions {
   execPath?: string;
 }
 
+/** After the script exits, lingering pipe holders (grandchildren) get this long to flush before the run returns. */
+const PIPE_GRACE_MS = 500;
+
 /**
- * Runs `<dir>/index.ts` with the current Bun binary. Kills the process on
- * timeout or abort; output capped at SCRIPT_OUTPUT_CAP per stream.
+ * Runs `<dir>/index.ts` with the current Bun binary in its own process group
+ * so timeout/cancel kills the whole tree (SIGTERM, then SIGKILL); output is
+ * capped at SCRIPT_OUTPUT_CAP per stream and the run returns as soon as the
+ * script itself has exited, even if a descendant still holds stdout/stderr.
  */
 export async function runScript(opts: RunScriptOptions): Promise<ScriptRunResult> {
   const timeoutMs = Math.max(1000, opts.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS);
@@ -304,29 +331,40 @@ export async function runScript(opts: RunScriptOptions): Promise<ScriptRunResult
   if (opts.signal?.aborted) {
     return { exitCode: null, stdout: "", stderr: "", timedOut: false, cancelled: true, durationMs: 0 };
   }
-  const proc = Bun.spawn([opts.execPath ?? process.execPath, "run", "index.ts"], {
+  const proc = spawn(opts.execPath ?? process.execPath, ["run", "index.ts"], {
     cwd: opts.dir,
     env: opts.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true, // own process group → we can signal the whole tree
+  });
+  const exited = new Promise<number | null>((resolve) => {
+    proc.once("exit", (code, sig) => resolve(code ?? (sig ? 128 + (os_signal_number(sig) ?? 1) : null)));
+    proc.once("error", () => resolve(null));
   });
 
   let timedOut = false;
   let cancelled = false;
-  const kill = () => {
+  let exitedFlag = false;
+  void exited.then(() => {
+    exitedFlag = true;
+  });
+  const signalTree = (sig: NodeJS.Signals) => {
+    if (proc.pid == null) return;
     try {
-      proc.kill("SIGTERM");
+      process.kill(-proc.pid, sig); // whole process group
     } catch {
-      /* already gone */
+      try {
+        proc.kill(sig);
+      } catch {
+        /* already gone */
+      }
     }
+  };
+  const kill = () => {
+    signalTree("SIGTERM");
     // Escalate if it ignores SIGTERM.
     setTimeout(() => {
-      try {
-        if (proc.exitCode === null) proc.kill("SIGKILL");
-      } catch {
-        /* ignore */
-      }
+      if (!exitedFlag) signalTree("SIGKILL");
     }, 2000).unref?.();
   };
   const timer = setTimeout(() => {
@@ -339,15 +377,32 @@ export async function runScript(opts: RunScriptOptions): Promise<ScriptRunResult
   };
   opts.signal?.addEventListener("abort", onAbort, { once: true });
 
+  const out = readCapped(proc.stdout, SCRIPT_OUTPUT_CAP, opts.onStdout);
+  const err = readCapped(proc.stderr, SCRIPT_OUTPUT_CAP, opts.onStderr);
+  let grace: ReturnType<typeof setTimeout> | undefined;
   try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      readCapped(proc.stdout, SCRIPT_OUTPUT_CAP, opts.onStdout),
-      readCapped(proc.stderr, SCRIPT_OUTPUT_CAP, opts.onStderr),
-      proc.exited,
+    const exitCode = await exited;
+    // Give the pipes a moment to drain, then stop waiting on them: a grandchild
+    // that inherited stderr would otherwise keep this run "running" forever.
+    await Promise.race([
+      Promise.all([out.done, err.done]),
+      new Promise<void>((resolve) => {
+        grace = setTimeout(resolve, PIPE_GRACE_MS);
+      }),
     ]);
+    out.stop();
+    err.stop();
+    // Anything still alive in the group after the script exited is an orphan.
+    signalTree("SIGKILL");
+    const [stdout, stderr] = await Promise.all([out.done, err.done]);
     return { exitCode, stdout, stderr, timedOut, cancelled, durationMs: Date.now() - startedAt };
   } finally {
     clearTimeout(timer);
+    if (grace) clearTimeout(grace);
     opts.signal?.removeEventListener("abort", onAbort);
   }
+}
+
+function os_signal_number(sig: NodeJS.Signals): number | undefined {
+  return (os.constants.signals as Record<string, number>)[sig];
 }

@@ -90,7 +90,7 @@ async function tokenRequest(ctx: Ctx, form: Record<string, string>): Promise<Tok
 
 /**
  * Exchange the authorization code the daemon received on the loopback callback.
- * Verifies `state` when given. Returns the token set; the caller MUST store
+ * Requires `state` to match the pending login's state (CSRF protection). Returns the token set; the caller MUST store
  * `refreshToken` as secret `spotify.refreshToken`.
  */
 export async function spotifyExchangeCode(ctx: Ctx, code: string, state?: string): Promise<{ accessToken: string; refreshToken: string | null; expiresAt: number; scope: string }> {
@@ -98,7 +98,8 @@ export async function spotifyExchangeCode(ctx: Ctx, code: string, state?: string
   const verifier = settingString(ctx as never, "spotify.pkceVerifier");
   const expectedState = settingString(ctx as never, "spotify.oauthState");
   if (!verifier || !isValidVerifier(verifier)) throw new Error("No pending Spotify login (missing PKCE verifier). Call spotify_auth_url first, then open the URL.");
-  if (state !== undefined && expectedState && state !== expectedState) throw new Error("Spotify callback state mismatch — possible stale or forged callback. Start the login again with spotify_auth_url.");
+  if (!expectedState) throw new Error("No pending Spotify login (missing state). Call spotify_auth_url first, then open the URL.");
+  if (!state || state !== expectedState) throw new Error("Spotify callback state mismatch — possible stale or forged callback. Start the login again with spotify_auth_url.");
   const t = await tokenRequest(ctx, { grant_type: "authorization_code", code, redirect_uri: SPOTIFY_REDIRECT_URI, client_id: cid, code_verifier: verifier });
   ctx.setSetting("spotify.pkceVerifier", "");
   ctx.setSetting("spotify.oauthState", "");

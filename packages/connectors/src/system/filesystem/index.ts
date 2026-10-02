@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, promises as fsp, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Connector } from "@jarvis/core";
 import { capText, runCmd, which } from "../../_util/sys-exec";
-import { expandPath, formatBytes, isProtectedPath, isWithin, tildify } from "../../_util/sys-paths";
+import { expandPath, formatBytes, isProtectedPath, isSensitiveUserPath, isWithin, tildify } from "../../_util/sys-paths";
 import { defineTool, errorResult, textResult } from "../../_util/sys-result";
 import { macStatus } from "../../_util/sys-apple";
 
@@ -68,8 +68,9 @@ function looksBinary(buf: Uint8Array): boolean {
   return false;
 }
 
-function guardWritable(p: string): string | null {
+function guardWritable(p: string, dataDir?: string | null): string | null {
   if (isProtectedPath(p)) return `Refusing to modify a protected system path or the home directory itself: ${p}`;
+  if (isSensitiveUserPath(p, { dataDir })) return `Refusing to modify ${tildify(p)}: JARVIS data dir, ~/Library and dotfiles/dot-directories are off-limits to the file tools. Ask the user to run this via run_command (which requires approval).`;
   return null;
 }
 
@@ -201,7 +202,7 @@ export const filesystemConnector: Connector = {
       risk: "write",
       async run(ctx, input) {
         const p = expandPath(input.path);
-        const guard = guardWritable(p);
+        const guard = guardWritable(p, ctx.dataDir);
         if (guard) return errorResult(guard);
         if (Buffer.byteLength(input.content, "utf8") > MAX_WRITE_BYTES) return errorResult("Content exceeds the 10 MiB write limit.");
         const st = statSafe(p);
@@ -225,7 +226,7 @@ export const filesystemConnector: Connector = {
         let to = expandPath(input.to);
         const sf = statSafe(from);
         if (!sf) return errorResult(`No such path: ${tildify(from)}`);
-        for (const g of [guardWritable(from), guardWritable(to)]) if (g) return errorResult(g);
+        for (const g of [guardWritable(from, ctx.dataDir), guardWritable(to, ctx.dataDir)]) if (g) return errorResult(g);
         const st = statSafe(to);
         if (st?.isDirectory() && !sf.isDirectory()) to = join(to, basename(from));
         else if (st?.isDirectory() && sf.isDirectory() && !input.overwrite) to = join(to, basename(from));
@@ -253,7 +254,7 @@ export const filesystemConnector: Connector = {
       risk: "destructive",
       async run(ctx, input) {
         const p = expandPath(input.path);
-        const guard = guardWritable(p);
+        const guard = guardWritable(p, ctx.dataDir);
         if (guard) return errorResult(guard);
         const st = statSafe(p);
         if (!st) return errorResult(`No such path: ${tildify(p)}`);

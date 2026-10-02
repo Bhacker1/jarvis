@@ -6,7 +6,7 @@
 // ready connector's event sources, and broadcasts `connector_status` changes.
 import type { Connector, ConnectorContext, ConnectorStatus, EventSource, PolicyDecision, SelfTestResult, Tool } from "@jarvis/core";
 import { ConnectorRegistry, DuplicateConnectorError, ToolRegistry, isPolicyDecision } from "@jarvis/core";
-import { SPOTIFY_REDIRECT_URI, allConnectors } from "@jarvis/connectors";
+import { SPOTIFY_REDIRECT_URI, allConnectors, closeBrowser } from "@jarvis/connectors";
 import type { ConnectorCategorySummary, ConnectorInfoFull, McpServerInfo, McpTestResult, OAuthConnectorStatus } from "@jarvis/shared";
 import { bus } from "../core/bus";
 import { getSecretSafe, hostLog, makeConnectorContext, setConnectorStatsGetter, trackedSetInterval } from "../core/host";
@@ -430,6 +430,13 @@ export async function stopConnectors(): Promise<void> {
   stopStatusTimer = null;
   await stopEventSources();
   setConnectorStatsGetter(null);
+  // 16 GB Mac: never leave the shared headless Chrome behind (a Bun.spawn child
+  // survives process.exit, and a reused orphan is never killed on later boots).
+  try {
+    await withTimeout(closeBrowser(), 3_000, "closeBrowser");
+  } catch (e) {
+    hostLog(SCOPE, "debug", "browser close failed", { error: e });
+  }
   if (toolRegistry && connectorRegistry) {
     try {
       await mcp.unloadAll({ tools: toolRegistry, connectors: connectorRegistry });

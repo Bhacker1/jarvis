@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { InboundMessage } from "@jarvis/core";
-import { EMAIL_SEEN_KEY, EmailChannel, inboundQuery, toInbound, type EmailDeps, type EmailSummaryLike } from "../host/email";
+import { EMAIL_SEEN_KEY, EmailChannel, inboundQuery, isAuthenticated, toInbound, type EmailDeps, type EmailSummaryLike } from "../host/email";
 import { SEEN_CAP } from "../seen";
 import { fakeCtx } from "./_fake-ctx";
 
-function deps(rows: () => EmailSummaryLike[], opts: { connected?: boolean; email?: string } = {}) {
+function deps(rows: () => EmailSummaryLike[], opts: { connected?: boolean; email?: string; auth?: string } = {}) {
   const sent: { to: string; subject: string; body: string }[] = [];
   const searches: string[] = [];
   const d: EmailDeps = {
@@ -17,7 +17,7 @@ function deps(rows: () => EmailSummaryLike[], opts: { connected?: boolean; email
       searches.push(q);
       return rows();
     },
-    gmailRead: async (id) => ({ id, headers: { subject: `Subj ${id}` }, text: `Full body of ${id}` }),
+    gmailRead: async (id) => ({ id, headers: { subject: `Subj ${id}`, "authentication-results": opts.auth ?? "mx.google.com; dkim=pass header.i=@x.com header.s=k1; spf=pass (google.com: domain of pal@x.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=pal@x.com; dmarc=pass" }, text: `Full body of ${id}` }),
   };
   return { d, sent, searches };
 }
@@ -77,6 +77,43 @@ describe("email channel inbound", () => {
     ctx.tick();
     await new Promise((r) => setTimeout(r, 5));
     expect(got.map((m) => (m.raw as { messageId: string }).messageId)).toEqual(["new1"]);
+  });
+
+  test("a failed prime poll never replays old unread mail: the next poll primes instead", async () => {
+    let fail = true;
+    const { d } = deps(() => {
+      if (fail) throw new Error("429");
+      return [row("o1"), row("o2"), row("o3")];
+    });
+    const ctx = fakeCtx({ settings: { "channels.email.allowlist": ["pal@x.com"] } });
+    const got: InboundMessage[] = [];
+    const ch = new EmailChannel(d);
+    await ch.start(ctx, (m) => got.push(m));
+    expect(ctx.getSetting<unknown>(EMAIL_SEEN_KEY, null)).toBeNull();
+    fail = false;
+    expect(await ch.pollOnce(false)).toBe(0);
+    expect(got).toEqual([]);
+    expect(ctx.getSetting<string[]>(EMAIL_SEEN_KEY, [])).toEqual(["o1", "o2", "o3"]);
+  });
+
+  test("mail that Gmail did not authenticate for the allowlisted sender is ignored", async () => {
+    let rows = [row("m1")];
+    const { d } = deps(() => rows, { auth: "mx.google.com; dkim=fail header.i=@x.com; spf=softfail smtp.mailfrom=pal@x.com; dmarc=fail" });
+    const ctx = fakeCtx({ settings: { "channels.email.allowlist": ["pal@x.com"] } });
+    const got: InboundMessage[] = [];
+    const ch = new EmailChannel(d);
+    await ch.start(ctx, (m) => got.push(m));
+    rows = [row("m1"), row("spoof")];
+    expect(await ch.pollOnce()).toBe(0);
+    expect(got).toEqual([]);
+    expect(ctx.getSetting<string[]>(EMAIL_SEEN_KEY, [])).toEqual(["m1", "spoof"]);
+
+    expect(isAuthenticated(null, "pal@x.com")).toBe(false);
+    expect(isAuthenticated({ id: "a", headers: {}, text: "" }, "pal@x.com")).toBe(false);
+    expect(isAuthenticated({ id: "a", headers: { "authentication-results": "mx.google.com; dkim=pass header.i=@evil.com; spf=pass smtp.mailfrom=bounce@evil.com" }, text: "" }, "pal@x.com")).toBe(false);
+    expect(isAuthenticated({ id: "a", headers: { "authentication-results": "mx.google.com; dkim=pass header.i=@mail.x.com header.s=s1" }, text: "" }, "pal@x.com")).toBe(true);
+    expect(isAuthenticated({ id: "a", headers: { "authentication-results": "mx.google.com; spf=pass (ok) smtp.mailfrom=pal@x.com; dmarc=pass" }, text: "" }, "pal@x.com")).toBe(true);
+    expect(isAuthenticated({ id: "a", headers: { "authentication-results": "mx.google.com; spf=pass smtp.mailfrom=pal@x.com; dmarc=fail" }, text: "" }, "pal@x.com")).toBe(false);
   });
 
   test("polling is skipped when Google is disconnected or nobody is allowlisted", async () => {

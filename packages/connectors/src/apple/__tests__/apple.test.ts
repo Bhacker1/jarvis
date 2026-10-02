@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { makeTestCtx, resultText } from "../../_util/sys-test-ctx";
 import { appleConnectors } from "..";
 import { chatDbReadable } from "../messages";
-import { toNotesHtml } from "../notes";
+import { buildAppendScript, toNotesHtml } from "../notes";
+import { buildPlaylistScript } from "../music";
+import { buildCompleteScript } from "../reminders";
 import { cleanLabel, parseHits } from "../contacts";
 import { buildCreateScript as buildReminderScript } from "../reminders";
 import { buildCreateScript as buildEventScript } from "../calendar_app";
@@ -90,5 +92,15 @@ describe("input guards (no osascript executed)", () => {
     const r = await tool("send_mail").run(toolCtx, { to: ["not-an-email"], subject: "s", body: "b" });
     expect(r.isError).toBe(true);
     expect(resultText(r)).toContain("Invalid input");
+  });
+});
+
+describe("AppleScript error lines never break out of the string literal", () => {
+  const evil = 'x\\" & (do shell script "id") --';
+  test("notes/reminders/music escape backslashes in the not-found message", () => {
+    for (const script of [buildAppendScript({ title: evil, text: "t" } as never), buildCompleteScript({ name: evil } as never), buildPlaylistScript({ name: evil, shuffle: false } as never)]) {
+      expect(script).not.toContain('do shell script "id"');
+      expect(script).toContain('\\\\\\"');
+    }
   });
 });

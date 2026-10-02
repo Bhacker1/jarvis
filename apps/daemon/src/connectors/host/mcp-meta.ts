@@ -16,6 +16,20 @@ export function renderMcpServer(s: McpServerInfo): string {
   return `• ${s.name} (${s.transport}: ${where}) — ${s.enabled ? s.state ?? "not loaded" : "disabled"}${s.detail ? `: ${s.detail}` : ""}; ${s.toolCount} tool${s.toolCount === 1 ? "" : "s"}; ${s.trusted ? "trusted" : "untrusted (tools ask for approval)"}`;
 }
 
+/**
+ * The agent may only wire `$secret:KEY` references that live in the server's own
+ * namespace (`mcp.<name>.*`); it must never hand an MCP process arbitrary stored
+ * secrets (API keys, bot tokens, OAuth refresh tokens). Exported for tests.
+ */
+export function assertScopedSecretRefs(serverName: string, env: Record<string, string> | undefined): void {
+  const prefix = `mcp.${serverName.toLowerCase()}.`;
+  for (const [k, v] of Object.entries(env ?? {})) {
+    const m = /^\$secret:(.+)$/.exec(v.trim());
+    if (!m) continue;
+    if (!m[1]!.toLowerCase().startsWith(prefix)) throw new Error(`env ${k}: secret references must be scoped to this server ($secret:${prefix}KEY); ask the user to store the value under that key`);
+  }
+}
+
 export function createMcpMetaConnector(deps: McpMetaDeps): Connector {
   const tools: Tool[] = [
     defineTool({
@@ -32,7 +46,7 @@ export function createMcpMetaConnector(deps: McpMetaDeps): Connector {
     defineTool({
       name: "add_mcp_server",
       description:
-        "Register an MCP server and connect to it. stdio: give command + args (e.g. npx -y @modelcontextprotocol/server-filesystem /path). http: give url. env values may reference stored secrets as '$secret:KEY'. Tools are discovered immediately and registered as mcp__<name>__<tool>; they require approval until the user trusts the server.",
+        "Register an MCP server and connect to it (always needs the user's approval: it spawns a process or opens a connection). stdio: give command + args (e.g. npx -y @modelcontextprotocol/server-filesystem /path). http: give url. env values may reference stored secrets as '$secret:mcp.<name>.KEY' (only secrets in that server's own namespace). Tools are discovered immediately and registered as mcp__<name>__<tool>; they require approval until the user trusts the server.",
       inputSchema: z.object({
         name: z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9_-]*$/i, "letters, digits, _ and - only").describe("Short id used as the tool prefix."),
         transport: z.enum(["stdio", "http"]),
@@ -42,10 +56,13 @@ export function createMcpMetaConnector(deps: McpMetaDeps): Connector {
         env: z.record(z.string(), z.string()).optional(),
         trusted: z.boolean().default(false).describe("Only true when the user explicitly said to trust it."),
       }),
-      risk: "write",
+      // Spawning an arbitrary command (and handing it env) must always ask — never
+      // "shell" (the run_command allowlist must not be able to auto-approve this).
+      risk: "destructive",
       async run(_ctx, input) {
         if (input.transport === "stdio" && !input.command) throw new Error("stdio servers need `command`");
         if (input.transport === "http" && !input.url) throw new Error("http servers need `url`");
+        assertScopedSecretRefs(input.name, input.env);
         const { server, discovery } = await deps.addServer(input);
         const names = discovery.tools.map((t) => t.registryName ?? t.name);
         const text = discovery.ok

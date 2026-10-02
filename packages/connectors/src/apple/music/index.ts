@@ -31,7 +31,7 @@ export function buildPlaylistScript(input: z.output<typeof PlaylistInput>): stri
   return `tell application "Music"
   set pls to (every playlist whose name is ${asString(input.name)})
   if (count of pls) is 0 then set pls to (every playlist whose name contains ${asString(input.name)})
-  if (count of pls) is 0 then error "No playlist matching ${input.name.replace(/"/g, '\\"')}" number 9005
+  if (count of pls) is 0 then error ("No playlist matching " & ${asString(input.name)}) number 9005
   set shuffle enabled to ${input.shuffle ? "true" : "false"}
   play item 1 of pls
   return name of item 1 of pls
@@ -43,7 +43,7 @@ export function buildPlayQueryScript(input: z.output<typeof PlayInput>): string 
   const where = input.kind === "track" ? `name contains ${q}` : input.kind === "album" ? `album contains ${q}` : `artist contains ${q}`;
   return `tell application "Music"
   set hits to (every track of library playlist 1 whose ${where})
-  if (count of hits) is 0 then error "Nothing in the library matching ${input.query.replace(/"/g, '\\"')}" number 9006
+  if (count of hits) is 0 then error ("Nothing in the library matching " & ${asString(input.query)}) number 9006
   play item 1 of hits
   set t to item 1 of hits
   return (name of t) & " — " & (artist of t)

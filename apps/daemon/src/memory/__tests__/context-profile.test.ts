@@ -84,7 +84,7 @@ describe("profile", () => {
     expect(p.profile.length).toBeLessThanOrEqual(1200);
 
     settings.setProfile("Hand-written profile.", "user");
-    await expect(profile.regenerateProfile({ provider: null })).rejects.toBeInstanceOf(profile.MemoryProviderUnavailableError);
+    await expect(profile.regenerateProfile({ provider: null, force: true })).rejects.toBeInstanceOf(profile.MemoryProviderUnavailableError);
     expect(settings.getProfileText()).toBe("Hand-written profile.");
   });
 
@@ -164,5 +164,58 @@ describe("bus wiring", () => {
       await index.stopMemory();
     }
     expect(index.isMemoryStarted()).toBe(false);
+  });
+});
+
+describe("review fixes: profile protection + backoff", () => {
+  test("automatic regeneration keeps a hand-written profile; force replaces it; '' never overwrites a non-empty profile", async () => {
+    profile.setProfileManually("**Who**\n- hand-written by the user.");
+    expect(settings.getProfileGeneratedBy()).toBe("user");
+    let p = await profile.regenerateProfile({ reason: "nightly", provider: null });
+    expect(p.profile).toContain("hand-written");
+    expect(p.generatedBy).toBe("user");
+
+    mk2.insertMemory({ kind: "fact", subject: "Home", content: "Lives in Old Saybrook, CT.", source: "user" });
+    const provider = new FakeProvider({ completions: [{ text: "**Who**\n- model-written profile." }] });
+    p = await profile.regenerateProfile({ reason: "nightly", provider });
+    expect(p.generatedBy).toBe("user");
+    expect(provider.calls.length).toBe(0);
+
+    p = await profile.regenerateProfile({ reason: "manual", provider, force: true });
+    expect(p.generatedBy).toBe("model");
+    expect(p.profile).toContain("model-written");
+
+    resetDb();
+    settings.setProfile("**Who**\n- something.", "model");
+    p = await profile.regenerateProfile({ reason: "nightly", provider: null });
+    expect(p.profile).toContain("something");
+  });
+
+  test("failed or empty model output backs off instead of retrying every tick", async () => {
+    mk2.insertMemory({ kind: "fact", subject: "Home", content: "Lives in Old Saybrook, CT.", source: "user" });
+    settings.setProfile("**Who**\n- old.", "model", Date.now());
+    settings.bumpNewSinceProfile(6);
+    const empty = new FakeProvider({ completions: [{ text: "" }] });
+    expect(await profile.maybeRegenerateProfile("t1", { provider: empty })).toBe(true);
+    expect(settings.getProfileFailures()).toBe(1);
+    for (let i = 0; i < 4; i++) expect(await profile.maybeRegenerateProfile("t2", { provider: empty })).toBe(false);
+    expect(empty.calls.length).toBe(1);
+
+    const throwing = new FakeProvider({ completeError: new Error("529 overloaded") });
+    settings.recordProfileAttempt(false, Date.now() - 5 * 60 * 60_000); // failures=2 → 4h backoff, elapsed
+    expect(await profile.maybeRegenerateProfile("t3", { provider: throwing })).toBe(false);
+    expect(throwing.calls.length).toBe(1);
+    expect(settings.getProfileFailures()).toBe(3);
+    expect(await profile.maybeRegenerateProfile("t4", { provider: throwing })).toBe(false);
+    expect(throwing.calls.length).toBe(1); // held back by the 24h backoff
+
+    const now = Date.now();
+    expect(profile.profileIsDue({ newSinceProfile: 9, updatedAt: now, now, failures: 3, lastAttemptAt: now - profile.PROFILE_BACKOFF_MS[2] + 1 })).toBe(false);
+    expect(profile.profileIsDue({ newSinceProfile: 9, updatedAt: now, now, failures: 3, lastAttemptAt: now - profile.PROFILE_BACKOFF_MS[2] - 1 })).toBe(true);
+
+    const good = new FakeProvider({ completions: [{ text: "**Who**\n- fresh." }] });
+    settings.recordProfileAttempt(false, 0);
+    expect(await profile.maybeRegenerateProfile("t5", { provider: good })).toBe(true);
+    expect(settings.getProfileFailures()).toBe(0);
   });
 });

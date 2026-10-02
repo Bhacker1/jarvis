@@ -1,6 +1,7 @@
 // Pure due/match logic with fixed dates — no DB, no timers.
 import { describe, expect, test } from "bun:test";
 import type { Protocol } from "@jarvis/shared";
+import { MAX_PROTOCOL_CHAIN_DEPTH, chainDepthOf } from "../runner";
 import { dueProtocols, eventTypeMatches, isCronDue, isIntervalDue, matchesEventTrigger, minuteKey, protocolsForEvent, wallClockIn } from "../scheduler";
 
 const at = (iso: string) => new Date(iso);
@@ -130,6 +131,23 @@ describe("dueProtocols / protocolsForEvent", () => {
     ];
     const ev = { id: "e1", type: "protocol.failed", title: "x", source: "protocols", at: 0, data: { protocolId: "a" } };
     expect(protocolsForEvent(list, ev, () => false).map((p) => p.id)).toEqual(["b"]);
-    expect(protocolsForEvent(list, { ...ev, data: { protocolId: "zzz" } }, (id) => id === "b").map((p) => p.id)).toEqual(["a"]);
+    // Wildcard subscriptions never see protocol.* events; only the exact type does.
+    expect(protocolsForEvent(list, { ...ev, data: { protocolId: "zzz" } }, (id) => id === "b").map((p) => p.id)).toEqual([]);
+    expect(protocolsForEvent(list, { ...ev, data: { protocolId: "zzz" } }, () => false).map((p) => p.id)).toEqual(["b"]);
+    expect(protocolsForEvent(list, { ...ev, type: "gmail.new", data: {} }, () => false).map((p) => p.id)).toEqual(["c"]);
+  });
+
+  test("protocol→protocol chains stop at MAX_PROTOCOL_CHAIN_DEPTH (no ping-pong storm)", () => {
+    const list: Protocol[] = [
+      proto({ id: "a", trigger: { type: "event", eventType: "protocol.finished" } }),
+      proto({ id: "b", trigger: { type: "event", eventType: "protocol.finished" } }),
+    ];
+    const ev = (protocolId: string, chainDepth: number) => ({ id: "e", type: "protocol.finished", title: "x", source: "protocols", at: 0, data: { protocolId, chainDepth } });
+    expect(chainDepthOf(ev("a", 2))).toBe(2);
+    expect(chainDepthOf({ type: "protocol.finished", data: {} })).toBe(1);
+    expect(chainDepthOf({ type: "gmail.new", data: {} })).toBe(0);
+    expect(protocolsForEvent(list, ev("a", 1), () => false).map((p) => p.id)).toEqual(["b"]);
+    expect(protocolsForEvent(list, ev("b", 2), () => false).map((p) => p.id)).toEqual(["a"]);
+    expect(protocolsForEvent(list, ev("a", MAX_PROTOCOL_CHAIN_DEPTH), () => false)).toEqual([]);
   });
 });

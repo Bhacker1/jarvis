@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { buildGrepArgs, buildRgArgs, fileTypeGlobs, groupHits, parseGrepOutput } from "../code-search";
 import { parseJsonLines } from "../docker";
 import { bucketFor, isValidRepoSlug, parseGhAuthAccount, shapeChecks, shapeIssue, shapeIssues, shapePr, shapePrs, shapeRepos, summariseChecks } from "../gh-shape";
-import { expandHome, parsePorcelainStatus } from "../git";
+import { expandHome, isSafeRef, parsePorcelainStatus } from "../git";
 import { devConnectors } from "../index";
 import { isValidPackageName, shapeSearchHit } from "../npm";
 import { shapeDeployment } from "../vercel";
@@ -148,5 +148,12 @@ describe("dev connector catalogue", () => {
     expect(byName.get("vercel_redeploy")).toBe("send");
     expect(byName.get("docker_restart")).toBe("write");
     expect(byName.get("code_search")).toBe("read");
+  });
+});
+
+describe("isSafeRef", () => {
+  test("accepts refs and ranges, rejects option-like values", () => {
+    for (const r of ["main", "HEAD~2", "v1.2.3", "origin/main", "main..feature", "a...b", "@{u}", "refs/heads/x"]) expect(isSafeRef(r)).toBe(true);
+    for (const r of ["--output=/tmp/x", "-p", "main --output=x", "main;rm", "", "a\nb"]) expect(isSafeRef(r)).toBe(false);
   });
 });

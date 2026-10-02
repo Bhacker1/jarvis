@@ -62,6 +62,8 @@ export class SlackChannel extends ChannelBase implements Channel {
   readonly requirements = slackChannelRequirements;
   private app: App | null = null;
   private botUserId: string | undefined;
+  /** Set when socket mode died after start(); surfaced via status() so the host can restart. */
+  private dead: string | null = null;
 
   constructor() {
     super("slack");
@@ -70,6 +72,7 @@ export class SlackChannel extends ChannelBase implements Channel {
   status(ctx: ConnectorContext): ConnectorStatus {
     const missing = [SLACK_BOT_TOKEN_KEY, SLACK_APP_TOKEN_KEY].filter((k) => !secretOrSetting(ctx, k));
     if (missing.length) return { state: "needs_setup", detail: `Missing ${missing.map((k) => `\`${k}\``).join(" and ")}. Socket Mode needs both the bot token (xoxb) and an app-level token (xapp) with connections:write.`, missing };
+    if (this.dead) return { state: "error", detail: `Slack socket mode stopped: ${this.dead}` };
     const allow = getAllowlist(ctx, this.id);
     return { state: "ready", detail: `Tokens present; ${this.app ? "socket mode running" : "not started"}; ${allow.length} paired user(s)${allow.length ? "" : " — DM the app to receive a pairing code"}.` };
   }
@@ -104,6 +107,7 @@ export class SlackChannel extends ChannelBase implements Channel {
       app.event("app_mention", async ({ event, say }) => handle({ ...(event as unknown as SlackEventLike), type: "app_mention" }, (t) => say({ text: t, thread_ts: (event as { thread_ts?: string; ts: string }).thread_ts ?? event.ts })));
       app.error(async (e) => this.logError("bolt error", e));
       this.app = app;
+      this.dead = null;
       (async () => {
         try {
           const auth = (await app.client.auth.test({ token })) as { user_id?: string; user?: string; team?: string };
@@ -112,6 +116,7 @@ export class SlackChannel extends ChannelBase implements Channel {
           ctx.log("info", `slack channel connected as ${auth.user ?? "bot"} in ${auth.team ?? "workspace"}`);
         } catch (e) {
           this.logError("socket mode start failed", e);
+          if (this.app === app) this.dead = errMsg(e);
           if (/invalid_auth|not_authed/i.test(errMsg(e))) ctx.log("error", "slack: token rejected — reinstall the app and paste fresh xoxb/xapp tokens");
           this.app = null;
         }

@@ -67,6 +67,8 @@ export class TelegramChannel extends ChannelBase implements Channel {
   readonly requirements = telegramRequirements;
   private bot: Bot | null = null;
   private running: Promise<void> | null = null;
+  /** Set when the poller died after start(); surfaced via status() so the host can restart. */
+  private dead: string | null = null;
 
   constructor() {
     super("telegram");
@@ -75,6 +77,7 @@ export class TelegramChannel extends ChannelBase implements Channel {
   status(ctx: ConnectorContext): ConnectorStatus {
     const token = secretOrSetting(ctx, TELEGRAM_TOKEN_KEY);
     if (!token) return { state: "needs_setup", detail: "Missing Telegram bot token (secret `telegram.botToken`) — create a bot with @BotFather.", missing: [TELEGRAM_TOKEN_KEY] };
+    if (this.dead) return { state: "error", detail: `Telegram polling stopped: ${this.dead}` };
     const allow = getAllowlist(ctx, this.id);
     const live = this.bot ? "polling" : "not started";
     return { state: "ready", detail: `Token present; ${live}; ${allow.length} paired chat(s)${allow.length ? "" : " — message the bot to receive a pairing code"}.` };
@@ -108,6 +111,7 @@ export class TelegramChannel extends ChannelBase implements Channel {
         }
       });
       this.bot = bot;
+      this.dead = null;
       this.running = bot
         .start({
           allowed_updates: ["message"],
@@ -115,6 +119,7 @@ export class TelegramChannel extends ChannelBase implements Channel {
         })
         .catch((e) => {
           this.logError("long polling stopped", e);
+          if (this.bot === bot) this.dead = errMsg(e);
           if (/401|unauthorized/i.test(errMsg(e))) ctx.log("error", "telegram bot token rejected by Telegram (401) — regenerate it with @BotFather");
           this.bot = null;
         });

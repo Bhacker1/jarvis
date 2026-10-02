@@ -87,7 +87,7 @@ export function buildCompleteScript(input: z.output<typeof CompleteInput>): stri
   return `tell application "Reminders"
   set hits to (${scope} whose completed is false and name is ${asString(input.name)})
   if (count of hits) is 0 then set hits to (${scope} whose completed is false and name contains ${asString(input.name)})
-  if (count of hits) is 0 then error "No incomplete reminder matching ${input.name.replace(/"/g, '\\"')}" number 9003
+  if (count of hits) is 0 then error ("No incomplete reminder matching " & ${asString(input.name)}) number 9003
   if (count of hits) > 1 then error "Ambiguous: " & (count of hits) & " reminders match; give the exact name and list" number 9004
   set r to item 1 of hits
   set completed of r to true
