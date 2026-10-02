@@ -10,16 +10,17 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.131.0",
+    "@jarvis/connectors": "workspace:*",
+    "@jarvis/core": "workspace:*",
     "@jarvis/shared": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.31.0",
     "drizzle-orm": "^0.38.3",
     "hono": "^4.6.14",
+    "kokoro-js": "^1.2.1",
     "saxes": "^6.0.0",
     "web-push": "^3.6.7",
-    "zod": "^3.25.76",
-    "@jarvis/core": "workspace:*",
-    "@jarvis/connectors": "workspace:*",
-    "@anthropic-ai/sdk": "^0.131.0"
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

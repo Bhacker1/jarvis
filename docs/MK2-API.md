@@ -71,3 +71,11 @@ field is missing (append only). Existing Mark I routes are unchanged.
 ## /api/system — SystemInfo now includes provider{id,label,model,ready,detail}, connectorsReady, connectorsTotal, pendingApprovals, mk2Version.
 
 ## WS global kinds (envelope `{type:"global", event:{kind, data, at}}`): approval, pulse, event, protocol_run, protocol_debrief, channel_pairing, connector_status, notification {text, urgency, source} (web-channel deliveries), job_created/job_status (Mark I).
+
+## /api/voice (Kokoro local TTS; added 2026-10-02)
+- GET  /status → {engine: "kokoro"|"say", ready: boolean, loading: boolean, voice, speed, modelDir, detail?}
+- GET  /voices → [{id: "bm_fable", label: "Fable (British male)", lang: "en-GB", gender: "m"}, ...] (all Kokoro voices, British first)
+- POST /tts {text, voice?, speed?} → audio/wav bytes (Content-Type audio/wav; X-Jarvis-Audio-Seconds header). Text capped 2000 chars; markdown stripped server-side. 503 {error} while the model is loading (client falls back to speechSynthesis), 400 on empty text.
+- POST /speak {text, voice?, speed?} → {ok, seconds} — synthesises and plays on the Mac speakers (afplay), queued so utterances never overlap.
+- POST /preload → {ok, loading} — start loading the model now.
+- Settings (nested `voice`): {enabled, engine ("kokoro" default | "say"), voice (macOS `say` voice, legacy), kokoroVoice ("bm_fable" default), speed (0.95 default, 0.5–1.5)}. The UI speaks through POST /tts when engine==="kokoro" and falls back to browser speechSynthesis otherwise/when 503.
