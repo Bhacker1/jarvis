@@ -7,7 +7,7 @@ import { buildInboundSql, CHAT_DB_PATH, chatDbAccess, chatDbSignature, MAX_ROWID
 import { maskId, plainify } from "../_util/comms-common";
 import { appInstalled, asString, runOsa } from "../_util/sys-osa";
 import { ChannelBase } from "./_base";
-import { getAllowlist, isAllowed, requestPairing } from "./pairing";
+import { getAllowlist, isAllowed, ownerRequirement, requestPairing } from "./pairing";
 
 export const IMESSAGE_POLL_MS = 10_000;
 export const IMESSAGE_LAST_ROWID_KEY = "channels.imessage.lastRowId";
@@ -17,8 +17,9 @@ const IS_MAC = process.platform === "darwin";
 
 export const imessageRequirements: ConnectorRequirement[] = [
   { key: "permission.automation.messages", label: "Automation access to Messages", kind: "permission", optional: true, help: "macOS prompts the first time JARVIS sends through Messages. If declined: System Settings → Privacy & Security → Automation." },
-  { key: "permission.full_disk_access", label: "Full Disk Access (to receive messages)", kind: "permission", help: "Inbound needs Full Disk Access for the process running the JARVIS daemon: System Settings → Privacy & Security → Full Disk Access. Sending works without it." },
+  { key: "permission.full_disk_access", label: "Full Disk Access (to receive messages)", kind: "permission", optional: true, help: "Inbound needs Full Disk Access for the process running the JARVIS daemon: System Settings → Privacy & Security → Full Disk Access. Sending works without it." },
   { key: "channels.imessage.inbound", label: "Receive iMessages (opt-in)", kind: "setting", optional: true, placeholder: "true", help: "Set to true to let JARVIS read NEW incoming iMessages from paired handles. Unknown senders are never replied to; pair your own number/Apple ID in Channels first." },
+  ownerRequirement("imessage", "Your own number / Apple ID (default recipient)", "+15551234567"),
 ];
 
 /** AppleScript that sends via iMessage and falls back to SMS relay. */
@@ -83,14 +84,16 @@ export class IMessageChannel extends ChannelBase implements Channel {
     const access = chatDbAccess(this.dbPath);
     const allow = getAllowlist(ctx, this.id);
     const paired = `${allow.length} paired handle(s)${allow.length ? "" : " — add your own number/Apple ID under Connectors → Channels (unknown senders are never replied to)"}`;
+    const inboundOn = ctx.getSetting<boolean>(IMESSAGE_INBOUND_KEY, false) ?? false;
     if (!access.ok) {
+      // Sending needs only Messages.app, so the channel is usable (send-only) without
+      // Full Disk Access; the missing permission is only a blocker once inbound is opted in.
       return {
-        state: access.fullDiskAccess ? "error" : "needs_setup",
-        detail: `Sending ready (Automation prompt on first use). Inbound unavailable — Full Disk Access ${access.fullDiskAccess ? "granted but chat.db unreadable" : "NOT granted"}: ${access.reason} ${paired}.`,
-        missing: access.fullDiskAccess ? undefined : ["permission.full_disk_access"],
+        state: inboundOn && access.fullDiskAccess ? "error" : "ready",
+        detail: `Sending ready (Automation prompt on first use). Inbound ${inboundOn ? "requested but " : ""}unavailable — Full Disk Access ${access.fullDiskAccess ? "granted but chat.db unreadable" : "NOT granted"}: ${access.reason} ${paired}.`,
+        missing: inboundOn && !access.fullDiskAccess ? ["permission.full_disk_access"] : undefined,
       };
     }
-    const inboundOn = this.ctx?.getSetting<boolean>(IMESSAGE_INBOUND_KEY, false) ?? false;
     return { state: "ready", detail: `Sending ready; inbound ${inboundOn ? `ON (Full Disk Access granted, polling ${this.stopPoll ? "active" : "not started"})` : "OFF (opt-in: set channels.imessage.inbound = true; needs Full Disk Access)"}; ${paired}.` };
   }
 

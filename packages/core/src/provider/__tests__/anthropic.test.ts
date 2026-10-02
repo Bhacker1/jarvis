@@ -31,6 +31,10 @@ describe("detectAnthropicCredentials", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ant-profile-"));
     try {
       expect(detectAnthropicCredentials({ env: NO_ENV, configDir: dir }).available).toBe(false);
+      // leftovers from `ant` (an empty file, a sub-directory) are not credentials
+      fs.writeFileSync(path.join(dir, "empty"), "");
+      fs.mkdirSync(path.join(dir, "cache"));
+      expect(detectAnthropicCredentials({ env: NO_ENV, configDir: dir }).available).toBe(false);
       fs.writeFileSync(path.join(dir, "credentials.json"), "{}");
       expect(detectAnthropicCredentials({ env: NO_ENV, configDir: dir })).toEqual({ available: true, source: "profile" });
     } finally {

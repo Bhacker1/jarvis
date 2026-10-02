@@ -237,6 +237,10 @@ export interface InboundMessage {
   attachments?: { name: string; mediaType: string; dataBase64?: string; url?: string }[];
   /** Channel-native thread/conversation key if any. */
   threadKey?: string;
+  /** False when the message came through a shared room (Discord guild channel, Telegram
+   *  group) whose individual author is NOT allowlisted: the agent must ignore
+   *  approve/deny commands from it. Undefined/true = a paired individual. */
+  canApprove?: boolean;
   raw?: unknown;
 }
 

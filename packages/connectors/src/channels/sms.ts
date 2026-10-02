@@ -3,14 +3,14 @@ import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, I
 import { credentialStatus, maskId, plainify, requireSecret, splitText } from "../_util/comms-common";
 import { normalizePhone, TWILIO_FROM_KEY, twilioCreds, twilioRequirements, twilioSendMessage } from "../comms/twilio";
 import { ChannelBase } from "./_base";
-import { getAllowlist } from "./pairing";
+import { getAllowlist, ownerRequirement } from "./pairing";
 
 export const SMS_MAX_LEN = 1500;
 
 export class SmsChannel extends ChannelBase implements Channel {
   readonly name = "SMS (Twilio)";
   readonly capabilities: ChannelCapabilities = { markdown: "none", maxLength: SMS_MAX_LEN, images: false, inbound: false };
-  readonly requirements = twilioRequirements;
+  readonly requirements = [...twilioRequirements, ownerRequirement("sms", "Your mobile number (default recipient)", "+15551234567")];
 
   constructor() {
     super("sms");

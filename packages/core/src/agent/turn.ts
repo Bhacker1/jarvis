@@ -254,7 +254,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
       usage.cacheWriteTokens += end.usage.cacheWriteTokens;
       emit({ type: "usage", ...end.usage });
 
-      // ---- max_tokens: retry once with a bigger budget, dropping the partial ----
+      // ---- max_tokens: retry once per round with a bigger budget, dropping the partial ----
       if (end.stopReason === "max_tokens") {
         if (!retriedMaxTokens && maxTokens < MAX_TOKENS_CAP) {
           retriedMaxTokens = true;
@@ -263,8 +263,11 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
         }
         appendAssistant(end.content, roundText);
         closeOrphanToolUses(toolUses, "Not executed: the response was truncated by the output limit.");
-        return finish("failed", { error: `The response exceeded the output limit (${maxTokens} tokens) twice.` });
+        const attempts = retriedMaxTokens ? "twice" : "once (already at the maximum budget)";
+        return finish("failed", { error: `The response exceeded the output limit (${maxTokens} tokens) ${attempts}.` });
       }
+      // A round that fit resets the retry; the enlarged budget is kept for later rounds.
+      retriedMaxTokens = false;
 
       appendAssistant(end.content, roundText);
 

@@ -1,7 +1,7 @@
 // Small shared pieces for the channel implementations: a ctx holder with a clear
 // "not started" error, allowlist-aware target resolution and inbound dispatch.
 import type { ConnectorContext, InboundMessage, OutboundMessage } from "@jarvis/core";
-import { getAllowlist, isAllowed } from "./pairing";
+import { getAllowlist, getOwner, isAllowed } from "./pairing";
 
 export class ChannelBase {
   protected ctx: ConnectorContext | null = null;
@@ -25,19 +25,22 @@ export class ChannelBase {
 
   /**
    * Resolve the destination: an explicit target must be allowlisted (or be the
-   * thread of an allowlisted inbound we are replying to); undefined → first paired.
+   * owner's configured default, or the thread of an allowlisted inbound we are
+   * replying to); undefined → the inbound's sender, else the configured owner
+   * (`channels.<id>.owner`), else the first paired target.
    */
   protected resolveTarget(target: string | undefined, msg: OutboundMessage): string {
     const ctx = this.requireCtx();
     const allow = getAllowlist(ctx, this.id);
+    const owner = getOwner(ctx, this.id);
     if (target === undefined || target === "") {
       const replySender = msg.replyTo?.channel === this.id ? msg.replyTo.senderId : undefined;
-      const t = replySender && isAllowed(ctx, this.id, replySender) ? replySender : allow[0];
+      const t = (replySender && isAllowed(ctx, this.id, replySender) ? replySender : undefined) ?? owner ?? allow[0];
       if (!t) throw new Error(`No ${this.id} recipient is paired yet; pair one via a pairing code in Connectors → Channels.`);
       return t;
     }
     const t = String(target);
-    if (isAllowed(ctx, this.id, t)) return t;
+    if (isAllowed(ctx, this.id, t) || (owner !== null && t === owner)) return t;
     if (msg.replyTo && msg.replyTo.channel === this.id && (msg.replyTo.threadKey === t || msg.replyTo.senderId === t) && isAllowed(ctx, this.id, msg.replyTo.senderId)) return t;
     throw new Error(`${this.id}: target is not on the allowlist; only paired recipients can be messaged.`);
   }

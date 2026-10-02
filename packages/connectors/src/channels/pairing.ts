@@ -9,7 +9,7 @@
 //
 // All functions are pure over the SettingsStore slice of ConnectorContext, so they
 // are trivially testable with a Map-backed fake.
-import type { ConnectorContext, JarvisEventInput } from "@jarvis/core";
+import type { ConnectorContext, ConnectorRequirement, JarvisEventInput } from "@jarvis/core";
 
 export type SettingsStore = Pick<ConnectorContext, "getSetting" | "setSetting"> & Partial<Pick<ConnectorContext, "emit" | "log">>;
 
@@ -28,6 +28,33 @@ export type PendingMap = Record<string, PendingPairing>;
 export const pendingKey = (channelId: string) => `channels.${channelId}.pending`;
 export const allowlistKey = (channelId: string) => `channels.${channelId}.allowlist`;
 export const namesKey = (channelId: string) => `channels.${channelId}.names`;
+/** The owner's own id on the channel: the default recipient for notifications / tests. */
+export const ownerKey = (channelId: string) => `channels.${channelId}.owner`;
+
+/** The owner's configured default target (trimmed), or null when unset. */
+export function getOwner(store: Pick<SettingsStore, "getSetting">, channelId: string): string | null {
+  const raw = store.getSetting<unknown>(ownerKey(channelId), null);
+  const s = typeof raw === "string" ? raw.trim() : typeof raw === "number" ? String(raw) : "";
+  return s || null;
+}
+
+/** Set the default target; `null`/"" clears it. */
+export function setOwner(store: SettingsStore, channelId: string, target: string | null): void {
+  const t = String(target ?? "").trim();
+  store.setSetting(ownerKey(channelId), t || null);
+}
+
+/** Requirement row every chat channel exposes so the drawer can edit the default recipient. */
+export function ownerRequirement(channelId: string, label: string, placeholder?: string): ConnectorRequirement {
+  return {
+    key: ownerKey(channelId),
+    label,
+    kind: "setting",
+    optional: true,
+    ...(placeholder ? { placeholder } : {}),
+    help: "Where proactive notifications, test messages and replies without a recipient go. Defaults to the first paired target when empty.",
+  };
+}
 
 /** Six random decimal digits (leading zeros allowed), from crypto. */
 export function generatePairingCode(): string {

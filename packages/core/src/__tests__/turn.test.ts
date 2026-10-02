@@ -543,6 +543,22 @@ describe("runTurn", () => {
     expect(res.messagesToPersist).toHaveLength(2);
   });
 
+  test("max_tokens: the retry budget is per round, and the enlarged budget carries forward", async () => {
+    const provider = new MockProvider({
+      script: [
+        { text: "p1", stopReason: "max_tokens" },
+        { text: "checking", toolUses: [{ id: "tu_w", name: "weather", input: { city: "Essex" } }] },
+        { text: "p2", stopReason: "max_tokens" }, // a later round may hit the limit once more
+        { text: "Done." },
+      ],
+    });
+    const h = harness(provider, { maxTokens: 1000 });
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("succeeded");
+    expect(res.text).toBe("Done.");
+    expect(provider.requests.map((r) => r.maxTokens)).toEqual([1000, 2000, 2000, 4000]);
+  });
+
   test("pause_turn: assistant content is appended and the loop continues", async () => {
     const provider = new MockProvider({ script: [{ text: "Searching…", stopReason: "pause_turn" }, { text: "Found it." }] });
     const h = harness(provider);

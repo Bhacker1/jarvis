@@ -5,7 +5,7 @@ import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, I
 import { maskId, secretOrSetting, splitText } from "../_util/comms-common";
 import { DISCORD_MAX_LEN, DISCORD_TOKEN_KEY, discordDmChannel, discordRequirements, parseDiscordTarget, sendDiscordText } from "../comms/discord";
 import { ChannelBase, errMsg } from "./_base";
-import { getAllowlist, isAllowed, pairingReplyText, requestPairing } from "./pairing";
+import { getAllowlist, isAllowed, ownerRequirement, pairingReplyText, requestPairing } from "./pairing";
 
 /** Plain-data view of a discord.js Message (fixtures are JSON). */
 export interface DiscordMessageLike {
@@ -22,6 +22,16 @@ export interface DiscordMessageLike {
 
 export function discordSenderId(m: DiscordMessageLike): string {
   return m.guildId ? `channel:${m.channelId}` : `user:${m.author.id}`;
+}
+
+/**
+ * In a guild channel the allowlist entry is the room, so any member can talk to
+ * JARVIS there — but only an author who is ALSO paired individually (`user:<id>`,
+ * i.e. has DM-paired) may approve/deny pending approvals. DMs are always personal.
+ */
+export function discordCanApprove(allowlist: readonly string[], m: Pick<DiscordMessageLike, "guildId" | "author">): boolean {
+  if (!m.guildId) return true;
+  return allowlist.includes(`user:${m.author.id}`);
 }
 
 /** Message → InboundMessage. Null for bot authors or empty content. Strips the bot's own mention. */
@@ -47,7 +57,7 @@ export function normalizeDiscordMessage(m: DiscordMessageLike, botUserId?: strin
 export class DiscordChannel extends ChannelBase implements Channel {
   readonly name = "Discord";
   readonly capabilities: ChannelCapabilities = { markdown: "light", maxLength: DISCORD_MAX_LEN, images: true, inbound: true };
-  readonly requirements = discordRequirements;
+  readonly requirements = [...discordRequirements, ownerRequirement("discord", "Your own target (default recipient)", "user:<your user id>")];
   private client: Client | null = null;
   /** Set when the gateway login died after start(); surfaced via status() so the host can restart. */
   private dead: string | null = null;
@@ -98,6 +108,7 @@ export class DiscordChannel extends ChannelBase implements Channel {
           const inbound = normalizeDiscordMessage(like, botId, this.id);
           if (!inbound) return;
           if (isAllowed(ctx, this.id, inbound.senderId)) {
+            inbound.canApprove = discordCanApprove(getAllowlist(ctx, this.id), like);
             this.dispatch(inbound);
             return;
           }

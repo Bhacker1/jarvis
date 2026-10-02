@@ -5,7 +5,7 @@ import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, I
 import { maskId, plainify, secretOrSetting } from "../_util/comms-common";
 import { sendTelegramPhoto, sendTelegramText, TELEGRAM_MAX_LEN, TELEGRAM_TOKEN_KEY, telegramRequirements } from "../comms/telegram";
 import { ChannelBase, errMsg } from "./_base";
-import { getAllowlist, isAllowed, pairingReplyText, requestPairing } from "./pairing";
+import { getAllowlist, isAllowed, ownerRequirement, pairingReplyText, requestPairing } from "./pairing";
 
 /** The subset of a Telegram `Message` we read (structural so fixtures can be plain JSON). */
 export interface TelegramMessageLike {
@@ -33,6 +33,16 @@ export function telegramSenderName(m: TelegramMessageLike): string | undefined {
 }
 
 /** Message → InboundMessage. Null for bot/service messages with nothing usable. */
+/**
+ * In a group the allowlist entry is the chat id, so every member can talk to JARVIS
+ * there — but only an author who is ALSO paired individually (their private chat id,
+ * which equals their user id) may approve/deny pending approvals.
+ */
+export function telegramCanApprove(allowlist: readonly string[], m: Pick<TelegramMessageLike, "chat" | "from">): boolean {
+  if (m.chat.type === "private") return true;
+  return !!m.from && allowlist.includes(String(m.from.id));
+}
+
 export function normalizeTelegramMessage(m: TelegramMessageLike, channelId = "telegram"): InboundMessage | null {
   if (!m || !m.chat || m.from?.is_bot) return null;
   const attachments: NonNullable<InboundMessage["attachments"]> = [];
@@ -64,7 +74,7 @@ export function normalizeTelegramMessage(m: TelegramMessageLike, channelId = "te
 export class TelegramChannel extends ChannelBase implements Channel {
   readonly name = "Telegram";
   readonly capabilities: ChannelCapabilities = { markdown: "none", maxLength: TELEGRAM_MAX_LEN, images: true, inbound: true };
-  readonly requirements = telegramRequirements;
+  readonly requirements = [...telegramRequirements, ownerRequirement("telegram", "Your own chat id (default recipient)", "123456789")];
   private bot: Bot | null = null;
   private running: Promise<void> | null = null;
   /** Set when the poller died after start(); surfaced via status() so the host can restart. */
@@ -97,9 +107,11 @@ export class TelegramChannel extends ChannelBase implements Channel {
       bot.catch((err) => ctx.log("error", "telegram middleware error", { error: errMsg(err.error) }));
       bot.on("message", async (c) => {
         try {
-          const inbound = normalizeTelegramMessage(c.message as unknown as TelegramMessageLike, this.id);
+          const like = c.message as unknown as TelegramMessageLike;
+          const inbound = normalizeTelegramMessage(like, this.id);
           if (!inbound) return;
           if (isAllowed(ctx, this.id, inbound.senderId)) {
+            inbound.canApprove = telegramCanApprove(getAllowlist(ctx, this.id), like);
             this.dispatch(inbound);
             return;
           }

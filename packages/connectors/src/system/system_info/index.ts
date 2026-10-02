@@ -35,7 +35,7 @@ async function getBattery(): Promise<BatteryInfo> {
 async function getDisk(): Promise<DiskInfo[]> {
   const r = await runCmd(["df", "-h"], { timeoutMs: 8000 });
   // Keep real volumes only (skip devfs, map auto_home, system snapshot duplicates).
-  return parseDf(r.stdout).filter((d) => d.filesystem.startsWith("/dev/") && !d.mountedOn.startsWith("/System/Volumes/") || d.mountedOn === "/System/Volumes/Data");
+  return parseDf(r.stdout).filter((d) => d.filesystem.startsWith("/dev/") && (!d.mountedOn.startsWith("/System/Volumes/") || d.mountedOn === "/System/Volumes/Data"));
 }
 
 async function getMemory(): Promise<NonNullable<SystemSnapshot["memory"]>> {

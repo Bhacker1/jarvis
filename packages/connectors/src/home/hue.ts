@@ -270,11 +270,16 @@ function pairTool(): Tool {
       if (err) return errorResult(`Pairing failed: ${err}.`);
       const username = Array.isArray(json) ? ((json[0] as Rec)?.success as Rec | undefined)?.username : undefined;
       if (typeof username !== "string" || !username) return errorResult(`Unexpected bridge response: ${res.text.slice(0, 200)}`);
-      // TODO(integration): the daemon should persist this as encrypted secret `hue.username`
-      // (ToolContext exposes no setSecret). Until then it lives in the setting below.
-      ctx.setSetting("hue.username", username);
+      // The app key is a credential: encrypted secret when the host offers setSecret
+      // (the daemon does), plaintext setting only on bare hosts.
+      if (ctx.setSecret) {
+        ctx.setSecret("hue.username", username);
+        ctx.setSetting("hue.username", null);
+      } else {
+        ctx.setSetting("hue.username", username);
+      }
       ctx.log("info", "hue_pair_bridge", { ip });
-      return jsonResult({ bridgeIp: ip, username, note: "Store `username` as secret hue.username; it has been saved to setting hue.username as a fallback." }, `paired with bridge ${ip}`);
+      return jsonResult({ bridgeIp: ip, username, note: ctx.setSecret ? "Stored as encrypted secret hue.username." : "Store `username` as secret hue.username; it has been saved to setting hue.username as a fallback." }, `paired with bridge ${ip}`);
     },
   });
 }

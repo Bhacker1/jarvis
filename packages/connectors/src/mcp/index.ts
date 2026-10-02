@@ -18,7 +18,7 @@
 //   • Risk is `write` for every MCP tool (host applies `ask` until `server.trusted`).
 //     Read-only servers can be flagged by the host using `annotations.readOnlyHint`.
 import { z } from "zod/v4";
-import type { Connector, ConnectorContext, SelfTestResult, Tool, ToolContext, ToolResult } from "@jarvis/core";
+import type { Connector, ConnectorContext, SelfTestResult, Tool, ToolContext, ToolResult, ToolRisk } from "@jarvis/core";
 import { errorResult, errMessage } from "../_util/dev-common";
 import { McpConnection, type McpServerConfig, type McpToolInfo, type SecretResolver, validateServerConfig } from "./client";
 import { mapMcpResult, normalizeInputSchema } from "./content";
@@ -56,6 +56,19 @@ export interface McpConnector extends Connector {
 /** Permissive zod schema: any object; the real schema travels in `jsonSchemaOverride`. */
 export const MCP_PASSTHROUGH_SCHEMA = z.looseObject({});
 
+/**
+ * Risk from MCP tool annotations: an explicit `destructiveHint: true` is
+ * `destructive` (ask by default even on a trusted server), `readOnlyHint: true`
+ * is `read`; everything else stays `write` (ask until the server is trusted).
+ */
+export function riskFromAnnotations(annotations: unknown): ToolRisk {
+  const a = annotations && typeof annotations === "object" ? (annotations as { destructiveHint?: unknown; readOnlyHint?: unknown }) : null;
+  if (!a) return "write";
+  if (a.destructiveHint === true) return "destructive";
+  if (a.readOnlyHint === true) return "read";
+  return "write";
+}
+
 function buildTool(conn: McpConnection, serverId: string, info: McpToolInfo, registryName: string): McpTool {
   const jsonSchema = normalizeInputSchema(info.inputSchema);
   const paramHint = describeParams(jsonSchema);
@@ -63,7 +76,7 @@ function buildTool(conn: McpConnection, serverId: string, info: McpToolInfo, reg
     name: registryName,
     description: `${info.description.trim() || `Tool "${info.name}"`}\n(MCP server "${serverId}", tool "${info.name}".${paramHint ? ` Parameters: ${paramHint}` : " No parameters."})`.slice(0, 4000),
     inputSchema: MCP_PASSTHROUGH_SCHEMA as unknown as z.ZodType<Record<string, unknown>>,
-    risk: "write",
+    risk: riskFromAnnotations(info.annotations),
     jsonSchemaOverride: jsonSchema,
     mcp: { serverId, toolName: info.name, ...(info.annotations ? { annotations: info.annotations } : {}) },
     async run(ctx: ToolContext, input: Record<string, unknown>): Promise<ToolResult> {

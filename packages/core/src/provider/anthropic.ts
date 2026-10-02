@@ -101,8 +101,20 @@ export function detectAnthropicCredentials(opts: { apiKey?: string | null; env?:
   const dir = opts.configDir ?? path.join(env.HOME || os.homedir(), ".config", "anthropic");
   try {
     if (fs.existsSync(dir)) {
-      const entries = fs.readdirSync(dir).filter((f) => !f.startsWith("."));
-      if (entries.length > 0) return { available: true, source: "profile" };
+      // Only a non-empty regular file counts: empty files / stray sub-directories left
+      // behind by `ant` on logout must not flip provider selection to the API.
+      const hasCredentialFile = fs
+        .readdirSync(dir)
+        .filter((f) => !f.startsWith("."))
+        .some((f) => {
+          try {
+            const st = fs.statSync(path.join(dir, f));
+            return st.isFile() && st.size > 0;
+          } catch {
+            return false;
+          }
+        });
+      if (hasCredentialFile) return { available: true, source: "profile" };
     }
   } catch {
     /* unreadable config dir → treat as absent */

@@ -5,9 +5,10 @@ import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorRequireme
 import { maskId, secretOrSetting } from "../_util/comms-common";
 import { SLACK_APP_TOKEN_KEY, SLACK_BOT_TOKEN_KEY, SLACK_MAX_LEN, sendSlackImage, sendSlackText } from "../comms/slack";
 import { ChannelBase, errMsg } from "./_base";
-import { getAllowlist, isAllowed, pairingReplyText, requestPairing } from "./pairing";
+import { getAllowlist, isAllowed, ownerRequirement, pairingReplyText, requestPairing } from "./pairing";
 
 export const slackChannelRequirements: ConnectorRequirement[] = [
+  ownerRequirement("slack", "Your own Slack user id (default recipient)", "U0123ABCD"),
   { key: SLACK_BOT_TOKEN_KEY, label: "Slack bot token (xoxb-…)", kind: "secret", help: "OAuth & Permissions → Bot User OAuth Token. Scopes: chat:write, im:history, im:write, app_mentions:read, channels:history, users:read, files:write." },
   { key: SLACK_APP_TOKEN_KEY, label: "Slack app-level token (xapp-…)", kind: "secret", help: "Basic Information → App-Level Tokens → generate with connections:write; then enable Socket Mode and subscribe to message.im + app_mention events." },
 ];
@@ -54,6 +55,27 @@ export function normalizeSlackEvent(ev: SlackEventLike, botUserId?: string, chan
 export function parseSlackThreadKey(key: string): { channel: string; threadTs?: string } {
   const [channel, threadTs] = String(key).split("|");
   return { channel: channel!, threadTs: threadTs || undefined };
+}
+
+/**
+ * CommonMark (what the model writes for a markdown:"light" channel) → Slack mrkdwn:
+ * `**bold**`→`*bold*`, `[label](url)`→`<url|label>`, headings → bold lines,
+ * `- `/`* ` bullets → `• `, `~~x~~`→`~x~`. Code spans/blocks are left untouched.
+ */
+export function markdownToMrkdwn(text: string): string {
+  const segments = String(text ?? "").split(/(```[\s\S]*?```|`[^`\n]*`)/g);
+  return segments
+    .map((seg, i) => {
+      if (i % 2 === 1) return seg; // code: verbatim
+      return seg
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, "<$2|$1>")
+        .replace(/\*\*([^*\n]+?)\*\*/g, "*$1*")
+        .replace(/__([^_\n]+?)__/g, "*$1*")
+        .replace(/~~([^~\n]+?)~~/g, "~$1~")
+        .replace(/^(#{1,6})\s+(.+?)\s*#*$/gm, "*$2*")
+        .replace(/^(\s*)[-*]\s+/gm, "$1• ");
+    })
+    .join("");
 }
 
 export class SlackChannel extends ChannelBase implements Channel {
@@ -161,7 +183,7 @@ export class SlackChannel extends ChannelBase implements Channel {
       const t = this.resolveTarget(target, msg);
       ({ channel, threadTs } = parseSlackThreadKey(t));
     }
-    const ts = await sendSlackText(token, channel, msg.text, { threadTs });
+    const ts = await sendSlackText(token, channel, markdownToMrkdwn(msg.text), { threadTs });
     for (const img of msg.images ?? []) {
       try {
         await sendSlackImage(token, channel, img.dataBase64, img.mediaType, "image", threadTs ?? ts[0]);

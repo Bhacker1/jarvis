@@ -16,6 +16,7 @@ const BOT_HINT = "https://api.slack.com/apps → Create App → OAuth & Permissi
 export const slackRequirements: ConnectorRequirement[] = [
   { key: SLACK_BOT_TOKEN_KEY, label: "Slack bot token (xoxb-…)", kind: "secret", help: BOT_HINT },
   { key: SLACK_USER_TOKEN_KEY, label: "Slack user token (xoxp-…) for search", kind: "secret", optional: true, help: "Only needed for slack_search_messages: add the search:read user scope and copy the User OAuth Token." },
+  { key: SLACK_APP_TOKEN_KEY, label: "Slack app-level token (xapp-…)", kind: "secret", optional: true, help: "Only needed by the Slack *channel* (Socket Mode inbound): Basic Information → App-Level Tokens → generate with connections:write." },
 ];
 
 type Rec = Record<string, unknown>;

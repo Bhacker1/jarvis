@@ -23,7 +23,7 @@ const ACCOUNTS = "https://accounts.spotify.com";
 const API = "https://api.spotify.com/v1";
 
 type Rec = Record<string, unknown>;
-type Ctx = Pick<ToolContext, "getSecret" | "getSetting" | "setSetting" | "log" | "signal">;
+type Ctx = Pick<ToolContext, "getSecret" | "getSetting" | "setSetting" | "setSecret" | "log" | "signal">;
 
 interface TokenSet {
   accessToken: string;
@@ -51,10 +51,15 @@ function rememberTokens(ctx: Ctx, cid: string, t: TokenSet): void {
   tokenCache.set(cid, t);
   if (t.refreshToken) {
     latestRefresh.set(cid, t.refreshToken);
-    // TODO(integration): daemon should persist rotated refresh tokens into the encrypted
-    // secret `spotify.refreshToken`; the setting below is a fallback so playback keeps working.
+    // Rotated refresh tokens go to the encrypted secret store when the host offers one
+    // (the daemon does); the plaintext setting is only a fallback for bare hosts.
     try {
-      ctx.setSetting("spotify.refreshToken", t.refreshToken);
+      if (ctx.setSecret) {
+        ctx.setSecret("spotify.refreshToken", t.refreshToken);
+        ctx.setSetting("spotify.refreshToken", null); // drop any older plaintext copy
+      } else {
+        ctx.setSetting("spotify.refreshToken", t.refreshToken);
+      }
     } catch {
       /* settings store may be read-only in some contexts */
     }
