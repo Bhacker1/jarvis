@@ -27,7 +27,10 @@ export function resolveStaticFile(root: string, urlPath: string): string | null 
   let p = decodeURIComponent(urlPath.split("?")[0]);
   if (p === "" || p === "/") p = "/index.html";
   const normalized = path.posix.normalize(p);
-  if (normalized.includes("..")) return null;
+  // Reject traversal SEGMENTS only. Build tools emit legitimate file names that merely
+  // contain ".." (Turbopack chunk "153q_lrf05qt..js" broke the dashboard); the realpath
+  // containment check below is the real guard.
+  if (normalized.split("/").some((seg) => seg === "..")) return null;
   const candidates = [
     path.join(root, normalized),
     path.join(root, normalized, "index.html"),
