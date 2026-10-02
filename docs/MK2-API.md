@@ -73,7 +73,8 @@ field is missing (append only). Existing Mark I routes are unchanged.
 ## WS global kinds (envelope `{type:"global", event:{kind, data, at}}`): approval, pulse, event, protocol_run, protocol_debrief, channel_pairing, connector_status, notification {text, urgency, source} (web-channel deliveries), job_created/job_status (Mark I).
 
 ## /api/voice (Kokoro local TTS; added 2026-10-02)
-- GET  /status → {engine: "kokoro"|"say", ready: boolean, loading: boolean, voice, speed, modelDir, detail?}
+- GET  /status → {engine: "kokoro"|"say", ready: boolean, loading: boolean, voice, speed, modelDir, detail?, stt: {modelId, ready, loading, error, loadMs, detail}}
+  (`stt` is the local Whisper speech-to-text model — setting `voice.sttModel`, default onnx-community/whisper-base.en — used for Telegram voice notes; it loads on the first voice note, never at boot)
 - GET  /voices → [{id: "bm_fable", label: "Fable (British male)", lang: "en-GB", gender: "m"}, ...] (all Kokoro voices, British first)
 - POST /tts {text, voice?, speed?} → audio/wav bytes (Content-Type audio/wav; X-Jarvis-Audio-Seconds header). Text capped 2000 chars; markdown stripped server-side. 503 {error} while the model is loading (client falls back to speechSynthesis), 400 on empty text.
 - POST /speak {text, voice?, speed?} → {ok, seconds} — synthesises and plays on the Mac speakers (afplay), queued so utterances never overlap.

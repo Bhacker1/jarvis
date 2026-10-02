@@ -8,12 +8,14 @@
 //   synthesize(text, opts)          — one WAV (PCM16 mono 24 kHz) + duration
 //   synthesizeChunks(text, opts)    — async generator, one chunk per sentence
 //   speak(text, opts)/stopSpeaking() — play on the Mac speakers, FIFO, never overlapping
+//   transcribe(audio, opts)         — local Whisper STT (ctx.transcribe; loads on first use)
 import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR } from "../config";
 import * as repo from "../db/repo";
 import { log, warn } from "../util/log";
 import { KOKORO_SAMPLE_RATE, MODEL_DIR, isKokoroReady, loadKokoro, loaderStatus, unloadKokoro } from "./kokoro";
+import { DEFAULT_STT_MODEL_ID, type TranscribeOptions, type TranscribeResult, sttLoaderStatus, sttModelSizeMb, transcribe as transcribeAudio, unloadWhisper } from "./stt";
 import { SpeechQueue } from "./queue";
 import { SPEAK_MAX_CHARS, speakableText, splitSentences } from "./text";
 import { concatFloat32, encodeWavPcm16 } from "./wav";
@@ -25,6 +27,8 @@ export { SpeechQueue } from "./queue";
 export { KOKORO_VOICES, DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, SPEED_MIN, SPEED_MAX, clampSpeed, isKokoroVoice } from "./voices";
 export type { VoiceInfo } from "./voices";
 export { KOKORO_MODEL_ID, MODEL_DIR, loaderStatus } from "./kokoro";
+export { DEFAULT_STT_MODEL_ID, STT_SAMPLE_RATE, STT_MAX_SECONDS, decodeToPcm16k, loadWhisper, normalizeTranscript, sttLoaderStatus, unloadWhisper } from "./stt";
+export type { TranscribeOptions, TranscribeResult, SttLoaderStatus } from "./stt";
 
 export type VoiceEngine = "kokoro" | "say";
 
@@ -35,6 +39,8 @@ export interface VoiceSettings {
   voice: string;
   kokoroVoice: string;
   speed: number;
+  /** Whisper model id for speech-to-text (`voice.sttModel`). */
+  sttModel: string;
 }
 
 export interface SynthOptions {
@@ -67,6 +73,8 @@ export interface VoiceStatus {
   detail?: string;
   queue: number;
   speaking: boolean;
+  /** Speech-to-text (Whisper) model state; loads on the first voice note, never at boot. */
+  stt: { modelId: string; ready: boolean; loading: boolean; error: string | null; loadMs: number | null; detail: string };
 }
 
 export class VoiceLoadingError extends Error {
@@ -98,6 +106,7 @@ export function voiceSettings(): VoiceSettings {
     voice: String(setting<string>("voice.voice", "Daniel") || "Daniel"),
     kokoroVoice: isKokoroVoice(kv) ? kv : DEFAULT_KOKORO_VOICE,
     speed: clampSpeed(setting<number>("voice.speed", DEFAULT_SPEED)),
+    sttModel: String(setting<string>("voice.sttModel", DEFAULT_STT_MODEL_ID) || DEFAULT_STT_MODEL_ID),
   };
 }
 
@@ -129,6 +138,14 @@ export function getVoiceStatus(): VoiceStatus {
   else if (l.loading) detail = "Kokoro-82M loading (first run downloads ~90 MB)";
   else if (l.error) detail = `Kokoro failed: ${l.error}; using macOS say (${s.voice})`;
   else detail = "Kokoro-82M not loaded yet (POST /api/voice/preload)";
+  const st = sttLoaderStatus();
+  const sttModel = st.modelId ?? s.sttModel;
+  const sizeMb = sttModelSizeMb(sttModel);
+  let sttDetail: string;
+  if (st.ready) sttDetail = `${sttModel} ready${st.loadMs !== null ? ` (loaded in ${st.loadMs}ms)` : ""}`;
+  else if (st.loading) sttDetail = `${sttModel} loading${sizeMb ? ` (first run downloads ~${sizeMb} MB)` : ""}`;
+  else if (st.error) sttDetail = `${sttModel} failed: ${st.error}`;
+  else sttDetail = `${sttModel} not loaded yet (loads on the first voice note${sizeMb ? `, ~${sizeMb} MB download` : ""})`;
   return {
     engine: kokoro ? "kokoro" : "say",
     ready: kokoro ? l.ready : true,
@@ -140,6 +157,7 @@ export function getVoiceStatus(): VoiceStatus {
     detail,
     queue: queue.size,
     speaking: queue.busy,
+    stt: { modelId: sttModel, ready: st.ready, loading: st.loading, error: st.error, loadMs: st.loadMs, detail: sttDetail },
   };
 }
 
@@ -169,6 +187,7 @@ export async function stopVoice(): Promise<void> {
   started = false;
   stopSpeaking();
   unloadKokoro();
+  unloadWhisper();
 }
 
 export const isVoiceStarted = () => started;
@@ -351,3 +370,16 @@ export function stopSpeaking(): number {
 
 export const speechQueueSize = () => queue.size;
 export const isSpeaking = () => queue.busy;
+
+// ---------------------------------------------------------------------------
+// speech-to-text
+// ---------------------------------------------------------------------------
+
+/**
+ * Transcribe a complete audio file with the configured Whisper model
+ * (`voice.sttModel`, default whisper-base.en). Backs ctx.transcribe for channels.
+ * The model is loaded lazily on the first call — never at boot.
+ */
+export function transcribe(audio: Uint8Array, opts: Omit<TranscribeOptions, "modelId"> = {}): Promise<TranscribeResult> {
+  return transcribeAudio(audio, { ...opts, modelId: voiceSettings().sttModel });
+}

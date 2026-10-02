@@ -94,6 +94,11 @@ describe("telegram inbound normalisation", () => {
     const reply = normalizeTelegramMessage({ ...base, text: "yes", reply_to_message: { message_id: 1, text: "Shall I?" } })!;
     expect(reply.text).toBe('(replying to: "Shall I?")\nyes');
   });
+  test("voice notes normalise to a '[voice]' placeholder + audio attachment (transcription happens in enrichTelegramVoice)", () => {
+    const voice = normalizeTelegramMessage({ ...base, voice: { file_id: "v1", duration: 3 } })!;
+    expect(voice.text).toBe("[voice]");
+    expect(voice.attachments).toEqual([{ name: "voice:v1", mediaType: "audio/ogg" }]);
+  });
   test("bots, empty and service messages are dropped; location/contact are rendered", () => {
     expect(normalizeTelegramMessage({ ...base, from: { ...base.from, is_bot: true }, text: "x" })).toBeNull();
     expect(normalizeTelegramMessage({ ...base })).toBeNull();

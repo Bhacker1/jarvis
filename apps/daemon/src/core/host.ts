@@ -16,7 +16,7 @@ import * as repo from "../db/repo";
 import * as mk2 from "../db/repo-mk2";
 import { setSecret, getSecret as readSecret } from "../secrets";
 import { err, log as info, warn } from "../util/log";
-import { speak as voiceSpeak } from "../voice";
+import { speak as voiceSpeak, transcribe as voiceTranscribe } from "../voice";
 
 export {
   MK2_VERSION,
@@ -216,6 +216,12 @@ async function hostSpeak(text: string, opts?: { voice?: string; speed?: number }
   await voiceSpeak(text, opts);
 }
 
+/** ctx.transcribe → the voice module (local Whisper; model loads on first use). */
+async function hostTranscribe(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }> {
+  const r = await voiceTranscribe(audio, opts);
+  return { text: r.text, durationSec: r.durationSec };
+}
+
 /**
  * Context handed to `connector.status()/tools()/eventSources()`. `scope` is the
  * connector id (used as log prefix and default event source).
@@ -231,6 +237,7 @@ export function makeConnectorContext(scope = "connector"): ConnectorContext {
     log: (level, msg, extra) => hostLog(scope, level, msg, extra),
     setInterval: (fn, ms) => trackedSetInterval(scope, fn, ms),
     speak: hostSpeak,
+    transcribe: hostTranscribe,
   };
 }
 
@@ -275,6 +282,7 @@ export function makeToolContext(actor: Actor, channel?: string, opts: ToolContex
     log: (level, msg, extra) => hostLog(scope, level, msg, extra),
     signal: opts.signal,
     speak: hostSpeak,
+    transcribe: hostTranscribe,
     async callTool(name, input) {
       if (!toolExecutor) {
         return {
