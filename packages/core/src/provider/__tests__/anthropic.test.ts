@@ -53,6 +53,18 @@ describe("buildSystemBlocks", () => {
 });
 
 describe("buildTools", () => {
+  test("caps strict tools at the API maximum of 20", () => {
+    const specs = Array.from({ length: 44 }, (_, i) => ({
+      name: `t${i}`,
+      description: "d",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      strict: true,
+    }));
+    const out = buildTools(specs) as { strict?: boolean }[];
+    expect(out.filter((x) => x.strict).length).toBe(20);
+    expect(out.length).toBe(44);
+  });
+
   test("maps client tools with strict flag and appends server tools", () => {
     const tools = buildTools(
       [

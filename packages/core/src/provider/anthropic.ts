@@ -123,12 +123,20 @@ export function buildSystemBlocks(system: string[]): BetaTextBlockParam[] {
   );
 }
 
-/** Client tools (strict when eligible) followed by any requested server tools. */
+/** The API rejects requests with more than this many strict tools (400). */
+export const MAX_STRICT_TOOLS = 20;
+
+/** Client tools (strict when eligible, capped at MAX_STRICT_TOOLS in registry order so
+ *  the choice is deterministic and cache-stable) followed by any requested server tools. */
 export function buildTools(tools: ProviderToolSpec[], serverTools: ProviderTurnRequest["serverTools"] = []): BetaToolUnion[] {
+  let strictLeft = MAX_STRICT_TOOLS;
   const out: BetaToolUnion[] = tools.map((t) => {
     const input_schema = { ...t.inputSchema, type: "object" } as Anthropic.Beta.BetaTool.InputSchema;
     const tool: Anthropic.Beta.BetaTool = { name: t.name, description: t.description, input_schema };
-    if (t.strict) tool.strict = true;
+    if (t.strict && strictLeft > 0) {
+      tool.strict = true;
+      strictLeft--;
+    }
     return tool;
   });
   for (const s of serverTools) {
