@@ -32,9 +32,11 @@ const TriggerInput = z
   .object({
     type: z.enum(["manual", "cron", "event", "interval"]).describe("How the protocol starts."),
     cron: z.string().optional().describe('5-field cron in the user\'s timezone, e.g. "0 8 * * 1-5" (type=cron).'),
+    expr: z.string().optional().describe("Wire-shape alias of `cron` (type=cron)."),
     eventType: z.string().optional().describe('Event type to match, exact or prefix like "gmail.*" (type=event).'),
     filter: z.record(z.string(), z.unknown()).optional().describe("Optional {path: value} filter on event.data (type=event)."),
     everyMinutes: z.number().min(1).optional().describe("Period in minutes (type=interval)."),
+    everyMs: z.number().min(1000).optional().describe("Wire-shape alias: period in milliseconds (type=interval)."),
   })
   .describe("Trigger. manual = only when asked.");
 
@@ -49,11 +51,15 @@ const ToolchainStepInput = z.object({
 
 const DefinitionInput = z
   .object({
+    kind: Kind.optional().describe("toolchain | script; inferred from the shape when omitted."),
     steps: z.array(ToolchainStepInput).optional().describe("Toolchain steps, in order."),
     code: z.string().optional().describe("Script protocols: TypeScript source run with bun. Import { callTool } from '../_lib/jarvis.ts'."),
+    source: z.string().optional().describe("Wire-shape alias of `code` (script)."),
     timeoutSec: z.number().min(1).max(6 * 3600).optional().describe("Script timeout in seconds (default 600)."),
+    timeoutMs: z.number().min(1000).max(6 * 3_600_000).optional().describe("Wire-shape alias of `timeoutSec`, in milliseconds (script)."),
+    meta: z.record(z.string(), z.unknown()).optional().describe("Bookkeeping carried on the definition (touches, riskSummary …)."),
   })
-  .describe("toolchain → {steps}; script → {code, timeoutSec?}.");
+  .describe("toolchain → {steps}; script → {code, timeoutSec?}. Wire names (kind, source, timeoutMs) are accepted too.");
 
 const ProposeInput = z.object({
   name: z.string().min(1).max(120).describe("Short title, e.g. 'Morning inbox triage'."),

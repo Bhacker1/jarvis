@@ -52,6 +52,9 @@ function resolveActor(c: Context): { actor: Actor } | { error: string; status: 4
   }
   const run = mk2.getProtocolRun(auth.runId);
   if (!run) return { error: `protocol run ${auth.runId} not found`, status: 404 };
+  // A run token outlives its run by up to timeoutMs+60s (runner.ts) and may have leaked into
+  // the run log via a script's stdout; it is only a credential while the run is in flight.
+  if (run.status !== "running") return { error: `protocol run ${auth.runId} is ${run.status}, not running`, status: 401 };
   return { actor: { kind: "protocol", protocolId: run.protocolId, runId: run.id } };
 }
 

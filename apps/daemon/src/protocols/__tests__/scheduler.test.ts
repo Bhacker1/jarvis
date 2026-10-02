@@ -43,6 +43,42 @@ describe("cron due logic", () => {
     expect(minuteKey(now.getTime())).toBe(minuteKey(earlierThisMinute));
   });
 
+  test("catches up a matching minute that no tick saw (sleep/stall), bounded to one hour", () => {
+    // 07:59:50 tick, machine sleeps, next tick 08:04:10 → 08:00 is caught up once.
+    const prev = new Date(2026, 2, 2, 7, 59, 50).getTime();
+    const wake = new Date(2026, 2, 2, 8, 4, 10);
+    expect(isCronDue("0 8 * * *", wake, null, null, prev)).toBe(true);
+    // but not when the protocol already ran inside the gap (manual run), nor without a previous tick
+    expect(isCronDue("0 8 * * *", wake, new Date(2026, 2, 2, 8, 1, 0).getTime(), null, prev)).toBe(false);
+    expect(isCronDue("0 8 * * *", wake, null, null, null)).toBe(false);
+    // a day-long sleep does not replay yesterday's 08:00
+    const dayAgo = new Date(2026, 2, 1, 7, 59, 50).getTime();
+    expect(isCronDue("0 8 * * *", new Date(2026, 2, 2, 10, 0, 10), null, null, dayAgo)).toBe(false);
+    // the current minute is handled by the direct match, never double-counted
+    expect(isCronDue("0 8 * * *", new Date(2026, 2, 2, 8, 0, 10), null, null, new Date(2026, 2, 2, 7, 59, 40).getTime())).toBe(true);
+  });
+
+  test("DST fall-back: a fixed-time job fires once across the repeated wall-clock hour", () => {
+    // America/New_York 2026-11-01: 01:30 EDT = 05:30Z, 01:30 EST = 06:30Z.
+    const first = new Date(Date.UTC(2026, 10, 1, 5, 30, 5));
+    const second = new Date(Date.UTC(2026, 10, 1, 6, 30, 5));
+    expect(isCronDue("30 1 * * *", first, null, "America/New_York")).toBe(true);
+    expect(isCronDue("30 1 * * *", second, first.getTime(), "America/New_York")).toBe(false);
+    // an every-minute job keeps running through the repeated hour
+    expect(isCronDue("* * * * *", second, first.getTime(), "America/New_York")).toBe(true);
+  });
+
+  test("DST spring-forward: a job inside the skipped hour runs once, right after the jump", () => {
+    // America/New_York 2026-03-08: 01:59:59 EST → 03:00:00 EDT (07:00Z). 02:30 never exists.
+    const afterJump = new Date(Date.UTC(2026, 2, 8, 7, 0, 10));
+    expect(isCronDue("30 2 * * *", afterJump, null, "America/New_York")).toBe(true);
+    expect(isCronDue("30 2 * * *", new Date(Date.UTC(2026, 2, 8, 7, 1, 10)), null, "America/New_York")).toBe(false);
+    expect(isCronDue("30 2 * * *", new Date(Date.UTC(2026, 2, 8, 6, 59, 40)), null, "America/New_York")).toBe(false);
+    // an ordinary day is untouched
+    expect(isCronDue("30 2 * * *", new Date(Date.UTC(2026, 2, 9, 7, 0, 10)), null, "America/New_York")).toBe(false);
+    expect(isCronDue("30 2 * * *", new Date(Date.UTC(2026, 2, 9, 6, 30, 10)), null, "America/New_York")).toBe(true);
+  });
+
   test("invalid expressions are never due", () => {
     expect(isCronDue("not a cron", new Date(), null)).toBe(false);
   });
@@ -69,6 +105,11 @@ describe("interval due logic", () => {
     expect(isIntervalDue(15 * 60_000, now, null)).toBe(true);
     expect(isIntervalDue(15 * 60_000, now, now - 14 * 60_000)).toBe(false);
     expect(isIntervalDue(15 * 60_000, now, now - 15 * 60_000)).toBe(true);
+    // lastRunAt is stamped a few ms after the tick that started the run: still due on the tick exactly everyMs later
+    expect(isIntervalDue(60_000, now, now - 60_000 + 5)).toBe(true);
+    expect(isIntervalDue(60_000, now, now - 30_000)).toBe(false);
+    expect(isIntervalDue(60_000, now, now - 44_000)).toBe(false);
+    expect(isIntervalDue(60_000, now, now - 45_000)).toBe(true);
     expect(isIntervalDue(15 * 60_000, now, now - 60 * 60_000)).toBe(true);
     expect(isIntervalDue(0, now, null)).toBe(false);
     expect(isIntervalDue(Number.NaN, now, null)).toBe(false);

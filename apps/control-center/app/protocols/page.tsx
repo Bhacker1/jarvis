@@ -8,7 +8,7 @@ import { useGlobalEvents } from "@/lib/ws";
 import { Card, PageTitle, Button, Input, Select, Label, Empty, Textarea, Spinner } from "@/components/ui";
 import { Pill, Drawer, ErrorBox, LoadingRows, Expandable, JsonView, AsyncButton, useAsync, useFlash, Segmented, Toggle, fmtDateTime, fmtMs, RiskBadge, PolicyPill } from "@/components/mk2";
 import { timeAgo } from "@/lib/format";
-import { triggerSummary, STATUS_TONE, validateDefinitionJson, sortProtocols, stepsOf, stepLabel, describeCron, humanMs } from "@/lib/protocols";
+import { triggerSummary, STATUS_TONE, validateDefinitionJson, sortProtocols, stepsOf, stepLabel, describeCron, humanMs, applyProtocolStatus } from "@/lib/protocols";
 
 type StatusFilter = "all" | ProtocolStatus;
 
@@ -40,6 +40,12 @@ export default function ProtocolsPage() {
   }, []);
 
   useGlobalEvents(["protocol_run", "protocol_debrief"], () => list.refresh());
+  // Create/patch/delete/status changes from anywhere (API, DebriefCard on /jarvis, the agent).
+  useGlobalEvents(["protocol_status"], (e) => {
+    const next = applyProtocolStatus(list.data, e.data);
+    if (next) list.setData(next);
+    else list.refresh();
+  });
 
   const protocols = useMemo(() => {
     let l = sortProtocols(list.data ?? []);

@@ -191,6 +191,35 @@ describe("events: fingerprint dedupe", () => {
     mk2.insertPulse({ events: [], decision: "stay_quiet", text: "Nothing worth interrupting for." });
     expect(mk2.lastNotifyingPulse()!.decision.startsWith("notify")).toBe(true);
   });
+
+  test("housekeeping: prunePulses drops only old rows, trimConversation keeps the newest turns", () => {
+    const old = mk2.insertPulse({ events: [], decision: "stay_quiet", text: "old" });
+    const fresh = mk2.insertPulse({ events: [], decision: "stay_quiet", text: "fresh" });
+    client.sqlite.run("UPDATE pulses SET created_at = ? WHERE id = ?", [Date.now() - 40 * mk2.DAY_MS, old.id]);
+    expect(mk2.prunePulses(30 * mk2.DAY_MS)).toBeGreaterThanOrEqual(1);
+    expect(mk2.getPulse(old.id)).toBeNull();
+    expect(mk2.getPulse(fresh.id)).not.toBeNull();
+
+    const conv = mk2.getOrCreatePulseConversation();
+    const ts = Date.now();
+    for (let i = 0; i < 10; i++) {
+      const rows = mk2.appendMessages(conv.id, [
+        { role: "user", content: `u${i}`, text: `u${i}`, createdAt: ts },
+        { role: "assistant", content: `a${i}`, text: `a${i}`, createdAt: ts },
+      ]);
+      // appendMessages stamps now()-based times; batches in the same ms collide, so pin them.
+      rows.forEach((r, j) => client.sqlite.run("UPDATE messages SET created_at = ? WHERE id = ?", [ts + i * 10 + j, r.id]));
+    }
+    expect(mk2.countMessages(conv.id)).toBe(20);
+    expect(mk2.trimConversation(conv.id, 5)).toBe(15);
+    const left = mk2.listMessages(conv.id, 100);
+    expect(left.map((m) => m.text)).toEqual(["a7", "u8", "a8", "u9", "a9"]);
+    expect(mk2.trimConversation(conv.id, 5)).toBe(0); // exactly `keep` rows left: no-op
+    expect(mk2.trimConversation(conv.id, 100)).toBe(0);
+    expect(mk2.trimConversation("no-such-conversation", 1)).toBe(0);
+    expect(mk2.trimConversation(conv.id, 0)).toBe(5);
+    expect(mk2.countMessages(conv.id)).toBe(0);
+  });
 });
 
 describe("approvals", () => {

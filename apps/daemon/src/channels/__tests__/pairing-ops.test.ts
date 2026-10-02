@@ -19,6 +19,17 @@ describe("pairing ops over a fake settings store", () => {
     expect(ctx.events.map((e) => e.type)).toEqual(["channel.pairing_requested", "channel.paired"]);
   });
 
+  test("a UI label overrides the announced name and is stored on the allowlist entry", () => {
+    const ctx = fakeCtx();
+    const req = requestPairing(ctx, "telegram", "777", { name: "tg_user_777" });
+    const res = confirmPairingWith(ctx, "telegram", req.code, undefined, Date.now(), "  Mum  ");
+    expect(res).toEqual({ ok: true, target: "777", name: "Mum" });
+    expect(getNames(ctx, "telegram")).toEqual({ "777": "Mum" });
+    // a blank label leaves the announced name alone
+    const req2 = requestPairing(ctx, "telegram", "778", { name: "Dad" });
+    expect(confirmPairingWith(ctx, "telegram", req2.code, undefined, Date.now(), "   ").name).toBe("Dad");
+  });
+
   test("wrong, expired and absent codes map to 404/410/404", () => {
     const ctx = fakeCtx();
     expect(() => confirmPairingWith(ctx, "telegram", "123456")).toThrow(PairingError);

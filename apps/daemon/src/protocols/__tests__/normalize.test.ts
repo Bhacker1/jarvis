@@ -29,6 +29,16 @@ describe("normalize + parse definitions", () => {
     expect(() => parseDefinition({ kind: "script" })).toThrow(ProtocolValidationError);
     expect(normalizeDefinition("nope")).toBe("nope");
   });
+
+  test("an unambiguous shape beats the kind hint, so an update can change kind", () => {
+    const def = parseDefinition({ code: "console.log(2)" }, "toolchain");
+    expect(def.kind).toBe("script");
+    const chain = parseDefinition({ steps: [{ id: "a", tool: "x" }] }, "script");
+    expect(chain.kind).toBe("toolchain");
+    // explicit kind still wins, the hint still breaks a tie
+    expect(() => parseDefinition({ kind: "toolchain", code: "x" }, "script")).toThrow(ProtocolValidationError);
+    expect(parseDefinition({ steps: [{ id: "a", tool: "x" }], source: "x" }, "script").kind).toBe("script");
+  });
 });
 
 describe("normalize + parse triggers", () => {

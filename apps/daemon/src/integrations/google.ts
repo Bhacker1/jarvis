@@ -36,6 +36,14 @@ export const GOOGLE_TEXT_CAP = 100_000;
 
 let accessToken: string | null = null;
 let accessExpiry = 0;
+/** In-flight refresh shared by concurrent callers (batched Gmail fetches) so one expiry = one token exchange. */
+let refreshing: Promise<string> | null = null;
+
+/** Seconds until the token expires, with a 60s safety margin; Google omits/garbles expires_in rarely → assume 1h. */
+function expiryFrom(expiresIn: unknown): number {
+  const secs = typeof expiresIn === "number" && Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 3600;
+  return Date.now() + Math.max(secs - 60, 1) * 1000;
+}
 
 function secretOr(key: string): string | null {
   const v = getSecret(key);
@@ -108,7 +116,7 @@ export async function exchangeCode(code: string) {
   if (j.refresh_token) setSecret("google_refresh_token", j.refresh_token);
   if (typeof j.scope === "string") setSetting("google_scopes", j.scope.split(/\s+/).filter(Boolean));
   accessToken = j.access_token;
-  accessExpiry = Date.now() + (j.expires_in - 60) * 1000;
+  accessExpiry = expiryFrom(j.expires_in);
   try {
     const me: any = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -125,10 +133,19 @@ export function disconnectGoogle() {
   setSetting("google_scopes", null);
   accessToken = null;
   accessExpiry = 0;
+  refreshing = null;
 }
 
 async function getAccessToken(): Promise<string> {
   if (accessToken && Date.now() < accessExpiry) return accessToken;
+  if (refreshing) return refreshing;
+  refreshing = refreshAccessToken().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function refreshAccessToken(): Promise<string> {
   const refreshToken = secretOr("google_refresh_token");
   if (!refreshToken) throw new Error("Google not connected");
   const clientId = secretOr("google_client_id");
@@ -147,8 +164,9 @@ async function getAccessToken(): Promise<string> {
   });
   const j: any = await r.json();
   if (!r.ok) throw new Error(j.error_description || "token refresh failed");
+  if (typeof j.access_token !== "string" || !j.access_token) throw new Error("token refresh returned no access_token");
   accessToken = j.access_token;
-  accessExpiry = Date.now() + (j.expires_in - 60) * 1000;
+  accessExpiry = expiryFrom(j.expires_in);
   if (typeof j.scope === "string") setSetting("google_scopes", j.scope.split(/\s+/).filter(Boolean));
   return accessToken!;
 }

@@ -25,6 +25,7 @@ import { Card, PageTitle, StatusPill, Empty, Badge, Input, Button, cn } from "@/
 import { Pill, SectionTitle } from "@/components/mk2";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { timeAgo } from "@/lib/format";
+import { applyProtocolStatus } from "@/lib/protocols";
 
 function greeting() {
   const h = new Date().getHours();
@@ -102,11 +103,25 @@ export default function Dashboard() {
         return;
       }
     }
+    if (e.kind === "protocol_status") {
+      const next = applyProtocolStatus(protocols, e.data);
+      if (next) setProtocols(next);
+      else api.protocols().then(setProtocols).catch(() => {});
+      return;
+    }
     if (e.kind === "protocol_run" || e.kind === "protocol_debrief") {
       api.protocols().then(setProtocols).catch(() => {});
       return;
     }
-    refresh();
+    // Mark I kinds only. Anything else (event, notification, connector_status,
+    // channel_pairing…) must not refetch the briefing: that hits Google Calendar.
+    if (e.kind === "job_created" || e.kind === "job_status") {
+      api.jobs().then(setJobs).catch(() => {});
+      api.tasks().then(setTasks).catch(() => {});
+      api.system().then(setSys).catch(() => {});
+      return;
+    }
+    if (e.kind === "memory_warning") api.system().then(setSys).catch(() => {});
   });
 
   const active = jobs.filter((j) => ["running", "queued", "needs_input"].includes(j.status));

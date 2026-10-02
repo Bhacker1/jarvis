@@ -386,9 +386,20 @@ async function execute(protocol: Protocol, runId: string, trigger: string, opts:
     outcome = signal.aborted ? { status: "cancelled", error: "cancelled" } : { status: "failed", error: message };
   }
 
-  if (signal.aborted && outcome.status !== "cancelled") outcome = { ...outcome, status: "cancelled", error: outcome.error ?? "cancelled" };
+  if (signal.aborted && outcome.status === "succeeded") {
+    // A cancel that landed after the last step already completed: the work happened, keep the truth.
+    logEntry(runId, "warn", "cancel requested after the run had already completed; result kept");
+  } else if (signal.aborted && outcome.status !== "cancelled") {
+    outcome = { ...outcome, status: "cancelled", error: outcome.error ?? "cancelled" };
+  }
   logEntry(runId, outcome.status === "failed" ? "error" : "info", `run ${outcome.status}${outcome.error ? `: ${outcome.error}` : ""}`);
-  run = mk2.finishProtocolRun(runId, outcome) ?? mk2.getProtocolRun(runId)!;
+  const finished = mk2.finishProtocolRun(runId, outcome) ?? mk2.getProtocolRun(runId);
+  if (!finished) {
+    // The protocol (and its runs) was deleted while this run was still finishing; nothing left to publish.
+    hostLog(SCOPE, "warn", `run ${runId} finished after its protocol was deleted`, { protocolId: protocol.id, status: outcome.status });
+    return { ...run, status: outcome.status, finishedAt: Date.now(), outputText: outcome.outputText ?? null, error: outcome.error ?? null };
+  }
+  run = finished;
   publishRun(run);
   emitFinished(protocol, run, opts.event);
   return run;
@@ -469,7 +480,15 @@ function ensureProtocolConversation(protocol: Protocol): string {
   }
   if (!existingId) {
     try {
-      mk2.updateProtocol(protocol.id, { definition: { ...def, meta: { ...meta, conversationId: id } } as Protocol["definition"] });
+      // Read-modify-write the *current* row: the snapshot taken at startRun may be stale if the
+      // protocol was edited while this run was in progress, and must not clobber those edits.
+      const current = mk2.getProtocol(protocol.id);
+      if (current) {
+        const curMeta = (current.definition.meta ?? {}) as Record<string, unknown>;
+        if (typeof curMeta.conversationId !== "string" || !curMeta.conversationId) {
+          mk2.updateProtocol(protocol.id, { definition: { ...current.definition, meta: { ...curMeta, conversationId: id } } as Protocol["definition"] });
+        }
+      }
       (def as { meta?: Record<string, unknown> }).meta = { ...meta, conversationId: id };
     } catch (e) {
       hostLog(SCOPE, "warn", "could not persist protocol conversation id", { error: e });

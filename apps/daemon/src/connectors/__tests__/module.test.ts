@@ -154,6 +154,11 @@ describe("connector info + setup", () => {
     const ns = await app.request("/api/connectors/fake/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ values: { "fake.extra": "1" } }) });
     expect(ns.status).toBe(200);
     expect(repo.getSetting<string | null>("fake.extra", null)).toBe("1");
+    // ...unless the key looks like a credential: then it goes to the encrypted secrets store, never plaintext settings
+    const tok = await app.request("/api/connectors/fake/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ values: { "fake.appToken": "xapp-1-abc" } }) });
+    expect(tok.status).toBe(200);
+    expect(repo.getSetting<string | null>("fake.appToken", null)).toBeNull();
+    expect(secrets.getSecret("fake.appToken")).toBe("xapp-1-abc");
   });
 
   test("POST /:id/trust persists and raises tool policy; GET /categories counts", async () => {

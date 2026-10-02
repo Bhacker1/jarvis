@@ -46,6 +46,18 @@ export const MK2_SETTING_DEFAULTS = {
   "pulse.model": null as string | null,
   "shell.allow": ["^(ls|cat|git status|git log|pwd|whoami|date|df|du|uptime)\\b"] as string[],
   "approvals.timeoutMin": 30,
+  // Calls (MK2-API "Calls"). Only the free `pwa` backend is implemented; the
+  // Twilio-related fields are accepted and stored but unused until that backend lands.
+  "calls.enabled": false,
+  "calls.backend": "auto" as "auto" | "pwa" | "twilio",
+  "calls.to": "",
+  "calls.from": "",
+  "calls.publicBaseUrl": "",
+  "calls.voice": "kokoro" as "kokoro" | "twilio",
+  "calls.twilioVoice": "Polly.Brian-Neural",
+  "calls.maxMinutes": 5,
+  "calls.allowDuringQuiet": false,
+  "calls.onHighUrgency": true,
   timezone: systemTimezone(),
 } as const;
 
@@ -126,6 +138,23 @@ export const SettingsUpdate = z
       .optional(),
     shell: z.object({ allow: z.array(regexString).max(100).optional() }).optional(),
     approvals: z.object({ timeoutMin: z.number().int().min(1).max(1440).optional() }).optional(),
+    calls: z
+      .object({
+        enabled: z.boolean().optional(),
+        backend: z.enum(["auto", "pwa", "twilio"]).optional(),
+        /** Owner E.164 number (Twilio backend; "" clears). */
+        to: z.string().max(32).regex(/^(\+[1-9]\d{6,14})?$/, "E.164 number like +15551234567").optional(),
+        /** Twilio caller id ("" = use twilio.from). */
+        from: z.string().max(32).regex(/^(\+[1-9]\d{6,14})?$/, "E.164 number like +15551234567").optional(),
+        /** https base reaching this daemon's /hooks/twilio/* ("" = one-way calls only). */
+        publicBaseUrl: z.string().max(300).refine((u) => u === "" || /^https:\/\/[^\s/]+(\/.*)?$/.test(u), { message: "https URL" }).optional(),
+        voice: z.enum(["kokoro", "twilio"]).optional(),
+        twilioVoice: z.string().min(1).max(80).optional(),
+        maxMinutes: z.number().int().min(1).max(60).optional(),
+        allowDuringQuiet: z.boolean().optional(),
+        onHighUrgency: z.boolean().optional(),
+      })
+      .optional(),
     timezone: timezoneString.optional(),
   })
   .passthrough();
@@ -194,9 +223,27 @@ export function readSettings() {
     },
     shell: { allow: get("shell.allow") },
     approvals: { timeoutMin: get("approvals.timeoutMin") },
+    calls: readCallsSettings(),
     timezone: get("timezone"),
   };
 }
+
+/** The nested `calls` settings block (also read by the calls module). */
+export function readCallsSettings() {
+  return {
+    enabled: get("calls.enabled"),
+    backend: get("calls.backend"),
+    to: get("calls.to"),
+    from: get("calls.from"),
+    publicBaseUrl: get("calls.publicBaseUrl"),
+    voice: get("calls.voice"),
+    twilioVoice: get("calls.twilioVoice"),
+    maxMinutes: get("calls.maxMinutes"),
+    allowDuringQuiet: get("calls.allowDuringQuiet"),
+    onHighUrgency: get("calls.onHighUrgency"),
+  };
+}
+export type CallsSettings = ReturnType<typeof readCallsSettings>;
 export type SettingsDocument = ReturnType<typeof readSettings>;
 
 // ---------------------------------------------------------------------------
@@ -250,6 +297,19 @@ export function applySettings(u: SettingsUpdate): string[] {
   }
   if (u.shell?.allow !== undefined) set("shell.allow", u.shell.allow);
   if (u.approvals?.timeoutMin !== undefined) set("approvals.timeoutMin", u.approvals.timeoutMin);
+  if (u.calls) {
+    const c = u.calls;
+    if (c.enabled !== undefined) set("calls.enabled", c.enabled);
+    if (c.backend !== undefined) set("calls.backend", c.backend);
+    if (c.to !== undefined) set("calls.to", c.to.trim());
+    if (c.from !== undefined) set("calls.from", c.from.trim());
+    if (c.publicBaseUrl !== undefined) set("calls.publicBaseUrl", c.publicBaseUrl.trim().replace(/\/+$/, ""));
+    if (c.voice !== undefined) set("calls.voice", c.voice);
+    if (c.twilioVoice !== undefined) set("calls.twilioVoice", c.twilioVoice.trim());
+    if (c.maxMinutes !== undefined) set("calls.maxMinutes", c.maxMinutes);
+    if (c.allowDuringQuiet !== undefined) set("calls.allowDuringQuiet", c.allowDuringQuiet);
+    if (c.onHighUrgency !== undefined) set("calls.onHighUrgency", c.onHighUrgency);
+  }
   if (u.timezone !== undefined) set("timezone", u.timezone);
   return changed;
 }

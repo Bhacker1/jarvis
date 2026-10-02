@@ -1,10 +1,10 @@
 "use client";
-// Mark II settings sections (Provider, Persona, Voice, Pulse, Shell allowlist,
-// Approvals). Rendered inside app/settings/page.tsx above the Mark I cards.
+// Mark II settings sections (Provider, Persona, Voice, Pulse, Calls, Shell
+// allowlist, Approvals). Rendered inside app/settings/page.tsx above the Mark I cards.
 import { useCallback, useEffect, useState } from "react";
-import { Bot, KeyRound, FlaskConical, Check, UserRound, Activity, Terminal, ShieldCheck, Eye, EyeOff, Trash2 } from "lucide-react";
+import { Bot, KeyRound, FlaskConical, Check, UserRound, Activity, Terminal, ShieldCheck, Eye, EyeOff, Trash2, PhoneCall } from "lucide-react";
 import type { ProviderInfo } from "@jarvis/shared";
-import { api, type Mk2Settings, type Mk2SettingsUpdate, type ProviderPreferred, type AgentEffort } from "@/lib/api";
+import { api, DEFAULT_CALLS_SETTINGS, type Mk2Settings, type Mk2SettingsUpdate, type ProviderPreferred, type AgentEffort, type CallsSettings } from "@/lib/api";
 import { Card, Button, Input, Select, Label, Textarea, Badge, cn } from "@/components/ui";
 import { Toggle, AsyncButton, ErrorBox, LoadingRows, Segmented, useFlash, Pill } from "@/components/mk2";
 import { VoiceSettingsCard } from "@/components/VoiceSettings";
@@ -61,6 +61,7 @@ export function Mk2SettingsSections() {
       <PersonaCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <VoiceSettingsCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <PulseCard s={s} put={put} onError={(m) => flash(m, "err")} />
+      <CallsCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <ShellCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <ApprovalsCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <div className="my-2 flex items-center justify-between">
@@ -456,5 +457,106 @@ function ApprovalsCard({ s, put, onError }: CardProps) {
         A pending approval that is not decided in time is treated as declined. Decide from the JARVIS page, the dashboard, or any paired channel with <code className="mono">approve CODE</code>.
       </p>
     </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+/** "Calls" — the free PWA backend. Twilio fields are preserved (accepted but unused here). */
+function CallsCard({ s, put, onError }: CardProps) {
+  const current: CallsSettings = { ...DEFAULT_CALLS_SETTINGS, ...(s.calls ?? {}) };
+  const [c, setC] = useState<CallsSettings>(current);
+  const [testMsg, setTestMsg] = useState<string | null>(null);
+  const [testErr, setTestErr] = useState<string | null>(null);
+  const key = JSON.stringify(s.calls ?? {});
+  useEffect(() => {
+    setC({ ...DEFAULT_CALLS_SETTINGS, ...(s.calls ?? {}) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const legacyDaemon = s.calls === undefined;
+  const dirty = c.enabled !== current.enabled || c.maxMinutes !== current.maxMinutes || c.allowDuringQuiet !== current.allowDuringQuiet || c.onHighUrgency !== current.onHighUrgency;
+  const minutesOk = Number.isFinite(c.maxMinutes) && c.maxMinutes >= 1 && c.maxMinutes <= 60;
+
+  return (
+    <Card>
+      <H icon={PhoneCall} color="text-emerald-300" right={<Pill tone={c.enabled ? "emerald" : "zinc"}>{c.enabled ? "on" : "off"}</Pill>}>
+        Calls
+      </H>
+      <p className="mb-3 text-xs text-zinc-400">
+        JARVIS rings this app like a phone call: a push notification plus an in-app ring, then a live voice conversation. Free, carrier-free — it only needs the PWA installed with notifications allowed.
+        {c.backend === "twilio" && <> Twilio is selected as the backend; its settings are kept but the PWA path is what this page controls.</>}
+      </p>
+      {legacyDaemon && <p className="mb-3 text-xs text-amber-300">The running daemon has no Calls settings yet — restart it on a build that includes the calling channel.</p>}
+
+      <div className="flex flex-col gap-3">
+        <SettingRow label="Enable calls" hint="Allow JARVIS to call you at all.">
+          <Toggle checked={c.enabled} onChange={(v) => setC({ ...c, enabled: v })} label="Enable calls" />
+        </SettingRow>
+        <SettingRow label="Pulse may call for urgent items" hint="High-urgency findings ring you instead of only notifying.">
+          <Toggle checked={c.onHighUrgency} onChange={(v) => setC({ ...c, onHighUrgency: v })} label="Pulse may call for urgent items" disabled={!c.enabled} />
+        </SettingRow>
+        <SettingRow label="Allow during quiet hours" hint="Only high-urgency calls get through; everything else waits.">
+          <Toggle checked={c.allowDuringQuiet} onChange={(v) => setC({ ...c, allowDuringQuiet: v })} label="Allow calls during quiet hours" disabled={!c.enabled} />
+        </SettingRow>
+        <SettingRow label="Max call length" hint="Minutes before JARVIS wraps up and hangs up.">
+          <div className="w-24">
+            <Input type="number" min={1} max={60} value={c.maxMinutes} onChange={(e) => setC({ ...c, maxMinutes: Number(e.target.value) })} aria-label="Max call minutes" className={cn(!minutesOk && "border-red-400/60")} />
+          </div>
+        </SettingRow>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <AsyncButton
+            variant="ghost"
+            size="sm"
+            disabled={!c.enabled || dirty}
+            title={dirty ? "Save first" : "Ring this device now"}
+            onClick={async () => {
+              setTestErr(null);
+              setTestMsg(null);
+              const r = await api.testCall();
+              setTestMsg(`Ringing (${r.backend}) · call ${r.callId.slice(0, 8)}… — open the JARVIS page or tap the notification.`);
+            }}
+            onError={(m) => setTestErr(m)}
+          >
+            <PhoneCall size={13} className="mr-1 inline" /> Test call
+          </AsyncButton>
+          {testMsg && <span className="text-xs text-emerald-300">{testMsg}</span>}
+          {testErr && <span className="text-xs text-red-300">{testErr}</span>}
+        </div>
+        <AsyncButton
+          disabled={!dirty || !minutesOk}
+          onClick={() =>
+            put(
+              {
+                calls: {
+                  enabled: c.enabled,
+                  maxMinutes: Math.max(1, Math.min(60, Math.round(c.maxMinutes) || 5)),
+                  allowDuringQuiet: c.allowDuringQuiet,
+                  onHighUrgency: c.onHighUrgency,
+                },
+              },
+              "Call settings saved",
+            )
+          }
+          onError={onError}
+        >
+          Save call settings
+        </AsyncButton>
+      </div>
+    </Card>
+  );
+}
+
+function SettingRow({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <div className="min-w-0">
+        <div className="text-sm text-zinc-200">{label}</div>
+        {hint && <div className="text-[11px] text-zinc-500">{hint}</div>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
   );
 }

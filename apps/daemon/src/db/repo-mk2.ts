@@ -18,6 +18,10 @@ import type {
   AgentMessage,
   Approval,
   ApprovalStatus,
+  CallBackend,
+  CallRecord,
+  CallStatus,
+  CallTranscriptEntry,
   ChannelPairing,
   JarvisEvent,
   McpServer,
@@ -366,6 +370,25 @@ export function deleteMessagesBefore(conversationId: string, beforeTs: number): 
     .delete(messages)
     .where(and(eq(messages.conversationId, conversationId), lt(messages.createdAt, beforeTs)))
     .run();
+  return changesOf(res);
+}
+
+/**
+ * Housekeeping: keep only the newest `keep` messages of a conversation and
+ * delete the rest. Returns the number of rows deleted. Rows are ranked by
+ * (created_at, id) so the cut is exact even when timestamps collide.
+ */
+export function trimConversation(conversationId: string, keep = 200): number {
+  const k = Math.max(0, Math.floor(keep));
+  const res = db.run(sql`
+    DELETE FROM ${messages}
+    WHERE ${messages.conversationId} = ${conversationId}
+      AND ${messages.id} IN (
+        SELECT ${messages.id} FROM ${messages}
+        WHERE ${messages.conversationId} = ${conversationId}
+        ORDER BY ${messages.createdAt} DESC, ${messages.id} DESC
+        LIMIT -1 OFFSET ${k}
+      )`);
   return changesOf(res);
 }
 
@@ -772,6 +795,12 @@ export function pruneEvents(olderThanMs = 30 * DAY_MS): number {
     .delete(events)
     .where(and(lt(events.at, now() - olderThanMs), sql`${events.handledAt} IS NOT NULL`))
     .run();
+  return changesOf(res);
+}
+
+/** Housekeeping: drop pulse rows older than `olderThanMs` (default 30 days). */
+export function prunePulses(olderThanMs = 30 * DAY_MS): number {
+  const res = db.delete(pulses).where(lt(pulses.createdAt, now() - olderThanMs)).run();
   return changesOf(res);
 }
 
@@ -1522,4 +1551,149 @@ export function maskMcpServer(s: McpServer): McpServer {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(s.env)) env[k] = v ? `••••${v.slice(-2)}` : "";
   return { ...s, env };
+}
+
+// ===========================================================================
+// Calls (MK2-API "Calls") — raw bun:sqlite; the table lives only in client.ts DDL
+// ===========================================================================
+
+interface CallRow {
+  id: string;
+  backend: string;
+  to: string | null;
+  status: string;
+  message: string;
+  urgency: string;
+  interactive: number;
+  started_at: number;
+  answered_at: number | null;
+  ended_at: number | null;
+  duration_sec: number | null;
+  transcript_json: string | null;
+  error: string | null;
+}
+
+const CALL_COLUMNS = `id, backend, "to", status, message, urgency, interactive, started_at, answered_at, ended_at, duration_sec, transcript_json, error`;
+
+function toCallRecord(r: CallRow): CallRecord {
+  const urgency = r.urgency === "low" || r.urgency === "high" ? r.urgency : "normal";
+  return {
+    id: r.id,
+    backend: r.backend === "twilio" ? "twilio" : "pwa",
+    to: r.to ?? null,
+    status: r.status as CallStatus,
+    message: r.message,
+    urgency,
+    interactive: !!r.interactive,
+    startedAt: r.started_at,
+    answeredAt: r.answered_at ?? null,
+    endedAt: r.ended_at ?? null,
+    durationSec: r.duration_sec ?? null,
+    transcript: fromJson<CallTranscriptEntry[]>(r.transcript_json, []),
+    error: r.error ?? null,
+  };
+}
+
+export function createCall(data: {
+  id?: string;
+  backend: CallBackend;
+  to?: string | null;
+  status?: CallStatus;
+  message: string;
+  urgency?: CallRecord["urgency"];
+  interactive?: boolean;
+  startedAt?: number;
+  error?: string | null;
+}): CallRecord {
+  const id = data.id ?? uuid();
+  sqlite
+    .query(
+      `INSERT INTO calls (${CALL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '[]', ?)`,
+    )
+    .run(id, data.backend, data.to ?? null, data.status ?? "queued", data.message, data.urgency ?? "normal", data.interactive === false ? 0 : 1, data.startedAt ?? now(), data.error ?? null);
+  return getCall(id)!;
+}
+
+export function getCall(id: string): CallRecord | null {
+  const r = sqlite.query<CallRow, [string]>(`SELECT ${CALL_COLUMNS} FROM calls WHERE id = ?`).get(id);
+  return r ? toCallRecord(r) : null;
+}
+
+export function listCalls(opts: { limit?: number; status?: CallStatus | CallStatus[] } = {}): CallRecord[] {
+  const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 50)));
+  const statuses = opts.status === undefined ? [] : Array.isArray(opts.status) ? opts.status : [opts.status];
+  if (statuses.length) {
+    const marks = statuses.map(() => "?").join(", ");
+    return sqlite
+      .query<CallRow, string[]>(`SELECT ${CALL_COLUMNS} FROM calls WHERE status IN (${marks}) ORDER BY started_at DESC LIMIT ${limit}`)
+      .all(...statuses)
+      .map(toCallRecord);
+  }
+  return sqlite.query<CallRow, []>(`SELECT ${CALL_COLUMNS} FROM calls ORDER BY started_at DESC LIMIT ${limit}`).all().map(toCallRecord);
+}
+
+/** Calls that are still live (queued / ringing / in-progress). */
+export function listActiveCalls(): CallRecord[] {
+  return listCalls({ status: ["queued", "ringing", "in-progress"], limit: 50 });
+}
+
+export function updateCall(
+  id: string,
+  patch: Partial<Pick<CallRecord, "status" | "answeredAt" | "endedAt" | "durationSec" | "error" | "to">>,
+): CallRecord | null {
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+  if (patch.status !== undefined) {
+    sets.push("status = ?");
+    params.push(patch.status);
+  }
+  if (patch.answeredAt !== undefined) {
+    sets.push("answered_at = ?");
+    params.push(patch.answeredAt);
+  }
+  if (patch.endedAt !== undefined) {
+    sets.push("ended_at = ?");
+    params.push(patch.endedAt);
+  }
+  if (patch.durationSec !== undefined) {
+    sets.push("duration_sec = ?");
+    params.push(patch.durationSec);
+  }
+  if (patch.error !== undefined) {
+    sets.push("error = ?");
+    params.push(patch.error);
+  }
+  if (patch.to !== undefined) {
+    sets.push(`"to" = ?`);
+    params.push(patch.to);
+  }
+  if (!sets.length) return getCall(id);
+  params.push(id);
+  sqlite.query(`UPDATE calls SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+  return getCall(id);
+}
+
+/** Append one line to a call's transcript (read-modify-write inside a transaction). */
+export function appendCallTranscript(id: string, entry: Omit<CallTranscriptEntry, "at"> & { at?: number }): CallRecord | null {
+  const tx = sqlite.transaction((callId: string, e: CallTranscriptEntry) => {
+    const r = sqlite.query<Pick<CallRow, "transcript_json">, [string]>("SELECT transcript_json FROM calls WHERE id = ?").get(callId);
+    if (!r) return false;
+    const list = fromJson<CallTranscriptEntry[]>(r.transcript_json, []);
+    list.push(e);
+    sqlite.query("UPDATE calls SET transcript_json = ? WHERE id = ?").run(toJson(list), callId);
+    return true;
+  });
+  const ok = tx(id, { role: entry.role, text: entry.text, at: entry.at ?? now() });
+  return ok ? getCall(id) : null;
+}
+
+export function deleteCall(id: string): boolean {
+  const res = sqlite.query("DELETE FROM calls WHERE id = ?").run(id);
+  return Number((res as { changes?: number }).changes ?? 0) > 0;
+}
+
+/** Drop finished calls older than `olderThanMs` (housekeeping). */
+export function pruneCalls(olderThanMs = 90 * DAY_MS): number {
+  const res = sqlite.query("DELETE FROM calls WHERE ended_at IS NOT NULL AND ended_at < ?").run(now() - olderThanMs);
+  return Number((res as { changes?: number }).changes ?? 0);
 }

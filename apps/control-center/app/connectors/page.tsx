@@ -102,13 +102,19 @@ function ConnectorsSection({ flash }: { flash: Flash }) {
   const [openId, setOpenId] = useState<string | null>(null);
 
   useGlobalEvents(["connector_status"], (e) => {
-    const d = e.data as Partial<ConnectorInfoFull> | undefined;
-    if (!d?.id) {
+    // Daemon payload: `{ connectorId, state, detail, missing, ...extra }` (connectors/index.ts broadcastStatus).
+    const d = e.data as { connectorId?: string; id?: string; state?: ConnectorInfoFull["state"]; detail?: string; missing?: string[] } | undefined;
+    const id = d?.connectorId ?? d?.id;
+    const known = !!id && !!list.data?.connectors.some((c) => c.id === id);
+    if (!id || !d?.state || !known) {
       list.refresh();
       return;
     }
+    const patch = { state: d.state, detail: d.detail, missing: d.missing };
     list.setData((prev) =>
-      prev ? { connectors: prev.connectors.map((c) => (c.id === d.id ? { ...c, ...d } : c)) } : prev,
+      prev
+        ? { connectors: prev.connectors.map((c) => (c.id === id ? { ...c, ...patch, status: { ...c.status, ...patch } } : c)) }
+        : prev,
     );
   });
 
@@ -429,7 +435,10 @@ function ConnectorDrawer({ c, onClose, onUpdated, flash }: { c: ConnectorInfoFul
     setTools((t) => t?.map((x) => (x.name === name ? { ...x, policy: policy ?? x.policy, policyOverridden: policy !== null } : x)));
     try {
       const row = await api.setToolPolicy(name, policy);
-      setTools((t) => t?.map((x) => (x.name === name ? { ...x, policy: row.policy ?? row.effectivePolicy ?? x.policy, policyOverridden: row.policyOverridden ?? policy !== null } : x)));
+      // Connector rows show the *effective* decision (trust + allowlist aware); the PUT response's
+      // `policy` is only the configured value, so prefer `effectivePolicy` and derive overridden from `override`.
+      const overridden = row.override !== undefined ? row.override !== null : row.policyOverridden ?? policy !== null;
+      setTools((t) => t?.map((x) => (x.name === name ? { ...x, policy: row.effectivePolicy ?? row.policy ?? x.policy, policyOverridden: overridden } : x)));
     } catch (e) {
       setTools(prev);
       flash((e as Error).message, "err");
@@ -1041,9 +1050,12 @@ function AddMcpDrawer({ open, onClose, onCreated }: { open: boolean; onClose: ()
       enabled: true,
     };
     const r = await api.createMcpServer(body);
-    const test = r.test ?? (r.tools ? { ok: true, detail: `${r.tools.length} tools discovered`, tools: r.tools } : undefined);
+    // The daemon reports the connect attempt under `discovery` (an McpTestResult);
+    // `tools` is always an array, so it must not be read as a success signal.
+    const test = r.discovery ?? r.test ?? (r.tools ? { ok: true, detail: `${r.tools.length} tools discovered`, tools: r.tools } : undefined);
     setResult(test ?? null);
     onCreated({ ...r, test });
+    // Keep the drawer open on a failed connect so the error detail stays visible.
     if (!test || test.ok) onClose();
   }
 

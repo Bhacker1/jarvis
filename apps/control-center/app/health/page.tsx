@@ -10,6 +10,7 @@ export default function HealthPage() {
   const [summary, setSummary] = useState<HealthSummary | null>(null);
   const [status, setStatus] = useState<{ totalDays: number; lastIngestAt: number | null } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [insights, setInsights] = useState("");
   const [loadingInsights, setLoadingInsights] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -43,8 +44,16 @@ export default function HealthPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
+    setUploadErr(null);
     handled.current = 0;
-    await api.uploadHealth(file).catch(() => setUploading(false));
+    e.target.value = "";
+    try {
+      await api.uploadHealth(file);
+    } catch (err) {
+      // e.g. 409 "an ingestion is already running" — never leave the spinner stuck.
+      setUploading(false);
+      setUploadErr((err as Error).message || "Upload failed");
+    }
   }
 
   async function getInsights() {
@@ -88,6 +97,7 @@ export default function HealthPage() {
                 <Spinner /> parsing… {progress.toLocaleString()} records
               </span>
             )}
+            {uploadErr && !uploading && <span className="text-xs text-red-300">{uploadErr}</span>}
             <input ref={fileRef} type="file" accept=".zip" hidden onChange={onFile} />
             <Button onClick={() => fileRef.current?.click()} disabled={uploading}>
               <Upload size={15} className="mr-1.5 inline" /> Upload export.zip

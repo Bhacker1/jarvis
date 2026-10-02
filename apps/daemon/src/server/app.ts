@@ -34,6 +34,7 @@ import channelsRouter from "./routes/channels";
 import mcpRouter from "./routes/mcp";
 import oauthRouter from "./routes/oauth";
 import voiceRouter from "./routes/voice";
+import callsRouter from "./routes/calls";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
 
@@ -78,6 +79,7 @@ app.route("/api/connectors", connectorsRouter);
 app.route("/api/channels", channelsRouter);
 app.route("/api/mcp", mcpRouter);
 app.route("/api/voice", voiceRouter);
+app.route("/api/calls", callsRouter);
 app.route("/oauth", oauthRouter); // /oauth/spotify/callback etc. (google keeps its own router above)
 
 // --- realtime hub --------------------------------------------------------

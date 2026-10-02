@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { triggerSummary, describeCron, humanMs, validateDefinitionJson, touchesOf, sortProtocols } from "../protocols";
+import { triggerSummary, describeCron, humanMs, validateDefinitionJson, touchesOf, sortProtocols, applyProtocolStatus } from "../protocols";
 import type { Protocol } from "@jarvis/shared";
 
 describe("triggerSummary / describeCron", () => {
@@ -60,5 +60,25 @@ describe("touchesOf / sortProtocols", () => {
       ({ id, status, updatedAt, name: id, goal: "", kind: "toolchain", definition: { kind: "toolchain", steps: [] }, trigger: { type: "manual" }, policy: "ask", createdBy: "user", createdAt: 0, lastRunAt: null, runCount: 0 }) as unknown as Protocol;
     const out = sortProtocols([mk("ar", "archived", 9), mk("a1", "active", 1), mk("d", "draft", 0), mk("a2", "active", 5), mk("p", "paused", 3)]);
     expect(out.map((p) => p.id)).toEqual(["d", "a2", "a1", "p", "ar"]);
+  });
+});
+
+describe("applyProtocolStatus", () => {
+  const a = { id: "p1", name: "A", status: "draft" } as unknown as Protocol;
+  const b = { id: "p2", name: "B", status: "active" } as unknown as Protocol;
+  test("replaces an existing protocol in place", () => {
+    const out = applyProtocolStatus([a, b], { protocol: { ...a, status: "active" } });
+    expect(out?.map((p) => p.id).sort()).toEqual(["p1", "p2"]);
+    expect(out?.find((p) => p.id === "p1")?.status).toBe("active");
+  });
+  test("adds an unknown protocol and drops a deleted one", () => {
+    const c = { id: "p3", name: "C", status: "draft" } as unknown as Protocol;
+    expect(applyProtocolStatus([a], { protocol: c })?.length).toBe(2);
+    expect(applyProtocolStatus([a, b], { protocol: b, deleted: true })?.map((p) => p.id)).toEqual(["p1"]);
+  });
+  test("returns null for payloads without a protocol id", () => {
+    expect(applyProtocolStatus([a], {})).toBeNull();
+    expect(applyProtocolStatus([a], undefined)).toBeNull();
+    expect(applyProtocolStatus(null, { protocol: { name: "x" } })).toBeNull();
   });
 });

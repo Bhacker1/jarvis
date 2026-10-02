@@ -29,14 +29,16 @@ import {
   type AgentImageAttachment,
   type ProviderInfo,
   type JobEvent,
+  type Approval,
 } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useChannelEvents, useGlobalEvents } from "@/lib/ws";
+import { useChannelEvents, useGlobalEvents, unwrapApproval } from "@/lib/ws";
 import { speechInputSupported, speechOutputSupported, speak, stopSpeaking, warmVoice, useSpeaking, createRecognizer, type Recognizer } from "@/lib/voice";
 import { Button, Spinner, cn, Input } from "@/components/ui";
 import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { DebriefCard } from "@/components/DebriefCard";
+import { CallSheet } from "@/components/CallSheet";
 import { Pill, Expandable, JsonView, fmtMs, Notice } from "@/components/mk2";
 import { timeAgo } from "@/lib/format";
 import {
@@ -177,19 +179,49 @@ export default function JarvisPage() {
     speak(t).catch(() => {});
   }, [base.lastFinalText, base.busy, speakOn]);
 
+  // Pending approvals raised by non-agent actors (Pulse, Protocols) never reach the
+  // transcript (`approval_required` is only published for agent turns), but the Shell
+  // badge links here for every pending approval — so list them above the transcript.
+  const [otherApprovals, setOtherApprovals] = useState<Approval[]>([]);
+  useEffect(() => {
+    api
+      .approvals()
+      .then((r) => setOtherApprovals(r.pending))
+      .catch(() => {});
+  }, []);
+  useGlobalEvents(["approval"], (e) => {
+    const a = unwrapApproval(e.data);
+    if (!a) {
+      api.approvals().then((r) => setOtherApprovals(r.pending)).catch(() => {});
+      return;
+    }
+    setOtherApprovals((prev) => {
+      const rest = prev.filter((x) => x.id !== a.id);
+      return a.status === "pending" ? [a, ...rest] : rest;
+    });
+  });
+  const inTranscript = useMemo(() => new Set(transcript.items.filter((it) => it.kind === "approval").map((it) => it.id)), [transcript.items]);
+  const standaloneApprovals = useMemo(() => otherApprovals.filter((a) => !inTranscript.has(a.id)), [otherApprovals, inTranscript]);
+
   // Provider changes from elsewhere (settings page) — keep the banner honest.
   useGlobalEvents(["connector_status", "notification"], () => {
     api.agentProvider().then(setProvider).catch(() => {});
   });
 
-  // Quick-ask from the dashboard: /jarvis/?q=...
+  // Quick-ask from the dashboard: /jarvis/?q=...  Incoming call deep link
+  // (push notification tap): /jarvis/?call=<id> → CallSheet checks it is
+  // still ringing.
+  const [incomingCallId, setIncomingCallId] = useState<string | null>(null);
   useEffect(() => {
     if (autoSentRef.current) return;
-    const q = new URLSearchParams(window.location.search).get("q");
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q");
+    const call = params.get("call");
+    if (call) setIncomingCallId(call);
+    if (q || call) history.replaceState(null, "", location.pathname);
     if (q) {
       autoSentRef.current = true;
       setInput(q);
-      history.replaceState(null, "", location.pathname);
       setTimeout(() => sendRef.current?.(q), 250);
     }
   }, []);
@@ -346,6 +378,7 @@ export default function JarvisPage() {
 
   return (
     <div className="mx-auto flex h-[calc(100dvh-11rem)] max-w-6xl gap-5 md:h-[calc(100dvh-7.5rem)]">
+      <CallSheet initialCallId={incomingCallId} />
       {/* Conversation list — desktop */}
       <aside className="hidden w-60 shrink-0 flex-col lg:flex">
         <div className="mb-3 flex items-center justify-between px-1">
@@ -499,6 +532,19 @@ export default function JarvisPage() {
 
         {/* Transcript */}
         <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" aria-live="polite">
+          {standaloneApprovals.length > 0 && (
+            <div className="space-y-2">
+              <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-amber-200/80">Needs your decision</div>
+              {standaloneApprovals.map((a) => (
+                <ApprovalCard
+                  key={a.id}
+                  approval={a}
+                  compact
+                  onResolved={(r) => setOtherApprovals((prev) => prev.filter((x) => x.id !== r.id))}
+                />
+              ))}
+            </div>
+          )}
           {empty && <EmptyState onPick={(s) => setInput(s)} />}
           {transcript.items.map((it) => (
             <TranscriptRow key={it.id} item={it} />

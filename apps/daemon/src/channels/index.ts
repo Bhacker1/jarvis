@@ -16,6 +16,7 @@ import { setSecret } from "../secrets";
 import { hub } from "../server/ws";
 import { fanOut } from "./broadcast";
 import { defaultCapabilities, normalizeCapabilities, PLAIN_CAPABILITIES } from "./capabilities";
+import { CallChannel, CALL_CHANNEL_ID } from "./host/call";
 import { EmailChannel, EMAIL_CHANNEL_ID } from "./host/email";
 import { PushChannel } from "./host/push";
 import { WebChannel } from "./host/web";
@@ -30,12 +31,13 @@ export { buildChannelInfo } from "./info";
 export { WebChannel } from "./host/web";
 export { EmailChannel } from "./host/email";
 export { PushChannel } from "./host/push";
+export { CallChannel } from "./host/call";
 
 const SCOPE = "channels";
 /** Re-check channels that were not ready at boot (a token pasted, Google connected…). */
 const RECHECK_MS = 5 * 60_000;
 const SETUP_REPLY = "JARVIS is online, but the agent runtime is not ready yet. Open the Control Center to finish setup.";
-const HOST_CHANNEL_IDS: ReadonlySet<string> = new Set(["web", EMAIL_CHANNEL_ID, "push"]);
+const HOST_CHANNEL_IDS: ReadonlySet<string> = new Set(["web", EMAIL_CHANNEL_ID, "push", CALL_CHANNEL_ID]);
 
 /** Errors the routes map to HTTP statuses. */
 export class ChannelError extends Error {
@@ -129,6 +131,7 @@ function ensureRegistry() {
   register(new WebChannel(), true);
   register(new EmailChannel(), true);
   register(new PushChannel(), true);
+  register(new CallChannel(), true);
   let pkg: Channel[] = [];
   try {
     pkg = createChannels();
@@ -396,11 +399,11 @@ function storeOf(entry: Entry): SettingsStore {
 }
 
 /** Confirm a 6-digit code shown for a pending sender; allowlists them. */
-export function confirmPairing(channelId: string, code: string): ConfirmPairingResult {
+export function confirmPairing(channelId: string, code: string, label?: string): ConfirmPairingResult {
   const entry = entryOf(channelId);
   try {
     // The package emits `channel.paired` through the channel ctx (mirrored to WS/bus) — no extra notify.
-    return confirmPairingWith(storeOf(entry), entry.channel.id, code);
+    return confirmPairingWith(storeOf(entry), entry.channel.id, code, undefined, Date.now(), label);
   } catch (e) {
     if (e instanceof PairingError) throw new ChannelError(e.status, e.message);
     throw e;

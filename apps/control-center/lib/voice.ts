@@ -260,23 +260,39 @@ export interface SpeakOptions {
  * finishes (or is stopped). Never throws.
  */
 export async function speak(text: string, opts: SpeakOptions = {}): Promise<void> {
-  if (typeof window === "undefined") return;
+  await speakCore(text, opts);
+}
+
+/**
+ * Speak `text` and resolve only once playback has ended. Resolves `true` when
+ * the whole text was played, `false` when it was cut short by `stopSpeaking()`
+ * / a newer `speak()` or there was nothing to say. Never throws. Used by the
+ * call sheet, which must not open the mic while JARVIS is still talking.
+ */
+export async function speakAndWait(text: string, opts: SpeakOptions = {}): Promise<boolean> {
+  const gen = await speakCore(text, opts);
+  return gen !== null && gen === generation;
+}
+
+/** Shared body of speak()/speakAndWait(); returns the generation this run used (null = nothing spoken). */
+async function speakCore(text: string, opts: SpeakOptions): Promise<number | null> {
+  if (typeof window === "undefined") return null;
   const clean = speakableText(text);
-  if (!clean) return;
+  if (!clean) return null;
 
   stopSpeaking();
   const gen = ++generation;
   setSpeaking(true);
   try {
     const settings = await getVoiceSettings();
-    if (gen !== generation) return;
+    if (gen !== generation) return gen;
     const useKokoro = opts.engine === "kokoro" || (opts.engine !== "synth" && settings.engine === "kokoro");
     const speed = typeof opts.speed === "number" ? opts.speed : settings.speed;
 
     if (!useKokoro) {
       const rate = opts.rate ?? (typeof opts.speed === "number" ? opts.speed : 1.02);
       await speakWithSynth(clean, { voice: opts.voice ?? settings.voice, rate }, gen);
-      return;
+      return gen;
     }
 
     const voice = opts.voice ?? settings.kokoroVoice;
@@ -285,9 +301,9 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<void
     // Prefetch the next group while the current one plays.
     let next: Promise<Blob | null> = fetchGroup(groups[0], voice, speed, gen);
     for (let i = 0; i < groups.length; i++) {
-      if (gen !== generation) return;
+      if (gen !== generation) return gen;
       const blob = await next;
-      if (gen !== generation) return;
+      if (gen !== generation) return gen;
       if (!blob) {
         fetchFailedAt = i;
         break;
@@ -303,6 +319,7 @@ export async function speak(text: string, opts: SpeakOptions = {}): Promise<void
   } finally {
     if (gen === generation) setSpeaking(false);
   }
+  return gen;
 }
 
 async function fetchGroup(text: string, voice: string, speed: number, gen: number): Promise<Blob | null> {
@@ -375,4 +392,113 @@ export function createRecognizer(
   r.onend = onEnd;
   r.onerror = onEnd;
   return r as Recognizer;
+}
+
+// ---------------------------------------------------------------------------
+// One-utterance listening (call sheet)
+
+export interface ListenHandle {
+  /** Stop capturing; the final result (if any) still arrives via onResult. */
+  stop: () => void;
+  /** Abort immediately; no further callbacks except onEnd. */
+  abort: () => void;
+}
+
+export interface StartListeningOptions {
+  /** Interim + final transcripts; `final` is true exactly once per utterance. */
+  onResult: (text: string, final: boolean) => void;
+  /** Always called once, after the final result or on failure. `error` is the
+   *  SpeechRecognition error code ("not-allowed", "no-speech", "network", …). */
+  onEnd: (error?: string) => void;
+  lang?: string;
+  /** Hard stop after this many ms of no final result (default 15 s). */
+  timeoutMs?: number;
+}
+
+/** Permission-style failures: fall back to typed input instead of retrying. */
+export function isFatalListenError(code?: string): boolean {
+  return code === "not-allowed" || code === "service-not-allowed" || code === "audio-capture" || code === "language-not-supported";
+}
+
+/**
+ * Capture ONE utterance with the browser's SpeechRecognition. Returns null when
+ * speech input is unsupported (callers then show a text field). Guarantees
+ * `onEnd` fires exactly once.
+ */
+export function startListening(opts: StartListeningOptions): ListenHandle | null {
+  let ended = false;
+  let gotFinal = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let rec: Recognizer | null = null;
+
+  const finish = (error?: string) => {
+    if (ended) return;
+    ended = true;
+    if (timer) clearTimeout(timer);
+    try {
+      opts.onEnd(error);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  rec = createRecognizer(
+    (text, final) => {
+      if (ended) return;
+      if (final) {
+        if (gotFinal) return;
+        gotFinal = true;
+      }
+      opts.onResult(text, final);
+      if (final) {
+        try {
+          rec?.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    () => finish(),
+    { lang: opts.lang, continuous: false },
+  );
+  if (!rec) return null;
+
+  // createRecognizer routes onerror → onEnd; capture the code first so callers
+  // can tell "no speech" from "mic denied".
+  (rec as unknown as { onerror: (e: { error?: string }) => void }).onerror = (e) => finish(e?.error ?? "error");
+
+  try {
+    rec.start();
+  } catch (e) {
+    finish((e as Error)?.message || "start-failed");
+    return null;
+  }
+  timer = setTimeout(() => {
+    try {
+      rec?.stop();
+    } catch {
+      /* ignore */
+    }
+    // onend will normally follow; make sure we never hang.
+    setTimeout(() => finish(), 1500);
+  }, opts.timeoutMs ?? 15_000);
+
+  return {
+    stop: () => {
+      try {
+        rec?.stop();
+      } catch {
+        /* ignore */
+      }
+    },
+    abort: () => {
+      try {
+        if (rec?.abort) rec.abort();
+        else rec?.stop();
+      } catch {
+        /* ignore */
+      }
+      finish("aborted");
+    },
+  };
 }

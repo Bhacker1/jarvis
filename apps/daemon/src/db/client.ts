@@ -357,6 +357,25 @@ function ensureMk2Schema() {
       enabled INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL
     );
+
+    -- Calls (MK2-API "Calls"): outbound PWA/Twilio calls + their transcripts
+    CREATE TABLE IF NOT EXISTS calls (
+      id TEXT PRIMARY KEY,
+      backend TEXT NOT NULL,
+      "to" TEXT,
+      status TEXT NOT NULL DEFAULT 'queued',
+      message TEXT NOT NULL,
+      urgency TEXT NOT NULL DEFAULT 'normal',
+      interactive INTEGER NOT NULL DEFAULT 1,
+      started_at INTEGER NOT NULL,
+      answered_at INTEGER,
+      ended_at INTEGER,
+      duration_sec INTEGER,
+      transcript_json TEXT NOT NULL DEFAULT '[]',
+      error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS calls_started_idx ON calls(started_at);
+    CREATE INDEX IF NOT EXISTS calls_status_idx ON calls(status);
   `);
 
   // FTS5 index over memories, kept in sync by triggers. We store a copy of the

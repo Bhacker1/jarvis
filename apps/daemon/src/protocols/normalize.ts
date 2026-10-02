@@ -34,7 +34,12 @@ const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.i
 export function normalizeDefinition(raw: unknown, kindHint?: ProtocolKind | string): unknown {
   if (!isRec(raw)) return raw;
   const d: Rec = { ...raw };
-  const kind = (d.kind as string | undefined) ?? kindHint ?? (Array.isArray(d.steps) ? "toolchain" : typeof d.code === "string" || typeof d.source === "string" ? "script" : undefined);
+  // Explicit kind wins; then the shape when it is unambiguous (steps xor code/source), so an
+  // update that hands us `{code}` for a toolchain converts it; the hint only breaks ties.
+  const looksToolchain = Array.isArray(d.steps);
+  const looksScript = typeof d.code === "string" || typeof d.source === "string";
+  const inferred = looksToolchain && !looksScript ? "toolchain" : looksScript && !looksToolchain ? "script" : undefined;
+  const kind = (d.kind as string | undefined) ?? inferred ?? kindHint;
   if (kind) d.kind = kind;
   if (kind === "script") {
     if (d.source === undefined && typeof d.code === "string") d.source = d.code;

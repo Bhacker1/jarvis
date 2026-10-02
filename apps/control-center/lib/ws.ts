@@ -195,7 +195,8 @@ export function useGlobal(onEvent: (e: GlobalEvent) => void) {
 
 /** Global events filtered by kind (envelope `{type:"global", event:{kind,data,at}}`).
  *  Pass no kinds to receive everything. Mark II kinds: approval, pulse, event,
- *  protocol_run, protocol_debrief, channel_pairing, connector_status, notification;
+ *  protocol_run, protocol_debrief, protocol_status {protocol, deleted?}, channel_pairing,
+ *  connector_status {connectorId, state, detail?, missing?}, notification, memory_warning;
  *  Mark I: job_created, job_status. */
 export function useGlobalEvents(kinds: string[] | undefined, onEvent: (e: GlobalEvent) => void) {
   const key = kinds ? kinds.join("|") : "";

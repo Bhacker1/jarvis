@@ -2,7 +2,7 @@
 // interval triggers of *active* protocols; event triggers listen on the
 // internal bus (`event_emitted`). Manual triggers only run via API/tool.
 // The due-logic functions are pure so they can be tested with fixed dates.
-import { matches, parsePath, getPath } from "@jarvis/core";
+import { matches, next as cronNext, parsePath, getPath } from "@jarvis/core";
 import type { JarvisEvent } from "@jarvis/core";
 import type { Protocol, ProtocolTrigger } from "@jarvis/shared";
 import * as mk2 from "../db/repo-mk2";
@@ -48,24 +48,101 @@ export function wallClockIn(date: Date, timeZone: string | null | undefined): Da
   }
 }
 
-/**
- * A cron trigger is due when the expression matches `now` (in `timeZone`) and
- * the protocol has not already fired in this minute (`lastRunAt`).
- */
-export function isCronDue(expr: string, now: Date, lastRunAt: number | null | undefined, timeZone?: string | null): boolean {
-  if (lastRunAt != null && minuteKey(lastRunAt) === minuteKey(now.getTime())) return false;
+/** How far back a tick looks for cron minutes no tick landed in (sleep/wake, event-loop stalls). */
+export const CRON_CATCHUP_MS = 60 * 60_000;
+/** Schedules that fire less often than this are "fixed-time" jobs: on the DST fall-back hour they run once, not twice. */
+const FIXED_TIME_GAP_MS = 2 * 3_600_000;
+
+/** Minute key of `ms` expressed in the user's wall clock (so the repeated DST hour collapses onto one key). */
+function wallMinuteKey(ms: number, timeZone?: string | null): number {
+  return minuteKey(wallClockIn(new Date(ms), timeZone).getTime());
+}
+
+/** True when `expr` fires at most every FIXED_TIME_GAP_MS (vixie-cron's "wildcard" heuristic, inverted). */
+function isFixedTimeSchedule(expr: string, wallNow: Date): boolean {
   try {
-    return matches(expr, wallClockIn(now, timeZone));
+    const after = cronNext(expr, wallNow);
+    if (!after) return true;
+    return after.getTime() - wallNow.getTime() >= FIXED_TIME_GAP_MS;
   } catch {
     return false;
   }
 }
 
-/** An interval trigger is due when `everyMs` has elapsed since the last run (or it never ran). */
+/**
+ * DST spring-forward: the wall clock jumps (e.g. 01:59 → 03:00) and the minutes in
+ * between never occur, so a job scheduled inside the gap would never match. In the
+ * first wall-clock minute after the jump, check the skipped minutes (as vixie cron
+ * does, running such jobs once after the gap). Skipped minutes are evaluated as
+ * UTC-field dates so the machine's own zone cannot shift them.
+ */
+function matchesSkippedDstMinute(expr: string, nowMs: number, timeZone?: string | null): boolean {
+  const cur = wallClockIn(new Date(minuteKey(nowMs) * 60_000), timeZone);
+  const prev = wallClockIn(new Date((minuteKey(nowMs) - 1) * 60_000), timeZone);
+  const sameDay = cur.getFullYear() === prev.getFullYear() && cur.getMonth() === prev.getMonth() && cur.getDate() === prev.getDate();
+  if (!sameDay) return false;
+  const a = prev.getHours() * 60 + prev.getMinutes();
+  const b = cur.getHours() * 60 + cur.getMinutes();
+  if (b - a <= 1 || b - a > 180) return false;
+  for (let k = a + 1; k < b; k++) {
+    const probe = new Date(Date.UTC(cur.getFullYear(), cur.getMonth(), cur.getDate(), Math.floor(k / 60), k % 60));
+    if (matches(expr, probe, { utc: true })) return true;
+  }
+  return false;
+}
+
+/**
+ * A cron trigger is due when the expression matches `now` (in `timeZone`) and
+ * the protocol has not already fired in this minute (`lastRunAt`).
+ *
+ * With `sinceMs` (the previous tick) it is also due when a matching minute fell
+ * strictly between that tick and the current minute and the protocol did not run
+ * in that window — the catch-up for a 30 s tick that was asleep across the
+ * matching minute. The window is capped at CRON_CATCHUP_MS so a long sleep does
+ * not replay a day's worth of fires.
+ */
+export function isCronDue(expr: string, now: Date, lastRunAt: number | null | undefined, timeZone?: string | null, sinceMs?: number | null): boolean {
+  const nowMs = now.getTime();
+  if (lastRunAt != null) {
+    if (minuteKey(lastRunAt) === minuteKey(nowMs)) return false;
+    // DST fall-back: the same wall-clock minute recurs an hour later; a fixed-time job runs once.
+    if (lastRunAt < nowMs && nowMs - lastRunAt <= FIXED_TIME_GAP_MS && wallMinuteKey(lastRunAt, timeZone) === wallMinuteKey(nowMs, timeZone) && isFixedTimeSchedule(expr, wallClockIn(now, timeZone))) {
+      return false;
+    }
+  }
+  try {
+    if (matches(expr, wallClockIn(now, timeZone))) return true;
+    if (matchesSkippedDstMinute(expr, nowMs, timeZone)) return true;
+  } catch {
+    return false;
+  }
+  // Catch-up over minutes no tick saw.
+  if (sinceMs == null || !Number.isFinite(sinceMs) || sinceMs >= nowMs) return false;
+  if (lastRunAt != null && lastRunAt >= sinceMs) return false; // already ran inside the gap (manual, event …)
+  const windowStart = Math.max(sinceMs, nowMs - CRON_CATCHUP_MS);
+  const currentMinute = minuteKey(nowMs) * 60_000;
+  // First whole minute strictly after `windowStart`; the current minute was checked above.
+  for (let m = (minuteKey(windowStart) + 1) * 60_000; m < currentMinute; m += 60_000) {
+    try {
+      if (matches(expr, wallClockIn(new Date(m), timeZone))) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * An interval trigger is due when `everyMs` has elapsed since the last run (or
+ * it never ran). `lastRunAt` is stamped a few ms after the tick that started the
+ * run, so a strict comparison would push every period that is a multiple of
+ * TICK_MS one whole tick late; half a tick of slack lands it on the right tick.
+ */
 export function isIntervalDue(everyMs: number, nowMs: number, lastRunAt: number | null | undefined): boolean {
   if (!Number.isFinite(everyMs) || everyMs <= 0) return false;
   if (lastRunAt == null) return true;
-  return nowMs - lastRunAt >= everyMs;
+  const slack = Math.min(TICK_MS / 2, everyMs / 2);
+  return nowMs - lastRunAt >= everyMs - slack;
 }
 
 function valuesEqual(a: unknown, b: unknown): boolean {
@@ -121,14 +198,14 @@ export interface DueDecision {
   trigger: "cron" | "interval";
 }
 
-export function dueProtocols(protocols: Protocol[], now: Date, timeZone?: string | null, isBusy: (id: string) => boolean = isRunning): DueDecision[] {
+export function dueProtocols(protocols: Protocol[], now: Date, timeZone?: string | null, isBusy: (id: string) => boolean = isRunning, sinceMs?: number | null): DueDecision[] {
   const out: DueDecision[] = [];
   for (const p of protocols) {
     if (p.status !== "active") continue;
     if (isBusy(p.id)) continue;
     const t = p.trigger;
     if (t.type === "cron") {
-      if (isCronDue(t.expr, now, p.lastRunAt, timeZone)) out.push({ protocol: p, trigger: "cron" });
+      if (isCronDue(t.expr, now, p.lastRunAt, timeZone, sinceMs)) out.push({ protocol: p, trigger: "cron" });
     } else if (t.type === "interval") {
       if (isIntervalDue(t.everyMs, now.getTime(), p.lastRunAt)) out.push({ protocol: p, trigger: "interval" });
     }
@@ -189,6 +266,7 @@ function fire(protocol: Protocol, trigger: string, event?: JarvisEvent): void {
 
 /** One scheduler pass. Exported for tests/manual use; `now` defaults to the wall clock. */
 export function tick(now: Date = new Date()): DueDecision[] {
+  const prevTickAt = lastTickAt;
   lastTickAt = now.getTime();
   tickCount++;
   let protocols: Protocol[] = [];
@@ -200,7 +278,7 @@ export function tick(now: Date = new Date()): DueDecision[] {
   }
   const tz = timezone();
   const minute = minuteKey(now.getTime());
-  const due = dueProtocols(protocols, now, tz).filter((d) => !(d.trigger === "cron" && firedMinute.get(d.protocol.id) === minute));
+  const due = dueProtocols(protocols, now, tz, isRunning, prevTickAt).filter((d) => !(d.trigger === "cron" && firedMinute.get(d.protocol.id) === minute));
   for (const d of due) {
     if (d.trigger === "cron") firedMinute.set(d.protocol.id, minute);
     fire(d.protocol, d.trigger);
@@ -235,6 +313,7 @@ export function stopScheduler(): void {
   unsubscribeBus?.();
   unsubscribeBus = null;
   firedMinute.clear();
+  lastTickAt = null;
 }
 
 export function schedulerStats(): { running: boolean; lastTickAt: number | null; tickCount: number; tickMs: number } {

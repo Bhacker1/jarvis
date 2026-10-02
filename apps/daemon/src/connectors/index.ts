@@ -205,6 +205,7 @@ async function registerSiblingConnectors(): Promise<void> {
     ["memory", () => import("../memory"), "memoryConnector"],
     ["pulse", () => import("../pulse"), "pulseConnector"],
     ["protocols", () => import("../protocols"), "protocolsConnector"],
+    ["calls", () => import("../calls"), "callsConnector"],
   ];
   for (const [name, load, exportName] of siblings) {
     try {
@@ -524,6 +525,13 @@ export async function refreshConnector(id: string): Promise<ConnectorInfoFull> {
  * settings. '' (or null) clears — secrets are stored as '' because the secrets
  * module has no delete and readers treat '' as absent.
  */
+/**
+ * Undeclared `<id>.*` keys are classified by name: anything that looks like a
+ * credential is stored through setSecret (encrypted) rather than plaintext settings.
+ * `secretOrSetting()` reads both, so connectors see the value either way.
+ */
+export const SECRET_LIKE_KEY = /(token|secret|passw(or)?d|api[_-]?key|credential|auth|private)/i;
+
 export async function setupConnector(id: string, values: Record<string, string | number | boolean | null>): Promise<ConnectorInfoFull> {
   const c = requireConnector(id);
   const byKey = new Map(c.requirements.map((r) => [r.key, r] as const));
@@ -540,7 +548,7 @@ export async function setupConnector(id: string, values: Record<string, string |
       continue;
     }
     const clear = raw === null || (typeof raw === "string" && raw.trim() === "");
-    const kind = req?.kind ?? "setting";
+    const kind = req?.kind ?? (SECRET_LIKE_KEY.test(key.slice(id.length + 1)) ? "secret" : "setting");
     if (kind === "secret" || kind === "oauth") {
       const str = clear ? "" : String(raw).trim();
       writes.push(() => setSecret(key, str));

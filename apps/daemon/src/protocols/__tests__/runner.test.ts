@@ -24,7 +24,7 @@ const calls: Call[] = [];
 let failTools = new Set<string>();
 let slowTools = new Set<string>();
 
-protocols.setExecutorForTests(async (name, input, actor, _channel, opts) => {
+const defaultExecutor: NonNullable<Parameters<typeof protocols.setExecutorForTests>[0]> = async (name, input, actor, _channel, opts) => {
   calls.push({ name, input, actor });
   if (slowTools.has(name)) {
     await new Promise<void>((resolve) => {
@@ -40,7 +40,8 @@ protocols.setExecutorForTests(async (name, input, actor, _channel, opts) => {
   if (name === "echo") return { content: [{ type: "text", text: String((input as { text?: unknown }).text ?? "") }], summary: "echoed" };
   if (name === "json") return { content: [{ type: "json", value: { n: 7, nested: { ok: true } } }] };
   return { content: [{ type: "text", text: `${name}:${JSON.stringify(input)}` }] };
-});
+};
+protocols.setExecutorForTests(defaultExecutor);
 
 const agentCalls: { conversationId: string; text: string; maxIterations: number }[] = [];
 protocols.setAgentTurnForTests(async (o) => {
@@ -229,6 +230,50 @@ describe("toolchain runs", () => {
   });
 });
 
+describe("deletion and late cancels", () => {
+  test("deleting the protocol while a run is still finishing does not reject the run", async () => {
+    // a tool that ignores the abort signal for a while
+    protocols.setExecutorForTests(async (name) => {
+      await Bun.sleep(150);
+      return { content: [{ type: "text", text: `${name} done` }] };
+    });
+    try {
+      const p = makeToolchain({ definition: { kind: "toolchain", steps: [{ id: "a", tool: "stubborn", input: {}, onError: "stop" }] } });
+      const { run, done } = protocols.startRun(p);
+      await Bun.sleep(20);
+      protocols.cancelRun(run.id);
+      expect(mk2.deleteProtocol(p.id)).toBe(true);
+      const finished = await done; // must resolve, not reject with "null is not an object"
+      expect(finished.id).toBe(run.id);
+      expect(finished.status).toBe("succeeded"); // the stubborn step completed; the late cancel does not rewrite it
+      expect(mk2.getProtocolRun(run.id)).toBeNull();
+      expect(protocols.isRunning(p.id)).toBe(false);
+    } finally {
+      protocols.setExecutorForTests(defaultExecutor);
+    }
+  });
+
+  test("a cancel that lands after the last step succeeded keeps the run succeeded", async () => {
+    protocols.setExecutorForTests(async (name, _input, _actor, _channel, opts) => {
+      await Bun.sleep(30); // ignores the signal: the step's work completes regardless
+      return { content: [{ type: "text", text: `${name} done` }], summary: opts?.signal?.aborted ? "aborted-but-done" : "done" };
+    });
+    try {
+      const p = makeToolchain({ definition: { kind: "toolchain", steps: [{ id: "a", tool: "final", input: {}, onError: "stop" }] } });
+      const { run, done } = protocols.startRun(p);
+      await Bun.sleep(10);
+      protocols.cancelRun(run.id); // arrives mid-step; the step still completes with its result
+      const finished = await done;
+      expect(finished.status).toBe("succeeded");
+      expect(finished.outputText).toBe("final done");
+      expect(finished.log.some((l) => l.message.includes("cancel requested after"))).toBe(true);
+      expect(hostEvents.some((e) => e.type === "protocol.finished" && e.data?.runId === run.id)).toBe(true);
+    } finally {
+      protocols.setExecutorForTests(defaultExecutor);
+    }
+  });
+});
+
 describe("dry run", () => {
   test("resolves inputs against a sample event without executing", () => {
     const p = makeToolchain();
@@ -291,6 +336,34 @@ describe("scheduler integration", () => {
 });
 
 describe("connector tools", () => {
+  test("tools accept the wire-shape field names (expr, everyMs, kind, source, timeoutMs)", async () => {
+    const proposed = await connectorTool("propose_protocol").run(ctxFor({ kind: "system" }), {
+      name: "Wire shape",
+      goal: "g",
+      kind: "script",
+      definition: { kind: "script", source: "console.log(1)", timeoutMs: 5_000 },
+      trigger: { type: "cron", expr: "0 8 * * *" },
+      policy: "ask",
+      touches: [],
+      risk_summary: "none",
+    });
+    expect(proposed.isError).toBeFalsy();
+    const saved = mk2.listProtocols({ limit: 100 }).find((p) => p.name === "Wire shape")!;
+    const id = saved.id;
+    expect(saved.kind).toBe("script");
+    expect(saved.definition).toMatchObject({ kind: "script", source: "console.log(1)", timeoutMs: 5_000 });
+    expect(saved.trigger).toEqual({ type: "cron", expr: "0 8 * * *" });
+
+    const upd = await connectorTool("update_protocol").run(ctxFor({ kind: "system" }), { id, patch: { trigger: { type: "interval", everyMs: 900_000 } } });
+    expect(upd.isError).toBeFalsy();
+    expect(mk2.getProtocol(id)!.trigger).toEqual({ type: "interval", everyMs: 900_000 });
+
+    // converting a script to a toolchain through `{steps}` changes kind
+    const conv = await connectorTool("update_protocol").run(ctxFor({ kind: "system" }), { id, patch: { definition: { steps: [{ id: "a", tool: "echo", input: { text: "hi" } }] } } });
+    expect(conv.isError).toBeFalsy();
+    expect(mk2.getProtocol(id)!.kind).toBe("toolchain");
+  });
+
   test("propose_protocol saves a draft with meta, emits the debrief and tells the model to ask", async () => {
     const debriefs: unknown[] = [];
     const off = bus.on("protocol_debrief", (p) => void debriefs.push(p));

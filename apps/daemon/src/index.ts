@@ -45,27 +45,48 @@ log(`JARVIS daemon v${VERSION} listening on http://${HOST}:${server.port}`);
 log(`UI: http://${HOST}:${server.port}/  ·  API: /api/system  ·  WS: /ws`);
 
 // --- graceful shutdown ---------------------------------------------------
+// Budget: every mk2 module stop is bounded (mk2/boot.ts), the whole shutdown
+// is bounded here, and the desktop shell SIGKILLs us a little later still
+// (apps/desktop/electron/main.js). A second signal exits immediately.
+const SHUTDOWN_DEADLINE_MS = 8_000;
 let shuttingDown = false;
+function closeAndExit(code: number) {
+  try {
+    server.stop(true);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sqlite.close();
+  } catch {
+    /* ignore */
+  }
+  process.exit(code);
+}
 function shutdown(sig: string) {
-  if (shuttingDown) return;
+  if (shuttingDown) {
+    log(`received ${sig} again, exiting immediately`);
+    closeAndExit(1);
+    return;
+  }
   shuttingDown = true;
   log(`received ${sig}, shutting down`);
+  const deadline = setTimeout(() => {
+    log(`shutdown exceeded ${SHUTDOWN_DEADLINE_MS}ms, forcing exit`);
+    closeAndExit(1);
+  }, SHUTDOWN_DEADLINE_MS);
   try {
     queue.abortAll(); // signal running Claude Code subprocesses to stop
     shutdownMk2().finally(() => {
-      try {
-        server.stop(true);
-        sqlite.close();
-      } catch {
-        /* ignore */
-      }
-      process.exit(0);
+      clearTimeout(deadline);
+      closeAndExit(0);
     });
     return;
   } catch {
     /* ignore */
   }
-  process.exit(0);
+  clearTimeout(deadline);
+  closeAndExit(0);
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));

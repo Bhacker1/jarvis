@@ -144,6 +144,10 @@ app.on("window-all-closed", () => {
 
 // Gracefully stop the daemon before the app exits: hold quit, SIGTERM, wait for
 // the daemon to exit (or force-kill after a timeout), then actually quit.
+// The daemon bounds its own shutdown at 8 s (apps/daemon/src/index.ts
+// SHUTDOWN_DEADLINE_MS); this must stay above that so the graceful path
+// (pulse/protocol drain, channel + MCP stops, sqlite.close) can finish.
+const DAEMON_KILL_TIMEOUT_MS = 10000;
 let quitting = false;
 app.on("before-quit", (e) => {
   if (quitting || !daemon) return;
@@ -170,7 +174,7 @@ app.on("before-quit", (e) => {
       /* ignore */
     }
     finish();
-  }, 4000);
+  }, DAEMON_KILL_TIMEOUT_MS);
 });
 
 // Last-resort cleanup if the process is torn down without before-quit.

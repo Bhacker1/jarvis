@@ -38,6 +38,10 @@ export interface PushPayload {
   body: string;
   url?: string;
   tag?: string;
+  /** Keep the notification on screen until the user acts on it (incoming calls). */
+  requireInteraction?: boolean;
+  /** Sound hint for the service worker ("default" | "ring"); platforms may ignore it. */
+  sound?: string;
 }
 
 export async function sendPushToAll(payload: PushPayload) {

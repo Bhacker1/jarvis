@@ -491,9 +491,18 @@ interface RunningTurn {
   turnId: string;
   controller: AbortController;
   startedAt: number;
+  /** Settles when the turn has released the conversation (never rejects). */
+  finished: Promise<void>;
+  release: () => void;
 }
 
 const running = new Map<string, RunningTurn>();
+
+/** Resolve once no turn is running on `conversationId` (immediately when idle). */
+export async function waitForIdle(conversationId: string, signal?: AbortSignal): Promise<void> {
+  // Loop: another waiter may grab the conversation between the release and our wake-up.
+  while (running.has(conversationId) && !signal?.aborted) await running.get(conversationId)!.finished;
+}
 
 export function isBusy(conversationId: string): boolean {
   return running.has(conversationId);
@@ -552,7 +561,11 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
     if (opts.signal.aborted) controller.abort();
     else opts.signal.addEventListener("abort", () => controller.abort(), { once: true });
   }
-  running.set(conversationId, { turnId, controller, startedAt: Date.now() });
+  let release: () => void = () => {};
+  const finished = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  running.set(conversationId, { turnId, controller, startedAt: Date.now(), finished, release });
 
   const emit = (e: TurnEvent) => {
     publishTurnEvent(conversationId, e);
@@ -729,6 +742,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
     };
   } finally {
     if (running.get(conversationId)?.turnId === turnId) running.delete(conversationId);
+    release();
   }
 }
 
@@ -863,19 +877,68 @@ export async function handleInbound(msg: InboundMessage): Promise<string> {
   }
 }
 
+// Inbound messages that arrive while their conversation is busy (a previous channel message
+// or a web turn) are queued per conversation — a small FIFO, run in arrival order once the
+// current turn releases the conversation — instead of being dropped with a "one moment".
+const MAX_QUEUED_INBOUND = 5;
+const BUSY_REPLY = "One moment — I'm still working on the previous request.";
+const inboundTail = new Map<string, Promise<unknown>>();
+const inboundQueued = new Map<string, number>();
+
+/** Number of inbound messages waiting for `conversationId` (test/diagnostic hook). */
+export function queuedInbound(conversationId: string): number {
+  return inboundQueued.get(conversationId) ?? 0;
+}
+
+/**
+ * Run `fn` on the conversation once every earlier queued inbound message and any running
+ * turn have finished. Returns null when the queue is full (caller replies "one moment").
+ */
+export async function enqueueInboundTurn<T>(conversationId: string, fn: () => Promise<T>): Promise<T | null> {
+  const queued = inboundQueued.get(conversationId) ?? 0;
+  const mustWait = queued > 0 || isBusy(conversationId);
+  if (mustWait && queued >= MAX_QUEUED_INBOUND) return null;
+  inboundQueued.set(conversationId, queued + 1);
+  const prev = inboundTail.get(conversationId) ?? Promise.resolve();
+  const run = prev
+    .catch(() => {})
+    .then(async () => {
+      inboundQueued.set(conversationId, Math.max(0, (inboundQueued.get(conversationId) ?? 1) - 1));
+      // A web/API turn can slip in between the release and our start — wait again (bounded).
+      for (let attempt = 0; ; attempt++) {
+        await waitForIdle(conversationId);
+        try {
+          return await fn();
+        } catch (e) {
+          if (e instanceof ConversationBusyError && attempt < 3) continue;
+          throw e;
+        }
+      }
+    });
+  inboundTail.set(conversationId, run);
+  try {
+    return await run;
+  } finally {
+    if (inboundTail.get(conversationId) === run) inboundTail.delete(conversationId);
+    if (!inboundTail.has(conversationId)) inboundQueued.delete(conversationId);
+  }
+}
+
 async function runInboundTurn(msg: InboundMessage, channel: string, text: string): Promise<string> {
   if (!text.trim() && !(msg.attachments?.length)) return "";
   const conversationId = getActiveConversation(channel);
-  if (isBusy(conversationId)) return "One moment — I'm still working on the previous request.";
   const images = (msg.attachments ?? [])
     .filter((a) => a.dataBase64 && /^image\/(png|jpeg|gif|webp)$/.test(a.mediaType))
     .map((a) => ({ mediaType: a.mediaType, dataBase64: a.dataBase64! }));
   const label = msg.senderName ? ` from ${msg.senderName}` : "";
-  const r = await runAgentTurn({
-    conversationId,
-    channel,
-    input: { text: text.trim() || `(attachment${label})`, images: images.length ? images : undefined },
-  });
+  const r = await enqueueInboundTurn(conversationId, () =>
+    runAgentTurn({
+      conversationId,
+      channel,
+      input: { text: text.trim() || `(attachment${label})`, images: images.length ? images : undefined },
+    }),
+  );
+  if (!r) return BUSY_REPLY;
   if (r.status === "succeeded" || r.status === "refused") return r.text || (r.status === "refused" ? "I can't help with that." : "");
   if (r.status === "cancelled") return "That request was cancelled.";
   return r.text || `Something went wrong: ${r.error ?? "unknown error"}`;

@@ -76,7 +76,7 @@ r.post("/:id/pairings/confirm", async (c) => {
   const parsed = ConfirmBody.safeParse(await jsonBody(c));
   if (!parsed.success) return invalid(c, parsed.error);
   try {
-    const res = channels.confirmPairing(c.req.param("id"), parsed.data.code);
+    const res = channels.confirmPairing(c.req.param("id"), parsed.data.code, parsed.data.label);
     return c.json(res);
   } catch (e) {
     return fail(c, e, "confirm pairing");

@@ -7,6 +7,8 @@ import {
   revokePairing as pkgRevokePairing,
   rejectPending,
   getAllowlist,
+  getNames,
+  namesKey,
   type SettingsStore,
 } from "@jarvis/connectors";
 import type { PairingStatus } from "@jarvis/shared";
@@ -38,11 +40,19 @@ export function normalizeCode(code: unknown): string {
   return String(code ?? "").replace(/\D/g, "");
 }
 
-/** Confirm a pending code → allowlist the sender. Throws PairingError (404/410) when nothing matches. */
-export function confirmPairingWith(store: SettingsStore, channelId: string, code: unknown, notify?: PairingNotify, now = Date.now()): { ok: true; target: string; name?: string } {
+/**
+ * Confirm a pending code → allowlist the sender. Throws PairingError (404/410) when
+ * nothing matches. `label` (from the UI) overrides the name the sender announced.
+ */
+export function confirmPairingWith(store: SettingsStore, channelId: string, code: unknown, notify?: PairingNotify, now = Date.now(), label?: string): { ok: true; target: string; name?: string } {
   const want = normalizeCode(code);
   if (want.length !== 6) throw new PairingError(400, "pairing codes are 6 digits", "invalid_code");
   const res = pkgConfirmPairing(store, channelId, want, now);
+  const chosen = String(label ?? "").trim().slice(0, 80);
+  if (res.ok && chosen && chosen !== res.name) {
+    store.setSetting(namesKey(channelId), { ...getNames(store, channelId), [res.senderId]: chosen });
+    res.name = chosen;
+  }
   if (!res.ok) {
     switch (res.reason) {
       case "expired":

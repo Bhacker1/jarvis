@@ -126,3 +126,13 @@ export function sortProtocols(list: Protocol[]): Protocol[] {
   const order: Record<ProtocolStatus, number> = { draft: 0, active: 1, paused: 2, archived: 3 };
   return [...list].sort((a, b) => order[a.status] - order[b.status] || b.updatedAt - a.updatedAt);
 }
+
+/** Fold a WS `protocol_status` global (`{ protocol, deleted? }`) into a protocol list.
+ *  Returns `null` when the payload has no protocol id (caller should refetch). */
+export function applyProtocolStatus(list: Protocol[] | null | undefined, data: unknown): Protocol[] | null {
+  const d = data as { protocol?: Partial<Protocol>; deleted?: boolean } | undefined;
+  const p = d?.protocol;
+  if (!p || typeof p.id !== "string" || !p.id) return null;
+  const rest = (list ?? []).filter((x) => x.id !== p.id);
+  return d?.deleted ? rest : [p as Protocol, ...rest];
+}

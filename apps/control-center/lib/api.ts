@@ -50,6 +50,8 @@ import type {
   UpdateMcpServerRequest,
 } from "@jarvis/shared";
 
+import type { CallRecord, CallStatus, CallBackend } from "@/lib/calls";
+
 // Same-origin when served by the daemon; override for `next dev`.
 export const DAEMON_BASE = process.env.NEXT_PUBLIC_DAEMON_URL || "";
 
@@ -141,8 +143,12 @@ export const api = {
       "/api/health/status",
     ),
   healthInsights: () => http<{ text: string }>("/api/health/insights", { method: "POST" }),
-  uploadHealth: (file: File) =>
-    fetch(DAEMON_BASE + "/api/health/upload", { method: "POST", body: file }).then((r) => r.json()),
+  uploadHealth: async (file: File): Promise<{ ok: boolean }> => {
+    // Raw body (no JSON content-type); still surface 4xx/5xx (e.g. 409 "already running") as errors.
+    const r = await fetch(DAEMON_BASE + "/api/health/upload", { method: "POST", body: file });
+    if (!r.ok) throw new Error(await errorMessage(r, r.statusText));
+    return (await r.json()) as { ok: boolean };
+  },
 
   chatSessions: () => http<ChatSession[]>("/api/chat/sessions"),
   createChatSession: () => http<ChatSession>("/api/chat/sessions", { method: "POST" }),
@@ -328,7 +334,8 @@ export const api = {
   // ---- /api/mcp -----------------------------------------------------------
   mcpServers: () => http<McpServerInfo[]>("/api/mcp"),
   createMcpServer: (b: CreateMcpServerRequest) =>
-    http<McpServerInfo & { test?: McpTestResult; tools?: McpTestResult["tools"] }>("/api/mcp", {
+    // Daemon returns `{ ...server, tools: discovery.tools, discovery }` (routes/mcp.ts).
+    http<McpServerInfo & { discovery?: McpTestResult; test?: McpTestResult; tools?: McpTestResult["tools"] }>("/api/mcp", {
       method: "POST",
       body: JSON.stringify(b),
     }),
@@ -378,6 +385,29 @@ export const api = {
     }),
   /** Ask the daemon to download/warm the Kokoro model now. */
   voicePreload: () => http<VoiceStatus>("/api/voice/preload", { method: "POST" }),
+
+  // ---- /api/calls (MK2-API "Calls"; PWA backend) --------------------------
+  /** Recent calls, newest first. */
+  calls: (limit = 20) => http<CallRecord[]>(`/api/calls?limit=${limit}`),
+  call: (id: string) => http<CallRecord>(`/api/calls/${encodeURIComponent(id)}`),
+  /** Place a call now (UI/REST path; no approval needed). */
+  placeCall: (body: PlaceCallRequest) =>
+    http<PlaceCallResponse>("/api/calls", { method: "POST", body: JSON.stringify(body) }),
+  /** PWA: the user picked up. The daemon marks the call answered and returns the opening line. */
+  answerCall: (id: string) =>
+    http<CallAnswerResponse>(`/api/calls/${encodeURIComponent(id)}/answer`, { method: "POST" }),
+  /** PWA: one user utterance → agent turn on `call:<id>` → spoken reply. */
+  sayToCall: (id: string, text: string) =>
+    http<CallSayResponse>(`/api/calls/${encodeURIComponent(id)}/say`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
+  declineCall: (id: string) =>
+    http<{ ok: boolean }>(`/api/calls/${encodeURIComponent(id)}/decline`, { method: "POST" }),
+  hangupCall: (id: string) =>
+    http<{ ok: boolean }>(`/api/calls/${encodeURIComponent(id)}/hangup`, { method: "POST" }),
+  /** Short test call ("This is JARVIS. Your calling channel works, sir."). */
+  testCall: () => http<PlaceCallResponse>("/api/calls/test", { method: "POST" }),
 };
 
 async function errorMessage(r: Response, fallback: string): Promise<string> {
@@ -439,10 +469,13 @@ export interface ToolRow {
   description: string;
   risk: ToolRisk;
   connectorId?: string;
-  /** Effective policy after defaults + override. */
+  /** Configured policy: the override, else the risk default (ignores connector trust / shell allowlist). */
   policy: PolicyDecision;
+  /** Effective policy the executor will apply (trust + allowlist aware). Prefer this for display. */
   effectivePolicy?: PolicyDecision;
-  /** True when the user set an explicit override. */
+  /** The explicit override, `null` when none (`PUT /api/tools/:name/policy` + `GET /api/tools`). */
+  override?: PolicyDecision | null;
+  /** True when the user set an explicit override (connector tool rows). */
   policyOverridden?: boolean;
   hidden?: boolean;
   inputSchema?: Record<string, unknown>;
@@ -469,6 +502,73 @@ export interface PulseSettings {
 export type ProviderPreferred = "auto" | "anthropic" | "claude-cli";
 export type AgentEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
+// ---------------------------------------------------------------------------
+// Calls (MK2-API "Calls")
+
+export type CallUrgency = "low" | "normal" | "high";
+
+export interface PlaceCallRequest {
+  message: string;
+  urgency?: CallUrgency;
+  /** Keep the line open for a conversation after the message (default true). */
+  interactive?: boolean;
+}
+
+export interface PlaceCallResponse {
+  ok: boolean;
+  callId: string;
+  backend: CallBackend | string;
+  status: CallStatus | string;
+}
+
+/** `POST /api/calls/:id/answer` — the opening line to speak in the page. */
+export interface CallAnswerResponse {
+  ok: boolean;
+  /** Opening message (falls back to the CallRecord's `message` when absent). */
+  message?: string;
+  /** True when the daemon wants a one-way call: speak the message, then end. */
+  hangup?: boolean;
+  call?: CallRecord;
+}
+
+/** `POST /api/calls/:id/say` — agent reply, ≤ 2 sentences, plus an optional hang-up flag. */
+export interface CallSayResponse {
+  ok: boolean;
+  reply?: string;
+  /** Alias some daemon builds use for `reply`. */
+  text?: string;
+  hangup?: boolean;
+  status?: CallStatus | string;
+  call?: CallRecord;
+}
+
+/** Nested `calls` settings (MK2-API). Twilio fields are accepted but unused by the PWA backend. */
+export interface CallsSettings {
+  enabled: boolean;
+  backend: "twilio" | "pwa" | "auto";
+  to: string;
+  from: string;
+  publicBaseUrl: string;
+  voice: "kokoro" | "twilio";
+  twilioVoice: string;
+  maxMinutes: number;
+  allowDuringQuiet: boolean;
+  onHighUrgency: boolean;
+}
+
+export const DEFAULT_CALLS_SETTINGS: CallsSettings = {
+  enabled: false,
+  backend: "auto",
+  to: "",
+  from: "",
+  publicBaseUrl: "",
+  voice: "kokoro",
+  twilioVoice: "Polly.Brian-Neural",
+  maxMinutes: 5,
+  allowDuringQuiet: false,
+  onHighUrgency: false,
+};
+
 /** Nested shape of `GET /api/settings` (MK2-API). Mark I flat keys ride along. */
 export interface Mk2Settings {
   provider: { preferred: ProviderPreferred };
@@ -479,6 +579,8 @@ export interface Mk2Settings {
   pulse: PulseSettings;
   shell: { allow: string[] };
   approvals: { timeoutMin: number };
+  /** Absent on daemons predating the Calls channel. */
+  calls?: Partial<CallsSettings>;
   timezone?: string;
   // Mark I
   concurrency?: number;
@@ -498,6 +600,7 @@ export interface Mk2SettingsUpdate {
   pulse?: Partial<PulseSettings>;
   shell?: { allow?: string[] };
   approvals?: { timeoutMin?: number };
+  calls?: Partial<CallsSettings>;
   timezone?: string;
   concurrency?: number;
   defaultModel?: string | null;
@@ -507,3 +610,4 @@ export interface Mk2SettingsUpdate {
 
 /** Re-exported for convenience so pages import one module. */
 export type { Pulse, Approval, Memory, Protocol, ProtocolRun, ConnectorInfoFull, ChannelInfoFull, McpServerInfo };
+export type { CallRecord, CallStatus, CallBackend, CallTranscriptEntry } from "@/lib/calls";

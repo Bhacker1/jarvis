@@ -20,7 +20,9 @@
     "extraResources": [
       { "from": "../daemon", "to": "daemon", "filter": ["src/**/*", "package.json"] },
       { "from": "../control-center/out", "to": "control-center/out" },
-      { "from": "../../packages/shared", "to": "packages/shared", "filter": ["src/**/*", "package.json"] }
+      { "from": "../../packages/shared", "to": "packages/shared", "filter": ["src/**/*", "package.json"] },
+      { "from": "../../packages/core", "to": "packages/core", "filter": ["src/**/*", "package.json"] },
+      { "from": "../../packages/connectors", "to": "packages/connectors", "filter": ["src/**/*", "package.json"] }
     ],
     "mac": {
       "category": "public.app-category.productivity",

@@ -217,6 +217,8 @@ r.delete("/:id", async (c) => {
   if (active) {
     cancelRun(active.runId);
     await waitForRun(active.runId, 3_000);
+    // Deleting the rows + script dir under a run that ignores the abort would strand it; let the client retry.
+    if (activeRunFor(id)?.runId === active.runId) return c.json({ error: "protocol has a run that is still cancelling; retry shortly", runId: active.runId }, 409);
   }
   const ok = mk2.deleteProtocol(id);
   if (ok) {
