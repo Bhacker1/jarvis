@@ -19,7 +19,12 @@ export const MCP_TOOL_PREFIX = "mcp__jarvis__";
  */
 export const DISALLOWED_TOOLS =
   "Bash Edit Write MultiEdit NotebookEdit Read Glob Grep LS WebFetch WebSearch Task Agent TodoWrite Skill BashOutput KillShell";
-const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+/** Idle timeout: the CLI is killed only after this long with NO stream-json output.
+ *  Tool calls bridged back to the daemon can legitimately block for the whole
+ *  approval window (approvals.timeoutMin), so this must be generous. */
+const DEFAULT_TIMEOUT_MS = 45 * 60_000;
+/** Hard ceiling on one CLI turn regardless of activity. */
+const MAX_TURN_MS = 3 * 60 * 60_000;
 const MAX_PROMPT_CHARS = 120_000;
 const MAX_HISTORY_CHARS = 60_000;
 const STDERR_CAP = 4_096;
@@ -335,14 +340,32 @@ export class ClaudeCliProvider implements Provider {
     const args = this.buildStreamArgs(prompt, req.system, resumeId);
     let proc: CliProcess;
     try {
-      proc = this.spawnFn(args, { cwd: this.cwd, env: process.env });
+      proc = this.spawnFn(args, {
+        cwd: this.cwd,
+        env: {
+          ...process.env,
+          // The MCP bridge (spawned by claude) inherits this and tags its tool calls with the
+          // conversation, so approvals/tool results reach the right chat stream.
+          JARVIS_CONVERSATION_ID: key,
+          // Claude Code's per-call MCP tool timeout: a bridged call may block for a whole
+          // approval window, so it must exceed approvals.timeoutMin (default 30 min).
+          MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT ?? String(this.timeoutMs),
+          MCP_TIMEOUT: process.env.MCP_TIMEOUT ?? "60000",
+        },
+      });
     } catch (e) {
       throw new ProviderError({ kind: "cli", message: `failed to start claude: ${(e as Error).message}`, cause: e });
     }
 
     const onAbort = () => proc.kill();
     req.signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => proc.kill(), this.timeoutMs);
+    // Activity-based: every stream-json line pushes the idle deadline out again.
+    let timer = setTimeout(() => proc.kill(), this.timeoutMs);
+    const touch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => proc.kill(), this.timeoutMs);
+    };
+    const hardTimer = setTimeout(() => proc.kill(), MAX_TURN_MS);
     const stderrP = readCapped(proc.stderr, STDERR_CAP);
 
     const blocks: Array<{ type: "text"; text: string }> = [];
@@ -352,6 +375,7 @@ export class ClaudeCliProvider implements Provider {
     try {
       for await (const raw of readLines(proc.stdout)) {
         if (req.signal?.aborted) break;
+        touch();
         const line = parseCliLine(raw);
         if (!line) continue;
         switch (line.kind) {
@@ -411,6 +435,7 @@ export class ClaudeCliProvider implements Provider {
       throw asProviderError(e, "cli");
     } finally {
       clearTimeout(timer);
+      clearTimeout(hardTimer);
       req.signal?.removeEventListener("abort", onAbort);
       proc.kill();
     }

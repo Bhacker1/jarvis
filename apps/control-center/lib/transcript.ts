@@ -157,9 +157,12 @@ export function reduceTurnEvent(
       const [s2, idx] = ensureInFlight(st, at);
       return updateAssistant(s2, idx, (a) => {
         const tools = a.tools.slice();
-        const ti = tools.findIndex((t) => t.toolUseId === ev.toolUseId);
+        let ti = tools.findIndex((t) => t.toolUseId === ev.toolUseId);
+        // Tools executed inside the Claude CLI (subscription mode) report results under a
+        // daemon-side id, not the CLI's tool_use id: settle the oldest running chip by name.
+        if (ti === -1) ti = tools.findIndex((t) => t.name === ev.name && t.status === "running");
         const patch: ToolChip = {
-          toolUseId: ev.toolUseId,
+          toolUseId: ti !== -1 ? tools[ti].toolUseId : ev.toolUseId,
           name: ev.name,
           status: ev.isError ? "error" : "ok",
           summary: ev.summary,

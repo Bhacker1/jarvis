@@ -45,9 +45,13 @@ type McpContent =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };
 
+/** Set by the CLI provider on the claude process (inherited by this bridge). */
+const CONVERSATION_ID = process.env.JARVIS_CONVERSATION_ID || "";
+
 function headers(): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (TOKEN) h["X-Jarvis-Internal"] = TOKEN;
+  if (CONVERSATION_ID) h["X-Jarvis-Conversation"] = CONVERSATION_ID;
   return h;
 }
 

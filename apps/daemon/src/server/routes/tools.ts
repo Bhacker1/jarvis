@@ -43,7 +43,13 @@ function resolveActor(c: Context): { actor: Actor } | { error: string; status: 4
     if (hasToken) return { error: "invalid internal token", status: 401 };
     return { actor: userActor("web") };
   }
-  if (auth.kind === "boot") return { actor: systemActor };
+  if (auth.kind === "boot") {
+    // The MCP bridge (claude-cli provider) tags calls with the conversation it serves, so
+    // approvals and tool results stream into that chat instead of vanishing as "system".
+    const conv = c.req.header("X-Jarvis-Conversation")?.trim();
+    if (conv && mk2.getConversation(conv)) return { actor: { kind: "agent", conversationId: conv, turnId: `cli_${Date.now()}` } };
+    return { actor: systemActor };
+  }
   const run = mk2.getProtocolRun(auth.runId);
   if (!run) return { error: `protocol run ${auth.runId} not found`, status: 404 };
   return { actor: { kind: "protocol", protocolId: run.protocolId, runId: run.id } };
