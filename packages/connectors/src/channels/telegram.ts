@@ -1,9 +1,11 @@
 // telegram Channel — grammy long-polling for inbound, Bot API (fetch) for outbound.
 // Pairing: unknown chats get a 6-digit code (see ./pairing).
+// Voice notes / audio from paired chats are downloaded and transcribed through
+// ctx.transcribe (local Whisper on the daemon) so the agent reads the words, not "[voice]".
 import { Bot } from "grammy";
 import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, InboundMessage } from "@jarvis/core";
 import { maskId, plainify, secretOrSetting } from "../_util/comms-common";
-import { sendTelegramPhoto, sendTelegramText, TELEGRAM_MAX_LEN, TELEGRAM_TOKEN_KEY, telegramRequirements } from "../comms/telegram";
+import { sendTelegramPhoto, sendTelegramText, TELEGRAM_MAX_LEN, TELEGRAM_TOKEN_KEY, telegramGetFile, telegramRequirements } from "../comms/telegram";
 import { ChannelBase, errMsg } from "./_base";
 import { getAllowlist, isAllowed, ownerRequirement, pairingReplyText, requestPairing } from "./pairing";
 
@@ -18,7 +20,7 @@ export interface TelegramMessageLike {
   photo?: { file_id: string; width?: number; height?: number }[];
   document?: { file_id: string; file_name?: string; mime_type?: string };
   voice?: { file_id: string; mime_type?: string; duration?: number };
-  audio?: { file_id: string; mime_type?: string; file_name?: string };
+  audio?: { file_id: string; mime_type?: string; file_name?: string; duration?: number };
   video?: { file_id: string; mime_type?: string; file_name?: string };
   location?: { latitude: number; longitude: number };
   contact?: { phone_number: string; first_name?: string; last_name?: string };
@@ -71,6 +73,68 @@ export function normalizeTelegramMessage(m: TelegramMessageLike, channelId = "te
   };
 }
 
+// ---------------------------------------------------------------------------
+// voice notes → text
+// ---------------------------------------------------------------------------
+
+/** Setting `telegram.transcribeVoice` (default true). Accepts the string forms the settings UI may store. */
+export const TELEGRAM_TRANSCRIBE_KEY = "telegram.transcribeVoice";
+export function transcribeVoiceEnabled(ctx: Pick<ConnectorContext, "getSetting">): boolean {
+  const v = ctx.getSetting<unknown>(TELEGRAM_TRANSCRIBE_KEY, true);
+  return !(v === false || v === 0 || (typeof v === "string" && /^(false|0|no|off)$/i.test(v.trim())));
+}
+
+export interface TelegramVoiceDeps {
+  /** Download a Telegram file by id (see telegramGetFile). */
+  getFile: (fileId: string) => Promise<Uint8Array>;
+  /** ctx.transcribe; undefined on hosts without speech-to-text → the message is left untouched. */
+  transcribe: ConnectorContext["transcribe"] | undefined;
+  log: ConnectorContext["log"];
+  /** Fired right before the (slow) download + transcription, e.g. to show a typing indicator. Errors are ignored. */
+  onStart?: () => Promise<unknown> | unknown;
+}
+
+const shortReason = (e: unknown) => errMsg(e).replace(/\s+/g, " ").trim().slice(0, 120) || "unknown error";
+
+/**
+ * Replace the "[voice]" / "[audio]" placeholder with a transcript marker:
+ *   "[voice note, 12s] <transcript>"            — spoken words, as plain text for the agent
+ *   "[voice note, 12s — nothing intelligible]"  — silence / noise
+ *   "[voice] (transcription failed: <reason>)"  — download or STT error (original text kept)
+ * A caption (and any "(replying to: …)" prefix) is preserved ahead of the marker. The
+ * attachment entry stays so the agent knows audio existed; raw.voice records the outcome.
+ * Pure apart from the injected deps — unit-testable without grammy or a network.
+ */
+export async function enrichTelegramVoice(inbound: InboundMessage, m: TelegramMessageLike, deps: TelegramVoiceDeps): Promise<InboundMessage> {
+  const media = m.voice ?? m.audio;
+  if (!media || !deps.transcribe) return inbound;
+  const isVoice = !!m.voice;
+  const label = isVoice ? "voice note" : "audio";
+  const mediaType = media.mime_type ?? (isVoice ? "audio/ogg" : "audio/mpeg");
+  const placeholder = isVoice ? "[voice]" : `[${(m.audio?.file_name ?? "audio").split(":")[0]}]`;
+  const hadCaption = !!(m.text ?? m.caption ?? "").trim();
+  const raw = (inbound.raw && typeof inbound.raw === "object" ? (inbound.raw as Record<string, unknown>) : {}) as Record<string, unknown>;
+  const t0 = Date.now();
+  try {
+    try {
+      await deps.onStart?.();
+    } catch {
+      /* typing indicator is best-effort */
+    }
+    const audio = await deps.getFile(media.file_id);
+    const r = await deps.transcribe(audio, { mediaType });
+    const secs = Math.round(r.durationSec > 0 ? r.durationSec : (media.duration ?? 0));
+    const spoken = r.text ? `[${label}, ${secs}s] ${r.text}` : `[${label}, ${secs}s — nothing intelligible]`;
+    const text = hadCaption || !inbound.text.includes(placeholder) ? `${inbound.text}\n${spoken}` : inbound.text.replace(placeholder, spoken);
+    deps.log("info", "telegram: transcribed voice message", { seconds: secs, chars: r.text.length, ms: Date.now() - t0 });
+    return { ...inbound, text, raw: { ...raw, voice: { durationSec: r.durationSec, transcribed: true, ms: Date.now() - t0 } } };
+  } catch (e) {
+    const reason = shortReason(e);
+    deps.log("error", "telegram: voice transcription failed", { error: reason, ms: Date.now() - t0 });
+    return { ...inbound, text: `${inbound.text} (transcription failed: ${reason})`, raw: { ...raw, voice: { durationSec: media.duration ?? null, transcribed: false, error: reason } } };
+  }
+}
+
 export class TelegramChannel extends ChannelBase implements Channel {
   readonly name = "Telegram";
   readonly capabilities: ChannelCapabilities = { markdown: "none", maxLength: TELEGRAM_MAX_LEN, images: true, inbound: true };
@@ -112,7 +176,16 @@ export class TelegramChannel extends ChannelBase implements Channel {
           if (!inbound) return;
           if (isAllowed(ctx, this.id, inbound.senderId)) {
             inbound.canApprove = telegramCanApprove(getAllowlist(ctx, this.id), like);
-            this.dispatch(inbound);
+            // Only paired chats get their audio downloaded; unpaired traffic never touches the file API.
+            const enriched = (like.voice || like.audio) && ctx.transcribe && transcribeVoiceEnabled(ctx)
+              ? await enrichTelegramVoice(inbound, like, {
+                  getFile: (id) => telegramGetFile(token, id),
+                  transcribe: ctx.transcribe,
+                  log: ctx.log,
+                  onStart: () => bot.api.sendChatAction(like.chat.id, "typing").catch(() => {}),
+                })
+              : inbound;
+            this.dispatch(enriched);
             return;
           }
           const req = requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });

@@ -8,6 +8,7 @@ import { DEFAULT_CONCURRENCY } from "../../config";
 import * as repo from "../../db/repo";
 import { getSecret, setSecret } from "../../secrets";
 import { warn } from "../../util/log";
+import { DEFAULT_STT_MODEL_ID } from "../../voice/stt";
 import { DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, SPEED_MAX, SPEED_MIN, isKokoroVoice } from "../../voice/voices";
 
 const r = new Hono();
@@ -38,6 +39,8 @@ export const MK2_SETTING_DEFAULTS = {
   "voice.voice": "Daniel",
   "voice.kokoroVoice": DEFAULT_KOKORO_VOICE,
   "voice.speed": DEFAULT_SPEED,
+  "voice.sttModel": DEFAULT_STT_MODEL_ID,
+  "telegram.transcribeVoice": true,
   "pulse.intervalMin": 30,
   "pulse.debounceSec": 20,
   "pulse.quietStart": "23:00",
@@ -90,6 +93,8 @@ const timezoneString = z.string().min(1).max(64).refine(
 );
 
 const modelString = z.string().min(1).max(100).regex(/^[a-z0-9][a-z0-9._:-]*$/i, "model id");
+/** Hugging Face repo id ("owner/name"), e.g. onnx-community/whisper-small.en. */
+const hfModelString = z.string().min(3).max(120).regex(/^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i, "Hugging Face model id (owner/name)");
 
 /** Validated PUT body. Every field optional; unknown keys are ignored. */
 export const SettingsUpdate = z
@@ -124,6 +129,14 @@ export const SettingsUpdate = z
         voice: z.string().min(1).max(60).optional(),
         kokoroVoice: z.string().refine(isKokoroVoice, { message: "unknown Kokoro voice id" }).optional(),
         speed: z.number().min(SPEED_MIN).max(SPEED_MAX).optional(),
+        /** Whisper model for speech-to-text (voice notes). Loaded on first use. */
+        sttModel: hfModelString.optional(),
+      })
+      .optional(),
+    telegram: z
+      .object({
+        /** Transcribe Telegram voice/audio messages locally before handing them to the agent. */
+        transcribeVoice: z.boolean().optional(),
       })
       .optional(),
     pulse: z
@@ -212,7 +225,9 @@ export function readSettings() {
       voice: get("voice.voice"),
       kokoroVoice: get("voice.kokoroVoice"),
       speed: get("voice.speed"),
+      sttModel: get("voice.sttModel"),
     },
+    telegram: { transcribeVoice: get("telegram.transcribeVoice") },
     pulse: {
       intervalMin: get("pulse.intervalMin"),
       debounceSec: get("pulse.debounceSec"),
@@ -286,7 +301,9 @@ export function applySettings(u: SettingsUpdate): string[] {
     if (u.voice.engine !== undefined) set("voice.engine", u.voice.engine);
     if (u.voice.kokoroVoice !== undefined) set("voice.kokoroVoice", u.voice.kokoroVoice);
     if (u.voice.speed !== undefined) set("voice.speed", u.voice.speed);
+    if (u.voice.sttModel !== undefined) set("voice.sttModel", u.voice.sttModel);
   }
+  if (u.telegram?.transcribeVoice !== undefined) set("telegram.transcribeVoice", u.telegram.transcribeVoice);
   if (u.pulse) {
     if (u.pulse.intervalMin !== undefined) set("pulse.intervalMin", u.pulse.intervalMin);
     if (u.pulse.debounceSec !== undefined) set("pulse.debounceSec", u.pulse.debounceSec);

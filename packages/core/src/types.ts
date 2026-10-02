@@ -69,6 +69,10 @@ export interface ToolContext {
   /** Speak aloud on the host's speakers (daemon: Kokoro local TTS, queued; falls back to macOS `say`).
    *  Resolves when playback finishes. Absent on hosts without audio. */
   speak?(text: string, opts?: { voice?: string; speed?: number }): Promise<void>;
+  /** Transcribe spoken audio to text (daemon: local Whisper via ffmpeg + transformers.js; the
+   *  model loads on first use). `audio` is a complete file (ogg/opus, mp3, m4a, wav…).
+   *  Absent on hosts without speech-to-text — channels must degrade gracefully. */
+  transcribe?(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }>;
 }
 
 export interface Tool<I = any> {

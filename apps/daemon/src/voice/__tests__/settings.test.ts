@@ -9,6 +9,16 @@ describe("voice settings validation", () => {
     expect(MK2_SETTING_DEFAULTS["voice.voice"]).toBe("Daniel");
   });
 
+  test("speech-to-text: whisper-base.en by default, Telegram transcription on", () => {
+    expect(MK2_SETTING_DEFAULTS["voice.sttModel"]).toBe("onnx-community/whisper-base.en");
+    expect(MK2_SETTING_DEFAULTS["telegram.transcribeVoice"]).toBe(true);
+    expect(SettingsUpdate.safeParse({ voice: { sttModel: "onnx-community/whisper-small.en" } }).success).toBe(true);
+    expect(SettingsUpdate.safeParse({ voice: { sttModel: "whisper-small" } }).success).toBe(false); // needs owner/name
+    expect(SettingsUpdate.safeParse({ voice: { sttModel: "onnx-community/../etc" } }).success).toBe(false);
+    expect(SettingsUpdate.safeParse({ telegram: { transcribeVoice: false } }).success).toBe(true);
+    expect(SettingsUpdate.safeParse({ telegram: { transcribeVoice: "yes" } }).success).toBe(false);
+  });
+
   test("accepts speed within 0.5–1.5 and rejects outside", () => {
     expect(SettingsUpdate.safeParse({ voice: { speed: 0.5 } }).success).toBe(true);
     expect(SettingsUpdate.safeParse({ voice: { speed: 1.5 } }).success).toBe(true);

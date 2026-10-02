@@ -7,6 +7,8 @@ import { getAllowlist } from "../channels/pairing";
 
 export const TELEGRAM_TOKEN_KEY = "telegram.botToken";
 export const TELEGRAM_MAX_LEN = 4000;
+/** Bot API download limit. */
+export const TELEGRAM_FILE_MAX_BYTES = 20 * 1024 * 1024;
 const TOKEN_HINT = "Open Telegram, talk to @BotFather → /newbot, copy the HTTP API token into `telegram.botToken`. Then message your bot once to pair it (JARVIS replies with a pairing code).";
 
 export const telegramRequirements: ConnectorRequirement[] = [{ key: TELEGRAM_TOKEN_KEY, label: "Telegram bot token", kind: "secret", help: TOKEN_HINT, placeholder: "123456:ABC-DEF…" }];
@@ -30,6 +32,51 @@ export async function telegramApi<T = Rec>(token: string, method: string, body?:
     // Scrub the token should it ever land in a message (URL-based auth).
     const msg = (e instanceof Error ? e.message : String(e)).split(token).join("<token>");
     throw new Error(msg);
+  }
+}
+
+const scrubToken = (e: unknown, token: string) => new Error((e instanceof Error ? e.message : String(e)).split(token).join("<token>"));
+
+/**
+ * Download a file the bot received (voice note, audio, document): getFile → file_path,
+ * then GET https://api.telegram.org/file/bot<token>/<file_path>. Streams with a hard
+ * 20 MB cap (Telegram's own bot limit). The token never reaches logs or errors.
+ */
+export async function telegramGetFile(token: string, fileId: string, opts: TelegramApiOptions & { maxBytes?: number; fetchFn?: typeof fetch } = {}): Promise<Buffer> {
+  const maxBytes = opts.maxBytes ?? TELEGRAM_FILE_MAX_BYTES;
+  const info = await telegramApi<{ file_id: string; file_size?: number; file_path?: string }>(token, "getFile", { file_id: fileId }, opts);
+  if (!info.file_path) throw new Error("Telegram getFile returned no file_path (file too large for bots, or expired)");
+  if (info.file_size && info.file_size > maxBytes) throw new Error(`Telegram file too large (${(info.file_size / 1024 / 1024).toFixed(1)} MB > ${Math.round(maxBytes / 1024 / 1024)} MB)`);
+  const url = `https://api.telegram.org/file/bot${token}/${info.file_path}`;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), opts.timeoutMs ?? 60_000);
+  const onOuterAbort = () => ac.abort();
+  opts.signal?.addEventListener("abort", onOuterAbort, { once: true });
+  try {
+    const res = await (opts.fetchFn ?? fetch)(url, { signal: ac.signal });
+    if (!res.ok) throw new Error(`Telegram file download failed: HTTP ${res.status}`);
+    const declared = Number(res.headers.get("content-length") ?? 0);
+    if (declared > maxBytes) throw new Error(`Telegram file too large (${(declared / 1024 / 1024).toFixed(1)} MB > ${Math.round(maxBytes / 1024 / 1024)} MB)`);
+    if (!res.body) return Buffer.from(await res.arrayBuffer());
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Telegram file too large (> ${Math.round(maxBytes / 1024 / 1024)} MB)`);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, total);
+  } catch (e) {
+    throw scrubToken(e, token);
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onOuterAbort);
   }
 }
 
