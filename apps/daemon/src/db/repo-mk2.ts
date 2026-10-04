@@ -1625,11 +1625,11 @@ export function listCalls(opts: { limit?: number; status?: CallStatus | CallStat
   if (statuses.length) {
     const marks = statuses.map(() => "?").join(", ");
     return sqlite
-      .query<CallRow, string[]>(`SELECT ${CALL_COLUMNS} FROM calls WHERE status IN (${marks}) ORDER BY started_at DESC LIMIT ${limit}`)
+      .query<CallRow, string[]>(`SELECT ${CALL_COLUMNS} FROM calls WHERE status IN (${marks}) ORDER BY started_at DESC, rowid DESC LIMIT ${limit}`)
       .all(...statuses)
       .map(toCallRecord);
   }
-  return sqlite.query<CallRow, []>(`SELECT ${CALL_COLUMNS} FROM calls ORDER BY started_at DESC LIMIT ${limit}`).all().map(toCallRecord);
+  return sqlite.query<CallRow, []>(`SELECT ${CALL_COLUMNS} FROM calls ORDER BY started_at DESC, rowid DESC LIMIT ${limit}`).all().map(toCallRecord);
 }
 
 /** Calls that are still live (queued / ringing / in-progress). */

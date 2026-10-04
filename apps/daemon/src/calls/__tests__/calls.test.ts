@@ -58,9 +58,10 @@ let pushes: { title: string; body: string; tag?: string; url?: string; requireIn
 let broadcasts: CallRecord[];
 let events: JarvisEventInput[];
 let busEvents: { call: CallRecord; [k: string]: unknown }[];
-let quiet = false;
+let quiet: boolean = false;
 let subs = 1;
-let settings: ReturnType<typeof import("../../server/routes/settings").readCallsSettings>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let settings: any;
 let turnReply: (text: string) => Promise<{ status: "succeeded" | "failed" | "cancelled" | "refused"; text: string; error?: string }>;
 let turnCalls: { conversationId: string; text: string; channel: string; extraGuidance: string }[];
 
@@ -109,7 +110,7 @@ afterEach(() => {
   calls.__resetCallsForTests();
 });
 
-const ok = (r: calls.PlaceCallResult): CallRecord => {
+const ok = (r: Awaited<ReturnType<typeof calls.placeCall>>): CallRecord => {
   if (!r.ok) throw new Error(`expected ok, got ${r.reason}`);
   return r.call;
 };
@@ -212,13 +213,13 @@ describe("state machine", () => {
     try {
       calls.answerCall("nope");
     } catch (e) {
-      expect((e as calls.CallError).status).toBe(404);
+      expect((e as InstanceType<typeof calls.CallError>).status).toBe(404);
     }
     calls.answerCall(call.id);
     try {
       calls.answerCall(call.id);
     } catch (e) {
-      expect((e as calls.CallError).status).toBe(409);
+      expect((e as InstanceType<typeof calls.CallError>).status).toBe(409);
     }
     await expect(calls.sayToCall(call.id, "   ")).rejects.toMatchObject({ status: 400 });
   });
@@ -459,8 +460,10 @@ describe("lifecycle", () => {
     await clock.advance(1000);
     const b = ok(await calls.placeCall({ message: "b", source: "agent" }));
     calls.declineCall(b.id);
-    const list = calls.listCalls(2);
-    expect(list.map((c) => c.id)).toEqual([b.id, a.id]);
+    // Earlier tests leave rows with later fake-clock timestamps, so assert relative order by id.
+    const ours = calls.listCalls(500).filter((c) => c.id === a.id || c.id === b.id);
+    expect(ours.map((c) => c.id)).toEqual([b.id, a.id]);
+    expect(calls.listCalls(2).length).toBe(2);
     expect(calls.listCalls(500).length).toBe(before + 2);
   });
 });
