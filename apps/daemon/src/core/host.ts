@@ -17,6 +17,7 @@ import * as mk2 from "../db/repo-mk2";
 import { setSecret, getSecret as readSecret } from "../secrets";
 import { err, log as info, warn } from "../util/log";
 import { speak as voiceSpeak, transcribe as voiceTranscribe } from "../voice";
+import { OGG_OPUS_MEDIA_TYPE, synthesizeToOggOpus } from "../voice/tts-export";
 
 export {
   MK2_VERSION,
@@ -222,6 +223,12 @@ async function hostTranscribe(audio: Uint8Array, opts?: { mediaType?: string; la
   return { text: r.text, durationSec: r.durationSec };
 }
 
+/** ctx.synthesize → the voice module (Kokoro → ffmpeg ogg/opus; nothing is played). */
+async function hostSynthesize(text: string, opts?: { voice?: string; speed?: number }): Promise<{ audio: Uint8Array; mediaType: string; durationSec: number }> {
+  const r = await synthesizeToOggOpus(text, opts);
+  return { audio: r.ogg, mediaType: OGG_OPUS_MEDIA_TYPE, durationSec: r.durationSec };
+}
+
 /**
  * Context handed to `connector.status()/tools()/eventSources()`. `scope` is the
  * connector id (used as log prefix and default event source).
@@ -238,6 +245,7 @@ export function makeConnectorContext(scope = "connector"): ConnectorContext {
     setInterval: (fn, ms) => trackedSetInterval(scope, fn, ms),
     speak: hostSpeak,
     transcribe: hostTranscribe,
+    synthesize: hostSynthesize,
   };
 }
 
@@ -283,6 +291,7 @@ export function makeToolContext(actor: Actor, channel?: string, opts: ToolContex
     signal: opts.signal,
     speak: hostSpeak,
     transcribe: hostTranscribe,
+    synthesize: hostSynthesize,
     async callTool(name, input) {
       if (!toolExecutor) {
         return {

@@ -112,6 +112,37 @@ export async function sendTelegramPhoto(token: string, chatId: string | number, 
   }
 }
 
+/** Show a chat action ("typing", "record_voice", …); Telegram clears it after ~5 s. */
+export function sendTelegramChatAction(token: string, chatId: string | number, action: "typing" | "record_voice" | "upload_voice" | "upload_photo", opts: TelegramApiOptions = {}): Promise<boolean> {
+  return telegramApi<boolean>(token, "sendChatAction", { chat_id: chatId, action }, { timeoutMs: 5_000, ...opts });
+}
+
+/**
+ * Upload an ogg/opus voice note (Bot API `sendVoice`, multipart/form-data: field `voice`,
+ * filename reply.ogg). `durationSec` is rounded for the player's progress bar. Rejects with
+ * the API's description; the token never appears in errors. `fetchFn` is injectable for tests.
+ */
+export async function sendTelegramVoice(token: string, chatId: string | number, ogg: Uint8Array, opts: TelegramApiOptions & { durationSec?: number; caption?: string; fetchFn?: typeof fetch } = {}): Promise<number> {
+  if (!ogg.byteLength) throw new Error("Telegram sendVoice: empty audio");
+  const form = new FormData();
+  form.set("chat_id", String(chatId));
+  if (opts.durationSec && opts.durationSec > 0) form.set("duration", String(Math.max(1, Math.round(opts.durationSec))));
+  if (opts.caption) form.set("caption", opts.caption.slice(0, 1024));
+  form.set("voice", new Blob([ogg as unknown as BlobPart], { type: "audio/ogg" }), "reply.ogg");
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), opts.timeoutMs ?? 60_000);
+  try {
+    const res = await (opts.fetchFn ?? fetch)(`https://api.telegram.org/bot${token}/sendVoice`, { method: "POST", body: form, signal: opts.signal ?? ac.signal });
+    const j = (await res.json().catch(() => null)) as { ok?: boolean; result?: { message_id: number }; description?: string } | null;
+    if (!res.ok || !j?.ok) throw new Error(`Telegram sendVoice failed: ${j?.description ?? `HTTP ${res.status}`}`);
+    return j.result!.message_id;
+  } catch (e) {
+    throw scrubToken(e, token);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const telegramConnector: Connector = {
   id: "telegram",
   name: "Telegram",

@@ -6,6 +6,7 @@
 //   preload()                       — begin loading the model now
 //   getVoiceStatus()                — contract for GET /api/voice/status
 //   synthesize(text, opts)          — one WAV (PCM16 mono 24 kHz) + duration
+//   synthesizePcm(text, opts)       — the float PCM behind it (also feeds tts-export.ts → ogg/opus)
 //   synthesizeChunks(text, opts)    — async generator, one chunk per sentence
 //   speak(text, opts)/stopSpeaking() — play on the Mac speakers, FIFO, never overlapping
 //   transcribe(audio, opts)         — local Whisper STT (ctx.transcribe; loads on first use)
@@ -225,8 +226,19 @@ export async function* synthesizeChunks(text: string, opts: SynthOptions = {}, s
   }
 }
 
-/** One PCM16 WAV for the whole text. Throws VoiceLoadingError while the model loads. */
-export async function synthesize(text: string, opts: SynthOptions = {}): Promise<SynthResult> {
+export interface PcmResult {
+  /** Mono float samples in [-1, 1]. */
+  audio: Float32Array;
+  sampleRate: number;
+  text: string;
+}
+
+/**
+ * Float PCM for the whole text — the single synthesis path shared by synthesize()
+ * (WAV for the API / speakers) and the ogg/opus export for channels (tts-export.ts).
+ * Throws VoiceLoadingError while the model loads.
+ */
+export async function synthesizePcm(text: string, opts: SynthOptions = {}): Promise<PcmResult> {
   const clean = speakableText(text);
   if (!clean) throw new Error("nothing to say");
   const tts = await requireKokoro();
@@ -248,6 +260,12 @@ export async function synthesize(text: string, opts: SynthOptions = {}): Promise
     }
     audio = concatFloat32(parts);
   }
+  return { audio, sampleRate, text: clean };
+}
+
+/** One PCM16 WAV for the whole text. Throws VoiceLoadingError while the model loads. */
+export async function synthesize(text: string, opts: SynthOptions = {}): Promise<SynthResult> {
+  const { audio, sampleRate, text: clean } = await synthesizePcm(text, opts);
   return { wav: encodeWavPcm16(audio, sampleRate), seconds: audio.length / sampleRate, sampleRate, text: clean };
 }
 

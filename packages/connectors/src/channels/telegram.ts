@@ -2,10 +2,12 @@
 // Pairing: unknown chats get a 6-digit code (see ./pairing).
 // Voice notes / audio from paired chats are downloaded and transcribed through
 // ctx.transcribe (local Whisper on the daemon) so the agent reads the words, not "[voice]".
+// Replies can go back as voice notes too (ctx.synthesize → Kokoro ogg/opus), governed by
+// `telegram.voiceReplies`; the text is always sent first and the audio is best-effort.
 import { Bot } from "grammy";
-import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, InboundMessage } from "@jarvis/core";
+import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, InboundMessage, OutboundMessage } from "@jarvis/core";
 import { maskId, plainify, secretOrSetting } from "../_util/comms-common";
-import { sendTelegramPhoto, sendTelegramText, TELEGRAM_MAX_LEN, TELEGRAM_TOKEN_KEY, telegramGetFile, telegramRequirements } from "../comms/telegram";
+import { sendTelegramChatAction, sendTelegramPhoto, sendTelegramText, sendTelegramVoice, TELEGRAM_MAX_LEN, TELEGRAM_TOKEN_KEY, telegramGetFile, telegramRequirements } from "../comms/telegram";
 import { ChannelBase, errMsg } from "./_base";
 import { getAllowlist, isAllowed, ownerRequirement, pairingReplyText, requestPairing } from "./pairing";
 
@@ -135,6 +137,31 @@ export async function enrichTelegramVoice(inbound: InboundMessage, m: TelegramMe
   }
 }
 
+// ---------------------------------------------------------------------------
+// voice replies
+// ---------------------------------------------------------------------------
+
+/** Setting `telegram.voiceReplies`: "off" | "mirror" (voice note back for a voice note; default) | "always". */
+export const TELEGRAM_VOICE_REPLIES_KEY = "telegram.voiceReplies";
+export type TelegramVoiceReplies = "off" | "mirror" | "always";
+export function telegramVoiceReplyMode(ctx: Pick<ConnectorContext, "getSetting">): TelegramVoiceReplies {
+  const v = String(ctx.getSetting<unknown>(TELEGRAM_VOICE_REPLIES_KEY, "mirror") ?? "mirror")
+    .trim()
+    .toLowerCase();
+  return v === "off" || v === "always" ? v : "mirror";
+}
+
+/** Should this outbound message also be rendered as a voice note under `mode`? */
+export function wantsTelegramVoice(mode: TelegramVoiceReplies, msg: Pick<OutboundMessage, "voice">): boolean {
+  return mode === "always" || (mode === "mirror" && msg.voice === true);
+}
+
+/** Did the inbound arrive as a voice note (enrichTelegramVoice's "[voice note, Ns]" marker or a voice:<file_id> attachment)? */
+export function isSpokenInbound(msg: Pick<InboundMessage, "text" | "attachments">): boolean {
+  if (msg.attachments?.some((a) => a.name.startsWith("voice:"))) return true;
+  return /(^|\n)\[voice note,/.test(msg.text ?? "");
+}
+
 export class TelegramChannel extends ChannelBase implements Channel {
   readonly name = "Telegram";
   readonly capabilities: ChannelCapabilities = { markdown: "none", maxLength: TELEGRAM_MAX_LEN, images: true, inbound: true };
@@ -232,6 +259,7 @@ export class TelegramChannel extends ChannelBase implements Channel {
     if (!token) throw new Error("Telegram bot token missing (secret `telegram.botToken`).");
     const chatId = this.resolveTarget(target, msg);
     const text = plainify(msg.text);
+    // Text first: the reply stays searchable and quotable; the voice note is a bonus.
     if (text) await sendTelegramText(token, chatId, text);
     for (const img of msg.images ?? []) {
       try {
@@ -240,6 +268,24 @@ export class TelegramChannel extends ChannelBase implements Channel {
         this.logError("sendPhoto failed", e);
       }
     }
-    ctx.log("debug", "telegram sent", { chat: maskId(chatId), chars: text.length, images: msg.images?.length ?? 0 });
+    const voice = text && ctx.synthesize && wantsTelegramVoice(telegramVoiceReplyMode(ctx), msg) ? await this.sendVoiceNote(token, chatId, msg.text, ctx.synthesize) : false;
+    ctx.log("debug", "telegram sent", { chat: maskId(chatId), chars: text.length, images: msg.images?.length ?? 0, voice });
+  }
+
+  /** Best-effort spoken rendition of a reply (never throws): "recording" indicator → synthesize → sendVoice. */
+  private async sendVoiceNote(token: string, chatId: string, text: string, synthesize: NonNullable<ConnectorContext["synthesize"]>): Promise<boolean> {
+    const ctx = this.requireCtx();
+    const t0 = Date.now();
+    try {
+      await sendTelegramChatAction(token, chatId, "record_voice").catch(() => {});
+      const out = await synthesize(text);
+      if (!out.audio.byteLength) return false;
+      await sendTelegramVoice(token, chatId, out.audio, { durationSec: out.durationSec });
+      ctx.log("info", "telegram: sent voice reply", { chat: maskId(chatId), seconds: Math.round(out.durationSec), ms: Date.now() - t0 });
+      return true;
+    } catch (e) {
+      ctx.log("warn", "telegram: voice reply failed; the text reply stands", { error: shortReason(e), ms: Date.now() - t0 });
+      return false;
+    }
   }
 }

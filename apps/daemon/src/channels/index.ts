@@ -23,6 +23,7 @@ import { WebChannel } from "./host/web";
 import { buildChannelInfo } from "./info";
 import { addAllowlistWith, confirmPairingWith, PairingError, replaceAllowlistWith, revokePairingWith, type PairingNotice } from "./pairing-ops";
 import { isEmailAddress, parseList, plainText, splitText, truncateText } from "./text";
+import { voiceReplyFlag } from "./voice-reply";
 
 export { PairingError } from "./pairing-ops";
 export { defaultCapabilities, WEB_CAPABILITIES, PLAIN_CAPABILITIES } from "./capabilities";
@@ -206,7 +207,8 @@ function inboundHandlerFor(entry: Entry): (m: InboundMessage) => void {
       const reply = await dispatchInbound(msg);
       if (!reply) return;
       try {
-        await sendToChannel(entry.channel.id, msg.senderId, { text: reply, replyTo: msg });
+        // Telegram: answer a voice note with a voice note (setting telegram.voiceReplies); text is always sent.
+        await sendToChannel(entry.channel.id, msg.senderId, { text: reply, replyTo: msg, voice: voiceReplyFlag(entry.channel.id, msg, entry.ctx.getSetting) });
       } catch (e) {
         hostLog(SCOPE, "error", `reply on ${entry.channel.id} failed`, { error: e });
       }
@@ -336,7 +338,8 @@ export async function sendToChannel(channelId: string, target: string | undefine
   const parts = splitText(text, caps.maxLength);
   for (let i = 0; i < parts.length; i++) {
     const last = i === parts.length - 1;
-    await entry.channel.send(target, { ...msg, text: parts[i]!, images: last ? images : undefined });
+    // One voice note per reply: it rides on the first part (images on the last).
+    await entry.channel.send(target, { ...msg, text: parts[i]!, images: last ? images : undefined, voice: i === 0 ? msg.voice : undefined });
   }
 }
 
