@@ -271,7 +271,6 @@ export function readCallsSettings(): CallsSettings {
     onHighUrgency: get("calls.onHighUrgency"),
   } as CallsSettings;
 }
-export type CallsSettings = ReturnType<typeof readCallsSettings>;
 export type SettingsDocument = ReturnType<typeof readSettings>;
 
 // ---------------------------------------------------------------------------
