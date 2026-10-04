@@ -31,7 +31,7 @@ describe("contract conformance (system + apple)", () => {
       expect(typeof c.selfTest).toBe("function");
       expect(Array.isArray(c.requirements)).toBe(true);
     }
-    expect(systemConnectors.map((c) => c.id).sort()).toEqual(["applescript", "clipboard", "filesystem", "notify", "open", "process", "screenshot", "shell", "shortcuts", "spotlight", "system_info"]);
+    expect(systemConnectors.map((c) => c.id).sort()).toEqual(["applescript", "clipboard", "filesystem", "notify", "open", "process", "screen", "screenshot", "shell", "shortcuts", "spotlight", "system_info"]);
     expect(appleConnectors.map((c) => c.id).sort()).toEqual(["calendar_app", "contacts", "finder", "mail", "messages", "music", "notes", "reminders", "safari"]);
   });
   test("tool names unique, valid, with rich descriptions and object schemas", () => {
@@ -68,6 +68,8 @@ describe("contract conformance (system + apple)", () => {
       clipboard_get: "read",
       clipboard_set: "write",
       take_screenshot: "read",
+      look_at_screen: "read",
+      look_at_window: "read",
       system_info: "read",
       open_item: "write",
       macos_notify: "write",
@@ -230,7 +232,7 @@ describe("live read-only tools (no network, no permission prompts)", () => {
     expect(r.isError).toBe(true);
   });
   test("self tests of binary-only connectors pass", async () => {
-    for (const id of ["shell", "filesystem", "process", "clipboard", "system_info", "spotlight", "open", "screenshot", "shortcuts", "applescript", "notify"]) {
+    for (const id of ["shell", "filesystem", "process", "clipboard", "system_info", "spotlight", "open", "screenshot", "screen", "shortcuts", "applescript", "notify"]) {
       const c = systemConnectors.find((x) => x.id === id)!;
       const s = await c.selfTest!(connectorCtx);
       expect(`${id}:${s.ok}:${s.detail}`).toMatch(/^[a-z_]+:true:/);

@@ -37,6 +37,7 @@ import type {
   ProtocolRunStatus,
   ProtocolStatus,
   ProtocolTrigger,
+  ProtocolUndoStep,
   Pulse,
   ToolCallDecision,
   ToolCallRecord,
@@ -1115,7 +1116,31 @@ function toProtocol(r: ProtocolRow): Protocol {
     updatedAt: r.updatedAt,
     lastRunAt: r.lastRunAt ?? null,
     runCount: r.runCount,
+    report: protocolReportFlag(r.id),
   };
+}
+
+// Columns outside schema.ts (client.ts ensureMk2Columns): read/written with raw SQL.
+function protocolReportFlag(id: string): boolean {
+  const row = sqlite.query("SELECT report FROM protocols WHERE id = ?").get(id) as { report?: number } | null;
+  return !!row?.report;
+}
+export function setProtocolReport(id: string, report: boolean): Protocol | null {
+  sqlite.query("UPDATE protocols SET report = ?, updated_at = ? WHERE id = ?").run(report ? 1 : 0, now(), id);
+  return getProtocol(id);
+}
+function runExtras(id: string): { undoPlan: ProtocolUndoStep[] | null; reportText: string | null } {
+  const row = sqlite.query("SELECT undo_json, report_text FROM protocol_runs WHERE id = ?").get(id) as { undo_json?: string | null; report_text?: string | null } | null;
+  return { undoPlan: row?.undo_json ? fromJson<ProtocolUndoStep[]>(row.undo_json, []) : null, reportText: row?.report_text ?? null };
+}
+/** Replace the run's recorded undo plan (newest step first). */
+export function setProtocolRunUndoPlan(id: string, plan: ProtocolUndoStep[] | null): ProtocolRun | null {
+  sqlite.query("UPDATE protocol_runs SET undo_json = ? WHERE id = ?").run(plan && plan.length ? toJson(plan) : null, id);
+  return getProtocolRun(id);
+}
+export function setProtocolRunReport(id: string, text: string | null): ProtocolRun | null {
+  sqlite.query("UPDATE protocol_runs SET report_text = ? WHERE id = ?").run(text, id);
+  return getProtocolRun(id);
 }
 
 export function createProtocol(data: {
@@ -1127,6 +1152,7 @@ export function createProtocol(data: {
   policy?: Protocol["policy"];
   status?: ProtocolStatus;
   createdBy?: Protocol["createdBy"];
+  report?: boolean;
 }): Protocol {
   const id = data.id ?? uuid();
   const ts = now();
@@ -1147,6 +1173,7 @@ export function createProtocol(data: {
       runCount: 0,
     })
     .run();
+  if (data.report) sqlite.query("UPDATE protocols SET report = 1 WHERE id = ?").run(id);
   return getProtocol(id)!;
 }
 
@@ -1174,9 +1201,10 @@ export function listActiveProtocols(): Protocol[] {
 
 export function updateProtocol(
   id: string,
-  patch: Partial<Pick<Protocol, "name" | "goal" | "definition" | "trigger" | "policy" | "status">>,
+  patch: Partial<Pick<Protocol, "name" | "goal" | "definition" | "trigger" | "policy" | "status" | "report">>,
 ): Protocol | null {
   const set: Partial<ProtocolRow> = { updatedAt: now() };
+  if (patch.report !== undefined) sqlite.query("UPDATE protocols SET report = ? WHERE id = ?").run(patch.report ? 1 : 0, id);
   if (patch.name !== undefined) set.name = patch.name.trim();
   if (patch.goal !== undefined) set.goal = patch.goal;
   if (patch.definition !== undefined) {
@@ -1215,6 +1243,7 @@ function toProtocolRun(r: ProtocolRunRow): ProtocolRun {
     outputText: r.outputText ?? null,
     error: r.error ?? null,
     createdAt: r.createdAt,
+    ...runExtras(r.id),
   };
 }
 

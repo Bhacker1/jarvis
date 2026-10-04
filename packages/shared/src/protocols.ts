@@ -22,6 +22,8 @@ export const ProtocolToolStep = z.object({
   onError: z.enum(["stop", "continue"]).default("stop"),
   /** Shown in the debrief card. */
   note: z.string().optional(),
+  /** Compensating call recorded on the run after this step succeeds; `input` may use `{{output}}` (this step's output) plus the usual scope. */
+  undo: z.object({ tool: z.string().min(1), input: z.record(z.unknown()).default({}) }).optional(),
 });
 export type ProtocolToolStep = z.infer<typeof ProtocolToolStep>;
 
@@ -87,6 +89,8 @@ export const Protocol = z.object({
   updatedAt: z.number(),
   lastRunAt: z.number().nullable(),
   runCount: z.number(),
+  /** Compose + deliver a ≤ 60-word report after each run. */
+  report: z.boolean().optional(),
 });
 export type Protocol = z.infer<typeof Protocol>;
 
@@ -98,6 +102,7 @@ export const CreateProtocolRequest = z.object({
   policy: ProtocolPolicy.default("ask"),
   status: ProtocolStatus.default("draft"),
   createdBy: ProtocolCreatedBy.default("user"),
+  report: z.boolean().optional(),
 });
 export type CreateProtocolRequest = z.infer<typeof CreateProtocolRequest>;
 
@@ -129,6 +134,10 @@ export const ProtocolRun = z.object({
   outputText: z.string().nullable(),
   error: z.string().nullable(),
   createdAt: z.number(),
+  /** Executed undo plan, newest step first (toolchain steps that declared `undo`). */
+  undoPlan: z.array(z.lazy(() => ProtocolUndoStep)).nullable(),
+  /** ≤ 60-word report composed after the run (protocol.report). */
+  reportText: z.string().nullable(),
 });
 export type ProtocolRun = z.infer<typeof ProtocolRun>;
 
@@ -145,6 +154,8 @@ export const ProtocolDryRun = z.object({
       policy: z.string().optional(),
       /** Step-level onError setting (stop|continue). */
       onError: z.string().optional(),
+      /** Compensating call that would be recorded for rollback. */
+      undo: z.object({ tool: z.string(), input: z.unknown() }).optional(),
     }),
   ),
   /** Script protocols: the source that would run (no execution) + its timeout. */
@@ -155,3 +166,48 @@ export type ProtocolDryRun = z.infer<typeof ProtocolDryRun>;
 
 /** WS `global` kind for run state changes. */
 export const PROTOCOL_RUN_GLOBAL_KIND = "protocol_run" as const;
+
+// ---------------------------------------------------------------------------
+// roadmap 6: rollback, run reports, capability library
+// ---------------------------------------------------------------------------
+
+/** One recorded compensating call on a run (`protocol_runs.undo_json`). */
+export const ProtocolUndoStep = z.object({
+  step: z.string(),
+  tool: z.string(),
+  input: z.unknown(),
+  /** Set once rollback executed this entry. */
+  done: z.boolean().optional(),
+  ok: z.boolean().optional(),
+  summary: z.string().optional(),
+  at: z.number().optional(),
+});
+export type ProtocolUndoStep = z.infer<typeof ProtocolUndoStep>;
+
+/** `POST /api/protocols/runs/:id/rollback` response. */
+export const ProtocolRollbackResult = z.object({
+  runId: z.string(),
+  executed: z.number(),
+  failed: z.number(),
+  steps: z.array(ProtocolUndoStep),
+});
+export type ProtocolRollbackResult = z.infer<typeof ProtocolRollbackResult>;
+
+/** A built-in template from `protocols/library/*.json` (`GET /api/protocols/library`). */
+export const CapabilityTemplate = z.object({
+  id: z.string().regex(/^[a-z0-9-]+$/),
+  name: z.string().min(1),
+  goal: z.string().min(1),
+  params: z.array(z.object({ key: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/), label: z.string(), default: z.union([z.string(), z.number(), z.boolean()]).optional() })).default([]),
+  /** Definition with `{{params.<key>}}` placeholders (rendered at install). */
+  definition: z.unknown(),
+  trigger: z.unknown().optional(),
+  policy: ProtocolPolicy.default("ask"),
+  touches: z.array(z.string()).default([]),
+  riskSummary: z.string().default(""),
+  report: z.boolean().default(false),
+});
+export type CapabilityTemplate = z.infer<typeof CapabilityTemplate>;
+
+export const InstallCapabilityRequest = z.object({ params: z.record(z.union([z.string(), z.number(), z.boolean()])).optional() });
+export type InstallCapabilityRequest = z.infer<typeof InstallCapabilityRequest>;

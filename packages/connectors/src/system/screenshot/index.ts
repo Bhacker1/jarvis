@@ -8,6 +8,7 @@ import { runCmd, which } from "../../_util/sys-exec";
 import { formatBytes, tildify } from "../../_util/sys-paths";
 import { defineTool, errorResult } from "../../_util/sys-result";
 import { macStatus } from "../../_util/sys-apple";
+import { cgFrontWindow } from "../screen";
 
 const Input = z.object({
   target: z.enum(["screen", "window", "region"]).default("screen").describe("screen = all displays' main screen; window = the frontmost window (by id of the frontmost app); region = a rectangle given by x,y,width,height."),
@@ -20,7 +21,7 @@ const Input = z.object({
   quality: z.number().int().min(30).max(100).default(80).describe("JPEG quality for the returned image (default 80)."),
 });
 
-function shotsDir(dataDir: string): string {
+export function shotsDir(dataDir: string): string {
   const d = join(dataDir && dataDir.length ? dataDir : tmpdir(), "uploads", "screenshots");
   mkdirSync(d, { recursive: true });
   return d;
@@ -91,17 +92,35 @@ export const screenshotConnector: Connector = {
   },
 };
 
-/** Window id of the frontmost app's front window via System Events (needs Accessibility/Automation). */
+/** sips argv that downscales `png` to a JPEG whose longest side is ≤ maxDimension (pure; tested). */
+export function sipsArgs(png: string, out: string, maxDimension: number, quality: number): string[] {
+  return ["sips", "-s", "format", "jpeg", "-s", "formatOptions", String(quality), "-Z", String(maxDimension), png, "--out", out];
+}
+
+/** screencapture -x → PNG on disk + downscaled JPEG preview for the model. Shared by screenshot + screen connectors. */
+export async function captureScreen(opts: { dataDir: string; display?: number; windowId?: number; maxDimension: number; quality: number; signal?: AbortSignal; prefix?: string }): Promise<
+  { ok: true; png: string; size: number; previewBase64: string; mediaType: "image/jpeg" | "image/png"; previewBytes: number } | { ok: false; error: string }
+> {
+  const dir = shotsDir(opts.dataDir);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const png = join(dir, `${opts.prefix ?? "shot"}-${stamp}.png`);
+  const argv = ["screencapture", "-x", "-t", "png"];
+  if (opts.display) argv.push("-D", String(opts.display));
+  if (opts.windowId) argv.push("-l", String(opts.windowId));
+  argv.push(png);
+  const r = await runCmd(argv, { timeoutMs: 20_000, signal: opts.signal });
+  if (r.exitCode !== 0 || !existsSync(png)) return { ok: false, error: `screencapture failed (exit ${r.exitCode}): ${r.stderr.trim() || "no file produced"}` };
+  const jpg = join(dir, `${opts.prefix ?? "shot"}-${stamp}-preview.jpg`);
+  const s = await runCmd(sipsArgs(png, jpg, opts.maxDimension, opts.quality), { timeoutMs: 20_000 });
+  const previewPath = s.exitCode === 0 && existsSync(jpg) ? jpg : png;
+  const buf = Buffer.from(await Bun.file(previewPath).arrayBuffer());
+  return { ok: true, png, size: statSync(png).size, previewBase64: buf.toString("base64"), mediaType: previewPath.endsWith(".jpg") ? "image/jpeg" : "image/png", previewBytes: buf.byteLength };
+}
+
+/** Window id (CGWindowNumber) of the frontmost app's front window — System Events names the app, CoreGraphics gives the id. */
 async function frontmostWindowId(): Promise<number | null> {
-  const script = `tell application "System Events"
-  set frontApp to first application process whose frontmost is true
-  try
-    return id of front window of frontApp
-  on error
-    return ""
-  end try
-end tell`;
-  const r = await runCmd(["osascript", "-"], { timeoutMs: 8000, stdin: script });
-  const n = Number(r.stdout.trim());
-  return r.exitCode === 0 && Number.isFinite(n) && n > 0 ? n : null;
+  const r = await runCmd(["osascript", "-e", 'tell application "System Events" to return name of first application process whose frontmost is true'], { timeoutMs: 8000 });
+  const app = r.stdout.trim();
+  if (r.exitCode !== 0 || !app) return null;
+  return (await cgFrontWindow(app))?.id ?? null;
 }

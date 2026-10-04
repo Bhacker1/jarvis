@@ -228,6 +228,8 @@ export interface HeadlessChromeOptions {
   /** Profile dir, e.g. <dataDir>/chrome-profile. */
   userDataDir: string;
   idleMs?: number;
+  /** false → a visible window (so the owner can log in once); default true. */
+  headless?: boolean;
   log?: (level: "debug" | "info" | "warn" | "error", msg: string, extra?: Record<string, unknown>) => void;
 }
 
@@ -254,7 +256,7 @@ async function fetchVersion(port: number, timeoutMs = 1500): Promise<VersionInfo
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** JS snippet helpers evaluated in the page. `sel` is JSON-encoded by the caller. */
-const JS = {
+const BASE_JS = {
   text: (maxChars: number) => `(() => { const t = (document.body && document.body.innerText) || ''; return t.length > ${maxChars} ? t.slice(0, ${maxChars}) + '\\n…[text clipped]' : t; })()`,
   info: `(() => ({ url: location.href, title: document.title }))()`,
   rect: (sel: string) => `(() => {
@@ -279,6 +281,175 @@ const JS = {
     return { ok: true, tag: el.tagName.toLowerCase() };
   })()`,
 };
+
+
+// ---------------------------------------------------------------------------
+// Agent snapshot / act (refs are held in window.__jarvisRefs, rebuilt per snapshot)
+// ---------------------------------------------------------------------------
+export const SNAPSHOT_MAX = 150;
+export type ActAction = "click" | "type" | "select" | "check" | "hover" | "press";
+
+export interface SnapshotItem {
+  ref: string;
+  tag: string;
+  role?: string;
+  type?: string;
+  text?: string;
+  label?: string;
+  placeholder?: string;
+  value?: string;
+  href?: string;
+  checked?: boolean;
+  disabled?: boolean;
+  options?: string[];
+  /** Clicking/pressing Enter submits a form (submit button, or input inside a form). */
+  submit?: boolean;
+  /** Heading level for h1–h3 (salient, not interactive). */
+  heading?: number;
+}
+export interface RawSnapshot {
+  url: string;
+  title: string;
+  items: SnapshotItem[];
+  truncated: boolean;
+}
+export interface RefInfo extends SnapshotItem {
+  x: number;
+  y: number;
+}
+
+const SNAPSHOT_JS_LIB = `
+  const Q = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=option],[contenteditable=true],summary,h1,h2,h3';
+  const vis = (el) => { const r = el.getBoundingClientRect(); if (!r.width || !r.height) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+  const clip = (s, n) => { s = (s || '').replace(/\\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+  const labelOf = (el) => {
+    const aria = el.getAttribute('aria-label'); if (aria) return clip(aria, 80);
+    const lb = el.getAttribute('aria-labelledby'); if (lb) { const t = lb.split(/\\s+/).map(id => document.getElementById(id)?.innerText || '').join(' '); if (t.trim()) return clip(t, 80); }
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l) return clip(l.innerText, 80); }
+    const wrap = el.closest('label'); if (wrap) return clip(wrap.innerText, 80);
+    return clip(el.getAttribute('title') || el.getAttribute('name') || '', 80) || undefined;
+  };
+  const describe = (el) => {
+    const tag = el.tagName.toLowerCase(); const type = (el.getAttribute('type') || '').toLowerCase() || undefined;
+    const o = { tag };
+    const role = el.getAttribute('role'); if (role) o.role = role;
+    if (type) o.type = type;
+    if (/^h[1-3]$/.test(tag)) o.heading = Number(tag[1]);
+    const txt = clip(tag === 'select' ? '' : (el.innerText || el.textContent || el.getAttribute('alt') || ''), 100); if (txt) o.text = txt;
+    const lab = labelOf(el); if (lab && lab !== txt) o.label = lab;
+    const ph = el.getAttribute('placeholder'); if (ph) o.placeholder = clip(ph, 60);
+    if (tag === 'input' || tag === 'textarea') { if (type === 'password') { if (el.value) o.value = '••••'; } else if (type === 'checkbox' || type === 'radio') o.checked = !!el.checked; else if (el.value) o.value = clip(el.value, 60); }
+    if (role === 'checkbox' || role === 'switch') o.checked = el.getAttribute('aria-checked') === 'true';
+    if (tag === 'select') { o.options = [...el.options].slice(0, 12).map(x => clip(x.textContent, 40)); o.value = clip(el.options[el.selectedIndex]?.textContent || '', 40) || undefined; }
+    if (tag === 'a') { const h = el.getAttribute('href'); if (h && !h.startsWith('javascript:')) o.href = clip(el.href, 120); }
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') o.disabled = true;
+    const inForm = !!el.form || !!el.closest('form');
+    if ((tag === 'button' && (type || 'submit') === 'submit' && inForm) || (tag === 'input' && (type === 'submit' || type === 'image')) || (tag === 'input' && inForm && !/^(checkbox|radio|button|reset|file)$/.test(type || ''))) o.submit = true;
+    return o;
+  };
+`;
+
+/** JS snippets for the agent tools (all args pre-JSON-encoded). */
+const AGENT_JS = {
+  snapshot: (max: number) => `(() => { ${SNAPSHOT_JS_LIB}
+    const M = new Map(); window.__jarvisRefs = M; const items = []; let n = 0; let truncated = false;
+    for (const el of document.querySelectorAll(Q)) {
+      if (!vis(el)) continue;
+      if (items.length >= ${max}) { truncated = true; break; }
+      const ref = 'e' + (++n); M.set(ref, el); items.push({ ref, ...describe(el) });
+    }
+    return { url: location.href, title: document.title, items, truncated };
+  })()`,
+  describe: (ref: string) => `(() => { ${SNAPSHOT_JS_LIB}
+    const el = window.__jarvisRefs && window.__jarvisRefs.get(${ref});
+    if (!el || !el.isConnected) return { error: 'stale ref' };
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = el.getBoundingClientRect();
+    return { ref: ${ref}, ...describe(el), x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`,
+  focusRef: (ref: string, clear: boolean) => `(() => {
+    const el = window.__jarvisRefs && window.__jarvisRefs.get(${ref});
+    if (!el || !el.isConnected) return { error: 'stale ref — call browser_snapshot again' };
+    el.scrollIntoView({ block: 'center' }); el.focus();
+    if (${clear ? "true" : "false"}) {
+      if (el.isContentEditable) el.textContent = '';
+      else if ('value' in el && !/^(checkbox|radio|submit|button)$/.test(el.type || '')) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+      else return { error: 'element is not typeable (' + el.tagName.toLowerCase() + ')' };
+    }
+    return { ok: true };
+  })()`,
+  selectRef: (ref: string, want: string) => `(() => {
+    const el = window.__jarvisRefs && window.__jarvisRefs.get(${ref});
+    if (!el || !el.isConnected) return { error: 'stale ref — call browser_snapshot again' };
+    if (el.tagName !== 'SELECT') return { error: 'element is not a <select>' };
+    const w = ${want}.trim().toLowerCase();
+    const opt = [...el.options].find(o => o.value.toLowerCase() === w) || [...el.options].find(o => o.textContent.trim().toLowerCase() === w) || [...el.options].find(o => o.textContent.toLowerCase().includes(w));
+    if (!opt) return { error: 'no option matches "' + ${want} + '"; options: ' + [...el.options].map(o => o.textContent.trim()).slice(0, 20).join(' | ') };
+    el.value = opt.value; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { chosen: opt.textContent.trim() };
+  })()`,
+  checkRef: (ref: string, want: boolean) => `(() => {
+    const el = window.__jarvisRefs && window.__jarvisRefs.get(${ref});
+    if (!el || !el.isConnected) return { error: 'stale ref — call browser_snapshot again' };
+    const cur = 'checked' in el ? !!el.checked : el.getAttribute('aria-checked') === 'true';
+    if (cur !== ${want ? "true" : "false"}) el.click();
+    return { checked: 'checked' in el ? !!el.checked : el.getAttribute('aria-checked') === 'true' };
+  })()`,
+  exists: (text: string, sel: string) => `(() => {
+    const t = ${text}; const s = ${sel};
+    if (s && !document.querySelector(s)) return false;
+    if (t && !((document.body && document.body.innerText) || '').includes(t)) return false;
+    return true;
+  })()`,
+  scroll: (ref: string, dir: string) => `(() => {
+    const r = ${ref};
+    if (r) { const el = window.__jarvisRefs && window.__jarvisRefs.get(r); if (!el || !el.isConnected) return { error: 'stale ref — call browser_snapshot again' }; el.scrollIntoView({ block: 'center' }); }
+    else { const d = ${dir}; const h = innerHeight * 0.85; if (d === 'top') scrollTo(0, 0); else if (d === 'bottom') scrollTo(0, document.documentElement.scrollHeight); else scrollBy(0, d === 'up' ? -h : h); }
+    return { y: scrollY, max: Math.max(0, document.documentElement.scrollHeight - innerHeight) };
+  })()`,
+};
+const JS = { ...BASE_JS, ...AGENT_JS };
+
+/** Pure: compact one-line-per-element text for the model. */
+export function formatSnapshot(s: RawSnapshot, max = SNAPSHOT_MAX): string {
+  const lines: string[] = [`${s.title || "(no title)"}\n${s.url}`];
+  const items = s.items.slice(0, max);
+  for (const it of items) {
+    const kind = it.heading ? `h${it.heading}` : it.role ?? (it.tag === "input" ? `input:${it.type ?? "text"}` : it.tag);
+    const parts: string[] = [`${it.ref} [${kind}]`];
+    const title = it.text || it.label;
+    if (title) parts.push(`"${title}"`);
+    if (it.label && it.text && it.label !== it.text) parts.push(`label="${it.label}"`);
+    if (it.placeholder) parts.push(`placeholder="${it.placeholder}"`);
+    if (it.value !== undefined) parts.push(`value="${it.value}"`);
+    if (it.checked !== undefined) parts.push(it.checked ? "checked" : "unchecked");
+    if (it.options) parts.push(`options: ${it.options.join(" | ")}`);
+    if (it.href) parts.push(`→ ${it.href}`);
+    if (it.submit) parts.push("(submits form)");
+    if (it.disabled) parts.push("(disabled)");
+    lines.push(parts.join(" "));
+  }
+  if (!items.length) lines.push("(no interactive or salient elements visible)");
+  if (s.truncated || s.items.length > max) lines.push(`… more elements not shown (limit ${max}); scroll or use browser_get_text.`);
+  return lines.join("\n");
+}
+
+/** Pure: does this action amount to submitting a form (→ risk "send")? */
+export function isSubmitAction(action: ActAction, el: Pick<SnapshotItem, "submit" | "tag" | "type"> | null, submitFlag?: boolean): boolean {
+  if (submitFlag) return true;
+  if (!el) return false;
+  if (action === "press") return !!el.submit;
+  if (action === "click") return !!el.submit && !(el.tag === "input" && el.type !== "submit" && el.type !== "image");
+  return false;
+}
+
+/** Pure: find a snapshot item by label/text/placeholder (case-insensitive, prefers exact). */
+export function findByLabel(items: SnapshotItem[], label: string): SnapshotItem | undefined {
+  const w = label.trim().toLowerCase();
+  const fields = (it: SnapshotItem) => [it.label, it.placeholder, it.text, it.value].filter((x): x is string => !!x).map((x) => x.toLowerCase());
+  const editable = items.filter((it) => it.tag === "input" || it.tag === "textarea" || it.tag === "select" || it.role === "checkbox" || it.role === "switch");
+  return editable.find((it) => fields(it).includes(w)) ?? editable.find((it) => fields(it).some((f) => f.includes(w)));
+}
 
 export class HeadlessChrome {
   private proc: ReturnType<typeof Bun.spawn> | null = null;
@@ -332,7 +503,7 @@ export class HeadlessChrome {
       if (!chromePath) throw new CdpError("Google Chrome is not installed (looked in /Applications).");
       const argv = [
         chromePath,
-        "--headless=new",
+        ...(this.opts.headless === false ? [] : ["--headless=new"]),
         `--remote-debugging-port=${this.port}`,
         `--user-data-dir=${this.opts.userDataDir}`,
         "--no-first-run",
@@ -383,13 +554,21 @@ export class HeadlessChrome {
       }
     });
     this.conn = conn;
-    const { targetId } = await conn.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", width: 1280, height: 900 });
-    this.targetId = targetId;
-    const { sessionId } = await conn.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
-    this.sessionId = sessionId;
-    await conn.send("Page.enable", {}, sessionId);
-    await conn.send("Runtime.enable", {}, sessionId);
-    await conn.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId).catch(() => {});
+    try {
+      // Newer Chrome rejects width/height on createTarget unless newWindow is set; size comes from the emulation override below.
+      const { targetId } = await conn.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+      this.targetId = targetId;
+      const { sessionId } = await conn.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      this.sessionId = sessionId;
+      await conn.send("Page.enable", {}, sessionId);
+      await conn.send("Runtime.enable", {}, sessionId);
+      await conn.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId).catch(() => {});
+    } catch (e) {
+      // Never leave a half-started browser behind: the next ensure() must start clean.
+      this.disposeConnection();
+      if (!this.reused) this.killProcess();
+      throw e;
+    }
     this.touch();
   }
 
@@ -504,6 +683,125 @@ export class HeadlessChrome {
       await sleep(300);
     }
     this.touch();
+  }
+
+
+  /** Snapshot the live DOM: numbered refs (e1…) kept in a page-side map. */
+  async snapshot(max = SNAPSHOT_MAX): Promise<RawSnapshot> {
+    await this.ensure();
+    const r = await this.evaluate<RawSnapshot>(JS.snapshot(max));
+    this.touch();
+    return r ?? { url: "", title: "", items: [], truncated: false };
+  }
+
+  /** Describe the element behind a ref (null when the ref is stale). */
+  async describeRef(ref: string): Promise<RefInfo | null> {
+    const r = await this.evaluate<RefInfo | { error: string }>(JS.describe(JSON.stringify(ref)));
+    return r && !("error" in r) ? r : null;
+  }
+
+  /** Dispatch a real action on a ref. Returns a short description of what was done. */
+  async act(ref: string, action: ActAction, opts: { text?: string; submit?: boolean } = {}): Promise<string> {
+    await this.ensure();
+    const info = await this.describeRef(ref);
+    if (!info) throw new CdpError(`Ref ${ref} is stale or unknown — call browser_snapshot again.`);
+    const { conn, sid } = this.session();
+    const label = info.label || info.text || `<${info.tag}>`;
+    const mouse = async (type: string, extra: Json = {}) => conn.send("Input.dispatchMouseEvent", { type, x: info.x, y: info.y, ...extra }, sid);
+    const pressKey = async (key: string) => {
+      const map: Record<string, { code: string; vk: number; text?: string }> = {
+        Enter: { code: "Enter", vk: 13, text: "\r" }, Tab: { code: "Tab", vk: 9 }, Escape: { code: "Escape", vk: 27 }, Backspace: { code: "Backspace", vk: 8 },
+        ArrowDown: { code: "ArrowDown", vk: 40 }, ArrowUp: { code: "ArrowUp", vk: 38 }, ArrowLeft: { code: "ArrowLeft", vk: 37 }, ArrowRight: { code: "ArrowRight", vk: 39 }, " ": { code: "Space", vk: 32, text: " " },
+      };
+      const k = map[key];
+      if (!k) throw new CdpError(`Unsupported key "${key}" (use Enter, Tab, Escape, Backspace, Arrow*, Space)`);
+      const base = { key: key === " " ? " " : key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk };
+      const loadP = key === "Enter" ? conn.waitFor("Page.loadEventFired", { sessionId: sid, timeoutMs: 8000 }).catch(() => null) : Promise.resolve(null);
+      await conn.send("Input.dispatchKeyEvent", { type: k.text ? "keyDown" : "rawKeyDown", ...base, ...(k.text ? { text: k.text, unmodifiedText: k.text } : {}) }, sid);
+      await conn.send("Input.dispatchKeyEvent", { type: "keyUp", ...base }, sid);
+      await loadP;
+    };
+    let done: string;
+    switch (action) {
+      case "click": {
+        const loadP = conn.waitFor("Page.loadEventFired", { sessionId: sid, timeoutMs: 5000 }).catch(() => null);
+        await mouse("mouseMoved");
+        await mouse("mousePressed", { button: "left", clickCount: 1 });
+        await mouse("mouseReleased", { button: "left", clickCount: 1 });
+        await Promise.race([loadP, sleep(1200)]);
+        done = `Clicked ${ref} "${label}"`;
+        break;
+      }
+      case "hover":
+        await mouse("mouseMoved");
+        done = `Hovering ${ref} "${label}"`;
+        break;
+      case "type": {
+        const f = await this.evaluate<{ error?: string }>(JS.focusRef(JSON.stringify(ref), true));
+        if (f?.error) throw new CdpError(f.error);
+        await conn.send("Input.insertText", { text: opts.text ?? "" }, sid);
+        if (opts.submit) await pressKey("Enter");
+        done = `Typed ${(opts.text ?? "").length} chars into ${ref} "${label}"${opts.submit ? " and pressed Enter" : ""}`;
+        break;
+      }
+      case "select": {
+        const r = await this.evaluate<{ error?: string; chosen?: string }>(JS.selectRef(JSON.stringify(ref), JSON.stringify(opts.text ?? "")));
+        if (r?.error) throw new CdpError(r.error);
+        done = `Selected "${r?.chosen}" in ${ref} "${label}"`;
+        break;
+      }
+      case "check": {
+        const r = await this.evaluate<{ error?: string; checked?: boolean }>(JS.checkRef(JSON.stringify(ref), opts.text === "false" ? false : true));
+        if (r?.error) throw new CdpError(r.error);
+        done = `${r?.checked ? "Checked" : "Unchecked"} ${ref} "${label}"`;
+        break;
+      }
+      case "press": {
+        await this.evaluate(JS.focusRef(JSON.stringify(ref), false));
+        await pressKey(opts.text || "Enter");
+        done = `Pressed ${opts.text || "Enter"} on ${ref} "${label}"`;
+        break;
+      }
+      default:
+        throw new CdpError(`Unknown action ${String(action)}`);
+    }
+    await sleep(250);
+    this.touch();
+    return done;
+  }
+
+  /** Poll until text/selector appears (or just wait ms). Returns true when the condition was met. */
+  async waitFor(cond: { text?: string; selector?: string; ms?: number }): Promise<boolean> {
+    await this.ensure();
+    const deadline = Date.now() + Math.min(Math.max(cond.ms ?? 10_000, 50), 30_000);
+    if (!cond.text && !cond.selector) {
+      await sleep(deadline - Date.now());
+      return true;
+    }
+    const expr = JS.exists(JSON.stringify(cond.text ?? ""), JSON.stringify(cond.selector ?? ""));
+    while (Date.now() < deadline) {
+      if (await this.evaluate<boolean>(expr).catch(() => false)) return true;
+      await sleep(300);
+    }
+    return false;
+  }
+
+  async back(): Promise<PageInfo> {
+    await this.ensure();
+    const { conn, sid } = this.session();
+    const loadP = conn.waitFor("Page.loadEventFired", { sessionId: sid, timeoutMs: 8000 }).catch(() => null);
+    await this.evaluate("setTimeout(() => history.back(), 0); true").catch(() => {}); // evaluate must not race the navigation
+    await Promise.race([loadP, sleep(3000)]);
+    await sleep(300);
+    return this.info();
+  }
+
+  async scroll(opts: { direction?: "up" | "down" | "top" | "bottom"; ref?: string }): Promise<string> {
+    await this.ensure();
+    const r = await this.evaluate<{ error?: string; y: number; max: number }>(JS.scroll(JSON.stringify(opts.ref ?? ""), JSON.stringify(opts.direction ?? "down")));
+    if (r?.error) throw new CdpError(r.error);
+    this.touch();
+    return `Scrolled to y=${Math.round(r.y)} of ${Math.round(r.max)}`;
   }
 
   private disposeConnection(): void {

@@ -23,6 +23,7 @@ export {
   flattenToolResult,
   isRunning,
   resolveStepInput,
+  rollbackRun,
   runProtocol,
   setAgentTurnForTests,
   setExecutorForTests,
@@ -44,6 +45,9 @@ export {
   tick,
   wallClockIn,
 } from "./scheduler";
+export { LIBRARY_DIR, getCapability, installCapability, listCapabilities, loadLibrary, parseTemplate, renderParams, renderTemplate, resolveParams } from "./library";
+export { REPORT_MAX_WORDS, clampWords, composeReport, composeReportFallback, finishReport } from "./report";
+export { announceDraft } from "./debrief";
 export { ProtocolValidationError, describeTrigger, normalizeDefinition, normalizeTrigger, parseDefinition, parseTrigger } from "./normalize";
 export {
   DEFAULT_SCRIPT_TIMEOUT_MS,

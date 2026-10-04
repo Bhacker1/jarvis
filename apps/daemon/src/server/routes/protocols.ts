@@ -3,7 +3,7 @@
 // normalising model-friendly aliases); run progress on WS global `protocol_run`.
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { ProtocolPolicy, ProtocolRunStatus, ProtocolStatus, type Protocol } from "@jarvis/shared";
+import { InstallCapabilityRequest, ProtocolPolicy, ProtocolRunStatus, ProtocolStatus, type Protocol } from "@jarvis/shared";
 import * as mk2 from "../../db/repo-mk2";
 import { hostLog } from "../../core/host";
 import { hub } from "../ws";
@@ -15,9 +15,13 @@ import {
   activeRunFor,
   cancelRun,
   dryRun,
+  getCapability,
+  installCapability,
+  listCapabilities,
   parseDefinition,
   parseTrigger,
   removeScriptDir,
+  rollbackRun,
   startRun,
   waitForRun,
 } from "../../protocols";
@@ -39,6 +43,7 @@ const CreateBody = z
     policy: ProtocolPolicy.default("ask"),
     status: ProtocolStatus.default("draft"),
     createdBy: z.enum(["agent", "user"]).default("user"),
+    report: z.boolean().default(false),
   })
   .strict();
 
@@ -50,6 +55,7 @@ const PatchBody = z
     definition: z.unknown().optional(),
     trigger: z.unknown().optional(),
     policy: ProtocolPolicy.optional(),
+    report: z.boolean().optional(),
   })
   .strict();
 
@@ -133,6 +139,41 @@ r.post("/runs/:runId/cancel", async (c) => {
   return c.json({ ok: true, run: settled ?? mk2.getProtocolRun(runId) });
 });
 
+// POST /runs/:runId/rollback → ProtocolRollbackResult (replays the recorded undo plan)
+r.post("/runs/:runId/rollback", async (c) => {
+  try {
+    const res = await rollbackRun(c.req.param("runId"));
+    return c.json(res, res.failed ? 207 : 200);
+  } catch (e) {
+    return errorResponse(c, e) ?? c.json({ error: (e as Error).message }, 500);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// capability library (registered before /:id)
+// ---------------------------------------------------------------------------
+
+// GET /library → CapabilityTemplate[]
+r.get("/library", (c) => c.json(listCapabilities()));
+
+// POST /library/:id/install {params?} → 201 {protocol, touches, riskSummary}
+r.post("/library/:id/install", async (c) => {
+  const id = c.req.param("id");
+  if (!getCapability(id)) return c.json({ error: `no capability template "${id}"` }, 404);
+  const raw = await readJson(c);
+  if (!raw) return c.json({ error: "body must be a JSON object" }, 400);
+  const parsed = InstallCapabilityRequest.safeParse(raw);
+  if (!parsed.success) return c.json({ error: "invalid body", issues: issues(parsed.error) }, 400);
+  try {
+    const res = installCapability(id, { params: parsed.data.params, createdBy: "user" });
+    hostLog(SCOPE, "info", `capability "${id}" installed via API → ${res.protocol.id}`);
+    hub.global("protocol_status", { protocol: res.protocol });
+    return c.json({ ...res, protocol: withRunning(res.protocol) }, 201);
+  } catch (e) {
+    return errorResponse(c, e) ?? c.json({ error: (e as Error).message }, 500);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // protocols
 // ---------------------------------------------------------------------------
@@ -157,7 +198,7 @@ r.post("/", async (c) => {
     const definition = parseDefinition(b.definition, b.kind);
     const trigger = parseTrigger(b.trigger);
     if (b.kind && b.kind !== definition.kind) return c.json({ error: `kind "${b.kind}" does not match definition.kind "${definition.kind}"` }, 400);
-    const protocol = mk2.createProtocol({ name: b.name, goal: b.goal, definition, trigger, policy: b.policy, status: b.status, createdBy: b.createdBy });
+    const protocol = mk2.createProtocol({ name: b.name, goal: b.goal, definition, trigger, policy: b.policy, status: b.status, createdBy: b.createdBy, report: b.report });
     hostLog(SCOPE, "info", `protocol created via API: "${protocol.name}" (${protocol.status})`);
     hub.global("protocol_status", { protocol });
     return c.json(withRunning(protocol), 201);
@@ -190,6 +231,7 @@ r.patch("/:id", async (c) => {
     if (b.name !== undefined) patch.name = b.name;
     if (b.goal !== undefined) patch.goal = b.goal;
     if (b.policy !== undefined) patch.policy = b.policy;
+    if (b.report !== undefined) patch.report = b.report;
     if (b.trigger !== undefined) patch.trigger = parseTrigger(b.trigger);
     if (b.definition !== undefined) {
       const def = parseDefinition(b.definition, b.kind ?? existing.kind);

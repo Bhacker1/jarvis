@@ -1,0 +1,23 @@
+{
+  "id": "morning-inbox-triage",
+  "name": "Morning inbox triage",
+  "goal": "Each weekday morning, read unread mail, summarise what matters and draft (never send) replies for anything that needs one.",
+  "params": [
+    { "key": "query", "label": "Gmail search", "default": "is:unread newer_than:1d -category:promotions" },
+    { "key": "max", "label": "Max messages", "default": 20 },
+    { "key": "cron", "label": "Schedule (cron)", "default": "0 7 * * 1-5" }
+  ],
+  "definition": {
+    "kind": "toolchain",
+    "steps": [
+      { "id": "fetch", "tool": "gmail_search", "input": { "q": "{{params.query}}", "max": "{{params.max}}" }, "note": "Unread mail since yesterday" },
+      { "id": "triage", "agent": { "goal": "From the search results, group the messages into needs-reply / FYI / ignore. For each needs-reply message call gmail_draft with a short, courteous reply (drafts only — never gmail_send). Finish with a 5-line summary: counts per group and the subjects that need the user's attention.", "maxIterations": 10 }, "note": "Summarise + draft replies as drafts" },
+      { "id": "tell", "tool": "notify", "input": { "text": "Inbox triage: {{steps.triage.output}}", "urgency": "normal" } }
+    ]
+  },
+  "trigger": { "type": "cron", "expr": "{{params.cron}}" },
+  "policy": "ask",
+  "touches": ["Gmail (read + drafts)", "notifications"],
+  "riskSummary": "Only reads mail and writes drafts; nothing is sent. Drafts can be deleted in Gmail.",
+  "report": true
+}

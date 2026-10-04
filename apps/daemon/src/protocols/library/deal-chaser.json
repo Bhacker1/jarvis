@@ -1,0 +1,22 @@
+{
+  "id": "deal-chaser",
+  "name": "Deal chaser",
+  "goal": "Find CRM deals that have gone quiet for more than N days, draft a follow-up for each and notify the user.",
+  "params": [
+    { "key": "staleDays", "label": "Stale after (days)", "default": 7 },
+    { "key": "cron", "label": "Schedule (cron)", "default": "0 9 * * 1" }
+  ],
+  "definition": {
+    "kind": "toolchain",
+    "steps": [
+      { "id": "deals", "tool": "list_deals", "input": { "stage": "open", "limit": 100 }, "note": "Open deals" },
+      { "id": "chase", "agent": { "goal": "From the deals listed, pick those whose last update is older than {{params.staleDays}} days (today is {{now}}). For each, draft a short follow-up email with gmail_draft to the deal's contact (drafts only, never send) and update_deal with a note 'follow-up drafted {{now}}'. Reply with one line per stale deal: name, days stale, draft subject.", "maxIterations": 10 }, "note": "Draft follow-ups" },
+      { "id": "tell", "tool": "notify", "input": { "text": "Deal chaser: {{steps.chase.output}}", "urgency": "normal" } }
+    ]
+  },
+  "trigger": { "type": "cron", "expr": "{{params.cron}}" },
+  "policy": "ask",
+  "touches": ["CRM deals (notes)", "Gmail drafts", "notifications"],
+  "riskSummary": "Adds notes to deals and writes email drafts; nothing is sent. Drafts can be deleted; notes are visible in the deal history.",
+  "report": true
+}

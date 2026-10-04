@@ -35,6 +35,8 @@ import type {
   Protocol,
   ProtocolRun,
   ProtocolDryRun,
+  ProtocolRollbackResult,
+  CapabilityTemplate,
   ProtocolStatus,
   CreateProtocolRequest,
   UpdateProtocolRequest,
@@ -322,6 +324,14 @@ export const api = {
   protocolRun: (runId: string) => http<ProtocolRun>(`/api/protocols/runs/${encodeURIComponent(runId)}`),
   cancelProtocolRun: (runId: string) =>
     http<{ ok: boolean }>(`/api/protocols/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" }),
+  rollbackProtocolRun: (runId: string) =>
+    http<ProtocolRollbackResult>(`/api/protocols/runs/${encodeURIComponent(runId)}/rollback`, { method: "POST" }),
+  capabilityLibrary: () => http<CapabilityTemplate[]>("/api/protocols/library"),
+  installCapability: (id: string, params?: Record<string, string | number | boolean>) =>
+    http<{ protocol: Protocol; touches: string[]; riskSummary: string }>(`/api/protocols/library/${encodeURIComponent(id)}/install`, {
+      method: "POST",
+      body: JSON.stringify({ params }),
+    }),
 
   // ---- /api/connectors ----------------------------------------------------
   connectors: () => http<{ connectors: ConnectorInfoFull[] }>("/api/connectors"),
@@ -799,4 +809,73 @@ export interface MemoryContextPreview {
   memories: { subject: string; content: string }[];
   knowledge: { source: string; sourceRef: string; title: string; snippet: string }[];
   chars: number;
+}
+
+// ---------------------------------------------------------------------------
+// Camera attachments (roadmap 5 — eyes): client-side downscale to ≤ maxPx JPEG under maxBytes.
+// ---------------------------------------------------------------------------
+export interface DownscaledImage {
+  mediaType: "image/jpeg";
+  dataBase64: string;
+  /** data: URL for a thumbnail chip. */
+  preview: string;
+  width: number;
+  height: number;
+}
+
+/** Pure: target size for an image so its longest side is ≤ maxPx (never upscales). */
+export function fitWithin(width: number, height: number, maxPx: number): { width: number; height: number } {
+  const scale = Math.min(1, maxPx / Math.max(width, height, 1));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+/** Approximate decoded byte size of a base64 payload (pure). */
+export function base64Bytes(b64: string): number {
+  const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - pad;
+}
+
+function loadImageElement(file: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Could not decode the image."));
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Downscale a camera photo (File/Blob or a <video>/<canvas> source) to a JPEG with longest side ≤ maxPx
+ * (default 1280) and ≤ maxBytes (default 400 KB), stepping quality down and halving once if needed.
+ */
+export async function downscaleImage(src: Blob | HTMLVideoElement | HTMLCanvasElement, opts: { maxPx?: number; maxBytes?: number } = {}): Promise<DownscaledImage> {
+  const maxPx = opts.maxPx ?? 1280;
+  const maxBytes = opts.maxBytes ?? 400_000;
+  const source: CanvasImageSource = src instanceof Blob ? await loadImageElement(src) : src;
+  const sw = src instanceof HTMLVideoElement ? src.videoWidth : (source as HTMLImageElement | HTMLCanvasElement).width;
+  const sh = src instanceof HTMLVideoElement ? src.videoHeight : (source as HTMLImageElement | HTMLCanvasElement).height;
+  let { width, height } = fitWithin(sw, sh, maxPx);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const g = canvas.getContext("2d");
+    if (!g) throw new Error("Canvas is not available.");
+    g.drawImage(source, 0, 0, width, height);
+    for (const q of [0.82, 0.7, 0.58, 0.45]) {
+      const preview = canvas.toDataURL("image/jpeg", q);
+      const dataBase64 = preview.slice(preview.indexOf(",") + 1);
+      if (base64Bytes(dataBase64) <= maxBytes || (attempt === 1 && q === 0.45)) return { mediaType: "image/jpeg", dataBase64, preview, width, height };
+    }
+    width = Math.max(1, Math.round(width / 2));
+    height = Math.max(1, Math.round(height / 2));
+  }
+  throw new Error("unreachable");
 }

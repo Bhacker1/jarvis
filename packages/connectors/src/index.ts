@@ -11,6 +11,7 @@ import { productivityConnectors } from "./productivity";
 import { commsConnectors } from "./comms";
 import { businessConnectors } from "./business";
 import { healthConnectors } from "./health";
+import { customConnectors } from "./custom";
 
 export {
   systemConnectors,
@@ -24,6 +25,7 @@ export {
   commsConnectors,
   businessConnectors,
   healthConnectors,
+  customConnectors,
 };
 
 /** Every package connector (host connectors live in the daemon). */
@@ -39,6 +41,7 @@ export const allConnectors: Connector[] = [
   ...commsConnectors,
   ...businessConnectors,
   ...healthConnectors,
+  ...customConnectors,
 ];
 
 export * from "./channels";

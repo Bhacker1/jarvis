@@ -6,7 +6,8 @@
 // ready connector's event sources, and broadcasts `connector_status` changes.
 import type { Connector, ConnectorContext, ConnectorStatus, EventSource, PolicyDecision, SelfTestResult, Tool } from "@jarvis/core";
 import { ConnectorRegistry, DuplicateConnectorError, ToolRegistry, isPolicyDecision } from "@jarvis/core";
-import { SPOTIFY_REDIRECT_URI, allConnectors, closeBrowser } from "@jarvis/connectors";
+import path from "node:path";
+import { SPOTIFY_REDIRECT_URI, allConnectors, closeBrowser, customConnectors } from "@jarvis/connectors";
 import type { ConnectorCategorySummary, ConnectorInfoFull, McpServerInfo, McpTestResult, OAuthConnectorStatus } from "@jarvis/shared";
 import { bus } from "../core/bus";
 import { getSecretSafe, hostLog, makeConnectorContext, setConnectorStatsGetter, trackedSetInterval } from "../core/host";
@@ -17,6 +18,7 @@ import { setSecret } from "../secrets";
 import { MK2_SETTING_DEFAULTS } from "../server/routes/settings";
 import { hub } from "../server/ws";
 import { createConnectorsMetaConnector, createMcpMetaConnector, staticHostConnectors } from "./host";
+import { createBuilderConnector } from "./host/builder";
 import { buildConnectorInfo, categorySummaries, requirementConfigured, scrubDetail, type EventSourceRow, type InfoDeps } from "./info";
 import * as mcp from "./mcp";
 
@@ -396,6 +398,8 @@ export async function startConnectors(opts: StartConnectorsOptions = {}): Promis
   for (const c of staticHostConnectors) registerSafely(c, "host");
   registerSafely(createConnectorsMetaConnector({ listConnectorInfo, getConnectorInfo, testConnector }), "host");
   registerSafely(createMcpMetaConnector({ listServers: listMcpServerInfos, addServer: addMcpServer, removeServer: removeMcpServerByRef }), "host");
+  registerSafely(createBuilderConnector({ reload: reloadCustomConnectors }), "host");
+  customIds = new Set((opts.packageConnectors ? [] : customConnectors).map((c) => c.id));
   if (opts.siblingModules !== false) await registerSiblingConnectors();
 
   activateEveryone();
@@ -785,4 +789,61 @@ export async function refreshRuntimeConnectorStatus(id: string): Promise<Connect
 /** Is a tool name taken on the hub (local, MCP or another node's)? False before boot. */
 export function hasTool(name: string): boolean {
   return toolRegistry?.has(name) ?? false;
+}
+
+// ---------------------------------------------------------------------------
+// owner-built ("custom") connectors: hot reload (roadmap 6d)
+// ---------------------------------------------------------------------------
+
+/** Ids of the custom connectors currently registered (seeded from the static import at boot). */
+let customIds = new Set<string>();
+let reloadSeq = 0;
+export const CUSTOM_CONNECTORS_MODULE = path.resolve(import.meta.dir, "../../../../packages/connectors/src/custom/index.ts");
+
+function isConnectorLike(c: unknown): c is Connector {
+  const x = c as Partial<Connector> | null;
+  return !!x && typeof x.id === "string" && typeof x.name === "string" && typeof x.tools === "function" && typeof x.status === "function";
+}
+
+/**
+ * Re-import packages/connectors/src/custom/index.ts (cache-busting query so bun
+ * re-evaluates it and its ./<name> modules), unregister the previous custom
+ * connectors and register the new set; statuses are refreshed on registration.
+ */
+export async function reloadCustomConnectors(opts: { modulePath?: string } = {}): Promise<{ registered: string[]; removed: string[]; tools: number }> {
+  regs(); // throws NotStartedError before boot
+  const file = opts.modulePath ?? CUSTOM_CONNECTORS_MODULE;
+  // Date.now() alone can repeat within one millisecond (two reloads back to back) and hand back the cached module.
+  const mod = (await import(`${file}?reload=${Date.now()}-${++reloadSeq}`)) as { customConnectors?: unknown; default?: unknown };
+  const raw = Array.isArray(mod.customConnectors) ? mod.customConnectors : Array.isArray(mod.default) ? mod.default : null;
+  if (!raw) throw new Error(`${file} does not export customConnectors[]`);
+  const next = raw.filter(isConnectorLike);
+  const removed: string[] = [];
+  for (const id of customIds) {
+    if (await unregisterRuntimeConnector(id, { quiet: true })) removed.push(id);
+  }
+  customIds = new Set();
+  const registered: string[] = [];
+  const toolsBefore = regs().tools.list().length;
+  for (const c of next) {
+    try {
+      await registerRuntimeConnector(c);
+      customIds.add(c.id);
+      registered.push(c.id);
+    } catch (e) {
+      hostLog(SCOPE, "error", `custom connector ${c.id} failed to register`, { error: e });
+    }
+  }
+  const tools = Math.max(0, regs().tools.list().length - toolsBefore);
+  hostLog(SCOPE, "info", `custom connectors reloaded: ${registered.length} registered, ${removed.length} removed`);
+  try {
+    hub.global("connectors_reloaded", { registered, removed });
+  } catch {
+    /* ignore */
+  }
+  return { registered, removed, tools };
+}
+
+export function customConnectorIds(): string[] {
+  return [...customIds];
 }

@@ -1,0 +1,23 @@
+{
+  "id": "watch-competitor",
+  "name": "Watch a competitor page",
+  "goal": "Watch a competitor's page; when it changes, summarise what changed and notify the user.",
+  "params": [
+    { "key": "url", "label": "Page URL", "default": "https://example.com/pricing" },
+    { "key": "name", "label": "Friendly name", "default": "Competitor pricing" },
+    { "key": "selector", "label": "CSS selector (optional)", "default": "main" }
+  ],
+  "definition": {
+    "kind": "toolchain",
+    "steps": [
+      { "id": "watch", "tool": "create_watch", "input": { "url": "{{params.url}}", "kind": "web_change", "cssSelector": "{{params.selector}}", "name": "{{params.name}}" }, "undo": { "tool": "delete_watch", "input": { "id": "{{params.name}}" } }, "note": "Creates the watch (re-runs refresh the baseline); rollback deletes it" },
+      { "id": "summarise", "agent": { "goal": "If the triggering event is a watch.changed event for {{params.name}}, compare event.data.before and event.data.after and summarise the change in 3 lines (what changed, why it might matter, suggested response). If there is no change event, reply 'Watch active, no change yet.'", "maxIterations": 2 } },
+      { "id": "tell", "tool": "notify", "input": { "text": "{{params.name}}: {{steps.summarise.output}}", "urgency": "normal" } }
+    ]
+  },
+  "trigger": { "type": "event", "eventType": "watch.changed" },
+  "policy": "auto",
+  "touches": ["web page (GET every 30 min)", "watch list", "notifications"],
+  "riskSummary": "Read-only on the web; adds one entry to the watch list, which rollback (delete_watch) removes.",
+  "report": true
+}

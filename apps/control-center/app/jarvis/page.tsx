@@ -13,6 +13,7 @@ import {
   Trash2,
   Square,
   ImagePlus,
+  Camera,
   X,
   Check,
   AlertTriangle,
@@ -33,7 +34,7 @@ import {
   type JobEvent,
   type Approval,
 } from "@jarvis/shared";
-import { api } from "@/lib/api";
+import { api, downscaleImage } from "@/lib/api";
 import { useChannelEvents, useGlobalEvents, unwrapApproval } from "@/lib/ws";
 import {
   speechInputSupported,
@@ -114,6 +115,43 @@ export default function JarvisPage() {
   const endRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  // Camera (roadmap 5 — eyes): phones use the native capture input; desktops snapshot getUserMedia.
+  const camInputRef = useRef<HTMLInputElement>(null);
+  const camVideoRef = useRef<HTMLVideoElement>(null);
+  const [camStream, setCamStream] = useState<MediaStream | null>(null);
+  useEffect(() => {
+    const v = camVideoRef.current;
+    if (v && camStream) v.srcObject = camStream;
+    return () => {
+      if (camStream) camStream.getTracks().forEach((t) => t.stop());
+    };
+  }, [camStream]);
+
+  async function attachPhoto(src: Blob | HTMLVideoElement) {
+    try {
+      const im = await downscaleImage(src, { maxPx: 1280, maxBytes: 400_000 });
+      setImages((prev) => (prev.length >= 4 ? prev : [...prev, { mediaType: im.mediaType, dataBase64: im.dataBase64, preview: im.preview }]));
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Could not process the photo.");
+    }
+  }
+  async function openCamera() {
+    const phone = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+    if (phone || !navigator.mediaDevices?.getUserMedia) {
+      camInputRef.current?.click();
+      return;
+    }
+    try {
+      setCamStream(await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } }, audio: false }));
+    } catch {
+      camInputRef.current?.click(); // no camera / denied → file picker
+    }
+  }
+  async function snapCamera() {
+    const v = camVideoRef.current;
+    if (v && v.videoWidth) await attachPhoto(v);
+    setCamStream(null);
+  }
   const autoSentRef = useRef(false);
   const spokenRef = useRef<string | null>(null);
 
@@ -502,6 +540,19 @@ export default function JarvisPage() {
   return (
     <div className="mx-auto flex h-[calc(100dvh-11rem)] max-w-6xl gap-5 md:h-[calc(100dvh-7.5rem)]">
       <CallSheet initialCallId={incomingCallId} />
+      {camStream && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4" role="dialog" aria-label="Camera">
+          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-zinc-900 p-3">
+            <video ref={camVideoRef} autoPlay playsInline muted className="aspect-video w-full rounded-xl bg-black object-cover" />
+            <div className="mt-3 flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setCamStream(null)}>Cancel</Button>
+              <Button onClick={() => void snapCamera()} title="Capture">
+                <Camera size={16} /> Capture
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Conversation list — desktop */}
       <aside className="hidden w-60 shrink-0 flex-col lg:flex">
         <div className="mb-3 flex items-center justify-between px-1">
@@ -780,6 +831,21 @@ export default function JarvisPage() {
                 }}
               />
             </label>
+            <button type="button" onClick={openCamera} title="Take a photo" aria-label="Take a photo" className="inline-flex shrink-0 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm text-zinc-200 hover:bg-white/10">
+              <Camera size={16} />
+            </button>
+            <input
+              ref={camInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void attachPhoto(f);
+                e.target.value = "";
+              }}
+            />
             <textarea
               ref={taRef}
               value={input}
@@ -812,7 +878,7 @@ export default function JarvisPage() {
             )}
           </div>
           <div className="mt-1.5 hidden text-[10px] text-zinc-600 sm:block">
-            Enter to send · Shift+Enter for a new line · paste an image to attach
+            Enter to send · Shift+Enter for a new line · paste an image or take a photo to attach
           </div>
         </div>
       </section>

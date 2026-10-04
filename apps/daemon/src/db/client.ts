@@ -185,6 +185,7 @@ export function ensureSchema() {
     );
   `);
   ensureMk2Schema();
+  ensureMk2Columns();
 }
 
 /**
@@ -512,3 +513,18 @@ function ensureKnowledgeFts() {
 }
 
 export const db = drizzle(sqlite, { schema });
+
+/**
+ * Columns added after the Mark II tables shipped (append-only; raw SQL because
+ * schema.ts is frozen for these): protocol_runs.undo_json / report_text and
+ * protocols.report (roadmap 6 — rollback + run reports). Idempotent on every boot.
+ */
+function ensureMk2Columns() {
+  const addColumn = (table: string, column: string, ddl: string) => {
+    const cols = sqlite.query(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === column)) sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  };
+  addColumn("protocol_runs", "undo_json", "TEXT");
+  addColumn("protocol_runs", "report_text", "TEXT");
+  addColumn("protocols", "report", "INTEGER NOT NULL DEFAULT 0");
+}

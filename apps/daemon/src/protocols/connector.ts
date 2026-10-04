@@ -5,12 +5,12 @@ import type { Connector, Tool, ToolContext, ToolResult } from "@jarvis/core";
 import { z } from "zod/v4";
 import type { Protocol, ProtocolRun } from "@jarvis/shared";
 import * as mk2 from "../db/repo-mk2";
-import { bus } from "../core/bus";
 import { hostLog } from "../core/host";
 import { hub } from "../server/ws";
-import * as agentMod from "../agent";
 import { ProtocolValidationError, describeTrigger, parseDefinition, parseTrigger } from "./normalize";
-import { ProtocolBusyError, ProtocolNotFoundError, ProtocolStateError, activeRunFor, startRun, waitForRun } from "./runner";
+import { ProtocolBusyError, ProtocolNotFoundError, ProtocolStateError, activeRunFor, rollbackRun, startRun, waitForRun } from "./runner";
+import { announceDraft } from "./debrief";
+import { installCapability, listCapabilities } from "./library";
 
 const SCOPE = "protocols";
 /** How long run_protocol waits before handing back a "still running" result. */
@@ -47,6 +47,10 @@ const ToolchainStepInput = z.object({
   agent: z.object({ goal: z.string().min(1), maxIterations: z.number().int().min(1).max(10).optional() }).optional().describe("Agent step: a bounded sub-turn pursuing this goal instead of a single tool."),
   onError: z.enum(["stop", "continue"]).optional().describe("stop (default) aborts the run; continue skips to the next step."),
   note: z.string().optional().describe("One line shown on the debrief card."),
+  undo: z
+    .object({ tool: z.string().min(1), input: z.record(z.string(), z.unknown()).optional() })
+    .optional()
+    .describe("Compensating tool call recorded after this step succeeds (rollback_protocol_run replays them newest-first). Input may use {{output}} = this step's output, plus the usual scope."),
 });
 
 const DefinitionInput = z
@@ -70,7 +74,15 @@ const ProposeInput = z.object({
   policy: Policy.describe("ask = each run's gated tools need approval; auto = run unattended (tools whose policy is 'ask' still ask)."),
   touches: z.array(z.string()).max(30).describe("What it reads or changes: accounts, files, apps, people. Shown on the debrief."),
   risk_summary: z.string().min(1).max(1000).describe("Plain-language risk: what could go wrong and what is reversible."),
+  report: z.boolean().optional().describe("Compose and deliver a ≤ 60-word report after every run (default false)."),
 });
+
+const InstallInput = z.object({
+  id: z.string().min(1).describe("Template id from list_capabilities, e.g. 'daily-brief'."),
+  params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional().describe("Template params ({key: value}); omitted keys take the template default."),
+});
+
+const RollbackInput = z.object({ runId: z.string().min(1).describe("Run id (from get_protocol_runs).") });
 
 const RunInput = z.object({
   idOrName: z.string().min(1).describe("Protocol id or its exact name (case-insensitive)."),
@@ -149,6 +161,8 @@ function runSummary(r: ProtocolRun) {
     durationMs: r.startedAt && r.finishedAt ? r.finishedAt - r.startedAt : null,
     output: r.outputText ? r.outputText.slice(0, 4_000) : null,
     error: r.error,
+    report: r.reportText,
+    undoSteps: r.undoPlan?.length ?? 0,
     logTail: r.log.slice(-8).map((l) => `${l.level}${l.step ? ` [${l.step}]` : ""}: ${l.message}`),
   };
 }
@@ -210,22 +224,10 @@ const proposeTool: Tool<z.infer<typeof ProposeInput>> = {
         policy: input.policy,
         status: "draft",
         createdBy: "agent",
+        report: input.report ?? false,
       });
       const conversationId = ctx.actor.kind === "agent" ? ctx.actor.conversationId : undefined;
-      bus.emit("protocol_debrief", { protocolId: protocol.id, conversationId });
-      try {
-        hub.global("protocol_debrief", { protocol, touches, riskSummary: input.risk_summary, conversationId: conversationId ?? null });
-      } catch (e) {
-        ctx.log("warn", "debrief broadcast failed", { error: e });
-      }
-      if (conversationId) {
-        try {
-          const publish = (agentMod as Record<string, unknown>).publishTurnEvent as ((cid: string, ev: { type: "protocol_debrief"; protocolId: string }) => void) | undefined;
-          publish?.(conversationId, { type: "protocol_debrief", protocolId: protocol.id });
-        } catch (e) {
-          ctx.log("warn", "could not publish protocol_debrief turn event", { error: e });
-        }
-      }
+      announceDraft(protocol, touches, input.risk_summary, conversationId);
       hostLog(SCOPE, "info", `protocol drafted: "${protocol.name}" (${protocol.id})`);
       const brief = debriefText(protocol, touches, input.risk_summary);
       return text(
@@ -369,6 +371,63 @@ const runsTool: Tool<z.infer<typeof RunsInput>> = {
   },
 };
 
+const listCapabilitiesTool: Tool<Record<string, never>> = {
+  name: "list_capabilities",
+  description: "List the built-in capability library: ready-made protocol templates (inbox triage, deal chaser, deploy-and-monitor, weekly review, competitor watch, daily brief) with their params. Install one with install_capability.",
+  inputSchema: z.object({}),
+  risk: "read",
+  async run() {
+    const list = listCapabilities().map((t) => ({ id: t.id, name: t.name, goal: t.goal, params: t.params, trigger: describeTrigger(parseTriggerSafe(t.trigger)), policy: t.policy, touches: t.touches, riskSummary: t.riskSummary, report: t.report }));
+    return json(list, `${list.length} template(s)`);
+  },
+};
+
+function parseTriggerSafe(raw: unknown) {
+  try {
+    return parseTrigger(raw);
+  } catch {
+    return { type: "manual" as const };
+  }
+}
+
+const installTool: Tool<z.infer<typeof InstallInput>> = {
+  name: "install_capability",
+  description: "Install a capability template as a DRAFT protocol (same debrief flow as propose_protocol). Returns the debrief; present it and ask the user to approve & activate, run once, edit or discard. Nothing runs until they say so.",
+  inputSchema: InstallInput,
+  risk: "write",
+  async run(ctx: ToolContext, input) {
+    try {
+      const conversationId = ctx.actor.kind === "agent" ? ctx.actor.conversationId : undefined;
+      const { protocol, touches, riskSummary } = installCapability(input.id, { params: input.params, createdBy: "agent", conversationId });
+      const brief = debriefText(protocol, touches, riskSummary);
+      return text(
+        `${brief}\n\nThe UI is showing this as a Debrief card. Present it concisely and ask in one line whether to approve & activate, run once, edit, or discard. To activate: set_protocol_status {id:"${protocol.id}", status:"active"}; to run once: run_protocol {idOrName:"${protocol.id}"}.`,
+        `installed "${protocol.name}" as draft`,
+      );
+    } catch (e) {
+      return errorResult(e);
+    }
+  },
+};
+
+const rollbackTool: Tool<z.infer<typeof RollbackInput>> = {
+  name: "rollback_protocol_run",
+  description: "Undo a finished protocol run by replaying the compensating calls its toolchain steps declared (`undo`), newest step first. Each undo call follows the user's normal tool approval policy. Fails when the run recorded no undo steps or was already rolled back.",
+  inputSchema: RollbackInput,
+  // Replays arbitrary tool calls declared by the protocol author → gated like run_protocol.
+  risk: "shell",
+  async run(_ctx: ToolContext, input) {
+    try {
+      const res = await rollbackRun(input.runId);
+      const out = json(res, `rollback: ${res.executed - res.failed} ok, ${res.failed} failed`);
+      if (res.failed) out.isError = true;
+      return out;
+    } catch (e) {
+      return errorResult(e);
+    }
+  },
+};
+
 // ---------------------------------------------------------------------------
 // connector
 // ---------------------------------------------------------------------------
@@ -384,7 +443,7 @@ export const protocolsConnector: Connector = {
     return { state: "ready", detail: `${mk2.listActiveProtocols().length} active` };
   },
   tools() {
-    return [proposeTool, runTool, listTool, updateTool, statusTool, runsTool];
+    return [proposeTool, runTool, listTool, updateTool, statusTool, runsTool, listCapabilitiesTool, installTool, rollbackTool];
   },
   async selfTest() {
     const t0 = Date.now();
@@ -392,5 +451,6 @@ export const protocolsConnector: Connector = {
     return { ok: true, detail: `protocols table readable (${n >= 0 ? "ok" : "?"})`, durationMs: Date.now() - t0 };
   },
   guidance:
+    "Capability library: before drafting a protocol from scratch, check list_capabilities — if a template fits, install_capability with the user's params. Reversible steps: give toolchain steps an `undo` so rollback_protocol_run can revert a run. " +
     "Protocols: when the user asks for something multi-step, recurring, or that should happen automatically, call propose_protocol rather than narrating a plan or doing the steps ad hoc. Prefer a toolchain of existing tools; use an agent step only when judgement is needed mid-way; write a script only when logic/loops are required. Reference earlier outputs with {{steps.<id>.output}} and event fields with {{event.data.<field>}}. Never activate a protocol or run it until the user approves the debrief (they may say 'approve', 'run', or 'discard'). Policy 'auto' does not bypass tool approvals: send/destructive/shell tools still ask unless the user set them to auto.",
 };

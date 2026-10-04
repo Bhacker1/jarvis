@@ -1,0 +1,25 @@
+{
+  "id": "deploy-and-monitor",
+  "name": "Deploy and monitor",
+  "goal": "Push the current branch of a repo, wait for the Vercel deployment, probe the health URL and report the outcome.",
+  "params": [
+    { "key": "repo", "label": "Repository path", "default": "." },
+    { "key": "project", "label": "Vercel project", "default": "" },
+    { "key": "healthUrl", "label": "Health URL", "default": "https://example.com/api/health" }
+  ],
+  "definition": {
+    "kind": "toolchain",
+    "steps": [
+      { "id": "status", "tool": "git_status", "input": { "repo": "{{params.repo}}" }, "note": "Working tree must be clean" },
+      { "id": "push", "tool": "git_push", "input": { "repo": "{{params.repo}}" }, "note": "Gated: push asks for approval" },
+      { "id": "deploys", "tool": "vercel_list_deployments", "input": { "project": "{{params.project}}", "limit": 3 }, "note": "Latest deployments" },
+      { "id": "watch", "agent": { "goal": "Poll vercel_deployment_status for the newest deployment of project {{params.project}} until it is READY or ERROR (wait between polls; give up after 8 checks). Then call http_get on {{params.healthUrl}} and report: deployment state, URL, health status code and the first line of the body.", "maxIterations": 10 }, "note": "Poll until ready, then probe health" },
+      { "id": "tell", "tool": "notify", "input": { "text": "Deploy: {{steps.watch.output}}", "urgency": "normal" } }
+    ]
+  },
+  "trigger": { "type": "manual" },
+  "policy": "ask",
+  "touches": ["git remote (push)", "Vercel (read)", "health URL (GET)", "notifications"],
+  "riskSummary": "git_push publishes commits and always asks first; everything else is read-only. A bad deploy is reverted from the Vercel dashboard (vercel_redeploy of the previous build).",
+  "report": true
+}

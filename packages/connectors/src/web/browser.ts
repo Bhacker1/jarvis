@@ -1,28 +1,42 @@
 // browser connector — a real (headless) Chrome driven over the DevTools protocol.
 // One instance per daemon, dedicated profile under <dataDir>/chrome-profile,
 // auto-closed after 5 minutes idle (16 GB Mac: never leave Chrome running).
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod/v4";
 import type { Connector, ConnectorContext, Tool, ToolContext, ToolResult } from "@jarvis/core";
 import { clipText, errorResult, textResult } from "../_util/web-fetch";
-import { CdpError, DEFAULT_CDP_PORT, DEFAULT_IDLE_MS, findChrome, HeadlessChrome } from "./cdp";
+import { type ActAction, CdpError, DEFAULT_CDP_PORT, DEFAULT_IDLE_MS, findByLabel, findChrome, formatSnapshot, HeadlessChrome, isSubmitAction, SNAPSHOT_MAX } from "./cdp";
 
 let instance: HeadlessChrome | null = null;
-let instanceDir: string | null = null;
+let instanceKey: string | null = null;
+let ephemeralDir: string | null = null;
+
+/** Settings: browser.headless (default true) · browser.persistProfile (default true → <dataDir>/chrome-profile keeps logins). */
+export function browserSettings(ctx: Pick<ToolContext, "getSetting">): { headless: boolean; persistProfile: boolean } {
+  return {
+    headless: ctx.getSetting<boolean>("browser.headless", true) !== false,
+    persistProfile: ctx.getSetting<boolean>("browser.persistProfile", true) !== false,
+  };
+}
 
 /** The shared browser for this process (created lazily; RAM-aware). */
 export function getBrowser(ctx: Pick<ToolContext, "dataDir" | "log" | "getSetting">): HeadlessChrome {
-  const dir = join(ctx.dataDir, "chrome-profile");
-  if (instance && instanceDir === dir) return instance;
+  const { headless, persistProfile } = browserSettings(ctx);
+  const dir = persistProfile ? join(ctx.dataDir, "chrome-profile") : (ephemeralDir ??= mkdtempSync(join(tmpdir(), "jarvis-chrome-")));
+  const key = `${dir}|${headless}`;
+  if (instance && instanceKey === key) return instance;
   if (instance) void instance.close();
   const idleMin = Number(ctx.getSetting<number>("browser.idleMinutes", DEFAULT_IDLE_MS / 60_000));
   instance = new HeadlessChrome({
     userDataDir: dir,
+    headless,
     port: Number(ctx.getSetting<number>("browser.port", DEFAULT_CDP_PORT)) || DEFAULT_CDP_PORT,
     idleMs: Number.isFinite(idleMin) && idleMin > 0 ? idleMin * 60_000 : DEFAULT_IDLE_MS,
     log: (level, msg, extra) => ctx.log(level, msg, extra),
   });
-  instanceDir = dir;
+  instanceKey = key;
   return instance;
 }
 
@@ -30,8 +44,12 @@ export function getBrowser(ctx: Pick<ToolContext, "dataDir" | "log" | "getSettin
 export async function closeBrowser(): Promise<void> {
   const b = instance;
   instance = null;
-  instanceDir = null;
+  instanceKey = null;
   if (b) await b.close();
+  if (ephemeralDir) {
+    rmSync(ephemeralDir, { recursive: true, force: true });
+    ephemeralDir = null;
+  }
 }
 
 function fail(e: unknown, what: string): ToolResult {
@@ -183,6 +201,182 @@ const browserEval: Tool<z.infer<typeof evalSchema>> = {
   },
 };
 
+
+// ---------------------------------------------------------------------------
+// Agent tools: snapshot → act → snapshot
+// ---------------------------------------------------------------------------
+const refField = z.string().regex(/^e\d+$/).describe("Element ref from the latest browser_snapshot (e.g. 'e12'). Refs are rebuilt on every snapshot.");
+const actionField = z.enum(["click", "type", "select", "check", "hover", "press"]).describe("click a link/button; type into an input (text required); select an option (text = option label or value); check a checkbox/radio/switch (text 'false' to uncheck); hover; press a key on the element (text = Enter|Tab|Escape|ArrowDown…, default Enter).");
+
+const snapshotSchema = z.object({
+  max: z.number().int().min(10).max(SNAPSHOT_MAX).default(SNAPSHOT_MAX).describe(`Maximum elements to list (default ${SNAPSHOT_MAX}).`),
+});
+const actSchema = z.object({
+  ref: refField,
+  action: actionField,
+  text: z.string().max(10_000).optional().describe("Text to type, option to select, key to press, or 'false' to uncheck."),
+  submit: z.boolean().default(false).describe("After typing, press Enter to submit the form (requires approval)."),
+});
+const fillSchema = z.object({
+  fields: z.array(z.object({
+    ref: refField.optional(),
+    label: z.string().min(1).optional().describe("Field label/placeholder/name from the snapshot, used when ref is omitted."),
+    value: z.string().max(10_000).describe("Value to type / option to select / 'true'|'false' for checkboxes."),
+  })).min(1).max(40),
+  submit: z.boolean().default(false).describe("Submit the form afterwards (Enter in the last field) — requires approval."),
+});
+const waitSchema = z.object({
+  text: z.string().min(1).optional().describe("Wait until this text is visible on the page."),
+  selector: z.string().min(1).optional().describe("Wait until this CSS selector matches."),
+  ms: z.number().int().min(50).max(30_000).default(10_000).describe("Timeout (or plain delay when no text/selector), max 30000."),
+});
+const scrollSchema = z.object({
+  direction: z.enum(["up", "down", "top", "bottom"]).default("down").describe("Scroll one screen up/down, or to top/bottom."),
+  ref: refField.optional().describe("Scroll this element into view instead."),
+});
+
+async function snapshotText(b: HeadlessChrome, max = SNAPSHOT_MAX): Promise<string> {
+  return formatSnapshot(await b.snapshot(max), max);
+}
+
+const browserSnapshot: Tool<z.infer<typeof snapshotSchema>> = {
+  name: "browser_snapshot",
+  description:
+    "List the interactive and salient elements of the open page as numbered refs (e1, e2 …): links, buttons, inputs/selects/textareas with labels, placeholders and current values, headings. Use the refs with browser_act / browser_fill_form. Call again after every action — refs are rebuilt and the page may have changed.",
+  inputSchema: snapshotSchema,
+  risk: "read",
+  async run(ctx, input) {
+    const b = getBrowser(ctx);
+    if (!b.isRunning) return errorResult("No page is open — call browser_open first.");
+    try {
+      return textResult(await snapshotText(b, input.max), "Page snapshot");
+    } catch (e) {
+      return fail(e, "Snapshot failed");
+    }
+  },
+};
+
+async function doAct(ctx: ToolContext, input: z.infer<typeof actSchema>, allowSubmit: boolean): Promise<ToolResult> {
+  const b = getBrowser(ctx);
+  if (!b.isRunning) return errorResult("No page is open — call browser_open first.");
+  try {
+    if (!allowSubmit) {
+      const el = await b.describeRef(input.ref);
+      if (!el) return errorResult(`Ref ${input.ref} is stale or unknown — call browser_snapshot again.`);
+      if (isSubmitAction(input.action, el, input.submit)) return ctx.callTool("browser_submit", input); // → risk "send", host asks for approval
+    }
+    const done = await b.act(input.ref, input.action as ActAction, { text: input.text, submit: input.submit });
+    const snap = await snapshotText(b, 60);
+    return textResult(`${done}.\n\n${snap}`, done);
+  } catch (e) {
+    return fail(e, `${input.action} on ${input.ref} failed`);
+  }
+}
+
+const browserAct: Tool<z.infer<typeof actSchema>> = {
+  name: "browser_act",
+  description:
+    "Perform one action on an element ref from browser_snapshot: click, type, select, check, hover or press a key. Dispatches real input events. Returns what was done plus a fresh compact snapshot. If the action submits a form (submit button, Enter in a form field, submit:true) it is routed through browser_submit, which needs the user's approval.",
+  inputSchema: actSchema,
+  risk: "write",
+  run: (ctx, input) => doAct(ctx, input, false),
+};
+
+const browserSubmit: Tool<z.infer<typeof actSchema>> = {
+  name: "browser_submit",
+  description:
+    "Submit-flavoured browser action (clicking a submit button, pressing Enter in a form, type with submit:true). Same input as browser_act. Sends data to the site — purchases, bookings, sign-ups, messages — so it always asks the user first. Never submit payment details or passwords the user did not give in this conversation.",
+  inputSchema: actSchema,
+  risk: "send",
+  run: (ctx, input) => doAct(ctx, input, true),
+};
+
+const browserFillForm: Tool<z.infer<typeof fillSchema>> = {
+  name: "browser_fill_form",
+  description:
+    "Fill several form fields in one call, each by ref or by label/placeholder from the latest browser_snapshot (text inputs are typed, selects chosen, checkboxes set). With submit:true the form is submitted afterwards via browser_submit (needs approval); otherwise nothing is sent and you can browser_snapshot to verify before submitting.",
+  inputSchema: fillSchema,
+  risk: "write",
+  async run(ctx, input) {
+    const b = getBrowser(ctx);
+    if (!b.isRunning) return errorResult("No page is open — call browser_open first.");
+    try {
+      const snap = await b.snapshot();
+      const log: string[] = [];
+      let lastRef: string | null = null;
+      for (const f of input.fields) {
+        const item = f.ref ? snap.items.find((i) => i.ref === f.ref) : f.label ? findByLabel(snap.items, f.label) : undefined;
+        if (!item) {
+          log.push(`✗ ${f.ref ?? f.label ?? "?"}: no matching field in the snapshot`);
+          continue;
+        }
+        const action: ActAction = item.tag === "select" ? "select" : item.type === "checkbox" || item.type === "radio" || item.role === "checkbox" || item.role === "switch" ? "check" : "type";
+        log.push(`✓ ${await b.act(item.ref, action, { text: f.value })}`);
+        lastRef = item.ref;
+      }
+      if (input.submit && lastRef) {
+        const r = await ctx.callTool("browser_submit", { ref: lastRef, action: "press", text: "Enter" });
+        return { ...r, content: [{ type: "text", text: `${log.join("\n")}\n\nSubmit: ${r.content.map((c) => (c.type === "text" ? c.text : "")).join("\n")}` }] };
+      }
+      return textResult(`${log.join("\n")}${input.submit ? "\n(nothing to submit — no field matched)" : "\n(not submitted)"}\n\n${await snapshotText(b, 60)}`, `Filled ${log.filter((l) => l.startsWith("✓")).length} field(s)`);
+    } catch (e) {
+      return fail(e, "Form fill failed");
+    }
+  },
+};
+
+const browserWait: Tool<z.infer<typeof waitSchema>> = {
+  name: "browser_wait",
+  description: "Wait until text or a CSS selector appears on the open page (or simply pause for ms). Use after actions that load content asynchronously.",
+  inputSchema: waitSchema,
+  risk: "read",
+  async run(ctx, input) {
+    const b = getBrowser(ctx);
+    if (!b.isRunning) return errorResult("No page is open — call browser_open first.");
+    try {
+      const ok = await b.waitFor(input);
+      const info = await b.info();
+      return textResult(`${ok ? "Condition met" : `Timed out after ${input.ms} ms (condition not met)`}.\nNow at: ${info.title || "(no title)"} — ${info.url}`, ok ? "wait: ok" : "wait: timeout");
+    } catch (e) {
+      return fail(e, "Wait failed");
+    }
+  },
+};
+
+const browserBack: Tool<Record<string, never>> = {
+  name: "browser_back",
+  description: "Go back one page in the browser history and return the new title/URL.",
+  inputSchema: z.object({}) as unknown as z.ZodType<Record<string, never>>,
+  risk: "read",
+  async run(ctx) {
+    const b = getBrowser(ctx);
+    if (!b.isRunning) return errorResult("No page is open — call browser_open first.");
+    try {
+      const info = await b.back();
+      return textResult(`Now at: ${info.title || "(no title)"} — ${info.url}`, "Went back");
+    } catch (e) {
+      return fail(e, "Back failed");
+    }
+  },
+};
+
+const browserScroll: Tool<z.infer<typeof scrollSchema>> = {
+  name: "browser_scroll",
+  description: "Scroll the open page one screen up/down, to top/bottom, or bring a ref into view; returns a fresh snapshot of what is now visible.",
+  inputSchema: scrollSchema,
+  risk: "read",
+  async run(ctx, input) {
+    const b = getBrowser(ctx);
+    if (!b.isRunning) return errorResult("No page is open — call browser_open first.");
+    try {
+      const done = await b.scroll(input);
+      return textResult(`${done}.\n\n${await snapshotText(b, 80)}`, done);
+    } catch (e) {
+      return fail(e, "Scroll failed");
+    }
+  },
+};
+
 export const browserConnector: Connector = {
   id: "browser",
   name: "Browser (headless Chrome)",
@@ -195,10 +389,10 @@ export const browserConnector: Connector = {
   status() {
     const chrome = findChrome();
     if (!chrome) return { state: "unavailable" as const, detail: "No Chromium-based browser found in /Applications (expected /Applications/Google Chrome.app).", missing: ["browser.chrome"] };
-    return { state: "ready" as const, detail: `${chrome.split("/")[2]?.replace(/\.app$/, "") ?? "Chrome"} found${instance?.isRunning ? " — browser running" : ""}.` };
+    return { state: "ready" as const, detail: `${chrome.split("/")[2]?.replace(/\.app$/, "") ?? "Chrome"} found${instance?.isRunning ? " — browser running" : ""}. Settings: browser.headless (default true; set false to log in once in a visible window), browser.persistProfile (default true: logins persist in the dedicated profile).` };
   },
   tools(_ctx: ConnectorContext): Tool[] {
-    return [browserOpen, browserGetText, browserScreenshot, browserClick, browserType, browserEval];
+    return [browserOpen, browserSnapshot, browserAct, browserSubmit, browserFillForm, browserWait, browserBack, browserScroll, browserGetText, browserScreenshot, browserClick, browserType, browserEval];
   },
   async selfTest() {
     const t0 = Date.now();
@@ -207,5 +401,5 @@ export const browserConnector: Connector = {
     return { ok: true, detail: `Chrome binary present at ${chrome}; not launched (self-test stays cheap).`, durationMs: Date.now() - t0 };
   },
   guidance:
-    "Prefer http_get for static pages (cheaper). Use the browser for JavaScript-rendered sites, logins and interactions. Always browser_open first; then browser_get_text / browser_screenshot / browser_click / browser_type. Keep sessions short — Chrome is heavy on this machine and closes itself after 5 idle minutes.",
+    "Prefer http_get for static pages (cheaper). Use the browser for JavaScript-rendered sites, logins and interactions. Loop: browser_open → browser_snapshot → browser_act (by ref) → browser_snapshot; browser_fill_form for several fields, browser_wait for async content, browser_scroll when the element you need is off-screen. Never enter payment details or passwords unless the user gave them in this conversation; purchases, bookings, sign-ups and anything that submits a form go through browser_submit and the user's approval — say in one line what you are about to submit. If a site needs the owner's login, ask them to set browser.headless=false once and log in; the profile keeps the session. Keep sessions short — Chrome is heavy on this machine and closes itself after 5 idle minutes.",
 };

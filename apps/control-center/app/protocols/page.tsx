@@ -1,8 +1,8 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Workflow, Plus, Play, Pause, Archive, FlaskConical, RefreshCw, Trash2, Check, Clock, XCircle, FileCode2, Save } from "lucide-react";
-import type { Protocol, ProtocolRun, ProtocolStatus, ProtocolTrigger, ProtocolDryRun, ProtocolPolicy, ProtocolDefinition } from "@jarvis/shared";
+import { Workflow, Plus, Play, Pause, Archive, FlaskConical, RefreshCw, Trash2, Check, Clock, XCircle, FileCode2, Save, Undo2, FileText, Library } from "lucide-react";
+import type { Protocol, ProtocolRun, ProtocolStatus, ProtocolTrigger, ProtocolDryRun, ProtocolPolicy, ProtocolDefinition, CapabilityTemplate } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
 import { Card, PageTitle, Button, Input, Select, Label, Empty, Textarea, Spinner } from "@/components/ui";
@@ -31,6 +31,7 @@ export default function ProtocolsPage() {
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [view, setView] = useState<"protocols" | "library">("protocols");
   const { flash, node: flashNode } = useFlash();
 
   // Deep link: /protocols/?id=...
@@ -82,7 +83,30 @@ export default function ProtocolsPage() {
         }
       />
 
-      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+      <div className="mb-3">
+        <Segmented<"protocols" | "library">
+          value={view}
+          onChange={setView}
+          ariaLabel="View"
+          options={[
+            { value: "protocols", label: "Protocols" },
+            { value: "library", label: (<span className="inline-flex items-center gap-1"><Library size={13} /> Library</span>) },
+          ]}
+        />
+      </div>
+
+      {view === "library" && (
+        <LibraryView
+          onInstalled={(p) => {
+            list.refresh();
+            flash(`Installed "${p.name}" as a draft`);
+            setView("protocols");
+            setOpenId(p.id);
+          }}
+        />
+      )}
+
+      <div className={`mb-4 flex flex-col gap-2 sm:flex-row sm:items-center${view === "library" ? " hidden" : ""}`}>
         <Segmented<StatusFilter>
           size="sm"
           value={filter}
@@ -96,13 +120,13 @@ export default function ProtocolsPage() {
         <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search protocols…" className="sm:ml-auto sm:max-w-xs" aria-label="Search protocols" />
       </div>
 
-      {list.error && (
+      {list.error && view === "protocols" && (
         <div className="mb-4">
           <ErrorBox onRetry={() => list.refresh(false)}>{list.error}</ErrorBox>
         </div>
       )}
 
-      {list.loading && !list.data ? (
+      {view === "library" ? null : list.loading && !list.data ? (
         <LoadingRows n={4} />
       ) : protocols.length === 0 ? (
         <Empty>
@@ -197,6 +221,7 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
   const [goal, setGoal] = useState("");
   const [trigger, setTrigger] = useState<ProtocolTrigger>({ type: "manual" });
   const [policy, setPolicy] = useState<ProtocolPolicy>("ask");
+  const [report, setReport] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [dry, setDry] = useState<ProtocolDryRun | null>(null);
   const [openRun, setOpenRun] = useState<ProtocolRun | null>(null);
@@ -213,6 +238,7 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
       setGoal(r.protocol.goal);
       setTrigger(r.protocol.trigger);
       setPolicy(r.protocol.policy);
+      setReport(!!r.protocol.report);
       setDefText(JSON.stringify(r.protocol.definition, null, 2));
       setDefErr(null);
       setDirty(false);
@@ -269,7 +295,7 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
       setDefErr(v.error);
       throw new Error(v.error);
     }
-    const body = { name: name.trim(), goal: goal.trim(), definition: v.value, trigger, policy };
+    const body = { name: name.trim(), goal: goal.trim(), definition: v.value, trigger, policy, report };
     if (!body.name) throw new Error("Name is required");
     const r = await api.updateProtocol(p.id, body);
     setP(r);
@@ -285,6 +311,11 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
   }
   async function cancelRun(runId: string) {
     await api.cancelProtocolRun(runId);
+    load();
+  }
+  async function rollback(runId: string) {
+    const res = await api.rollbackProtocolRun(runId);
+    onChanged(res.failed ? `Rollback: ${res.failed} undo step(s) failed` : `Rolled back ${res.executed} step(s)`);
     load();
   }
 
@@ -377,6 +408,7 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                 <Fact label="Policy" value={p.policy === "auto" ? "auto — runs auto-policy tools without asking" : "ask — approvals for anything non-read"} />
                 <Fact label="Created" value={`${p.createdBy} · ${fmtDateTime(p.createdAt)}`} />
                 <Fact label="Runs" value={`${p.runCount}${p.lastRunAt ? ` · last ${timeAgo(p.lastRunAt)}` : ""}`} />
+                <Fact label="Run report" value={p.report ? "on — a ≤ 60-word report is delivered after each run" : "off"} />
               </div>
               {steps.length > 0 && (
                 <div>
@@ -498,7 +530,7 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                 <Empty>No runs yet.</Empty>
               ) : (
                 runs.map((r) => (
-                  <RunRow key={r.id} r={r} open={openRun?.id === r.id} onToggle={() => setOpenRun(openRun?.id === r.id ? null : r)} onCancel={() => cancelRun(r.id)} />
+                  <RunRow key={r.id} r={r} open={openRun?.id === r.id} onToggle={() => setOpenRun(openRun?.id === r.id ? null : r)} onCancel={() => cancelRun(r.id)} onRollback={() => rollback(r.id)} />
                 ))
               )}
             </div>
@@ -539,14 +571,25 @@ function DryRunView({ d }: { d: ProtocolDryRun }) {
             {s.onError === "continue" && <span className="text-[10px] text-zinc-500">continue on error</span>}
           </div>
           {s.resolvedInput !== undefined && <JsonView value={s.resolvedInput} className="mt-1.5" maxHeight="max-h-40" />}
+          {s.undo && (
+            <div className="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-200/90">
+              <Undo2 size={12} className="mt-0.5 shrink-0" />
+              <span>
+                undo: <span className="mono">{s.undo.tool}</span> <span className="mono text-zinc-400">{JSON.stringify(s.undo.input)}</span>
+              </span>
+            </div>
+          )}
         </li>
       ))}
     </ol>
   );
 }
 
-function RunRow({ r, open, onToggle, onCancel }: { r: ProtocolRun; open: boolean; onToggle: () => void; onCancel: () => void }) {
+function RunRow({ r, open, onToggle, onCancel, onRollback }: { r: ProtocolRun; open: boolean; onToggle: () => void; onCancel: () => void; onRollback: () => Promise<void> }) {
   const live = r.status === "running" || r.status === "queued";
+  const undo = r.undoPlan ?? [];
+  const pendingUndo = undo.filter((u) => !u.done).length;
+  const [rbErr, setRbErr] = useState<string | null>(null);
   const dur = r.startedAt ? (r.finishedAt ?? Date.now()) - r.startedAt : null;
   return (
     <div className="rounded-xl border border-white/10 bg-white/[0.02]">
@@ -588,6 +631,38 @@ function RunRow({ r, open, onToggle, onCancel }: { r: ProtocolRun; open: boolean
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
             <div className="border-t border-white/5 px-3 py-2">
               {r.error && <div className="mb-2 text-xs text-red-300">{r.error}</div>}
+              {r.reportText && (
+                <div className="mb-2 rounded-lg border border-indigo-400/20 bg-indigo-500/10 p-2">
+                  <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-indigo-200/80">
+                    <FileText size={11} /> Report
+                  </div>
+                  <p className="mt-0.5 text-xs text-zinc-100">{r.reportText}</p>
+                </div>
+              )}
+              {undo.length > 0 && (
+                <div className="mb-2 rounded-lg border border-amber-400/20 bg-amber-500/5 p-2">
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-amber-200/80">
+                      <Undo2 size={11} /> Undo plan · {undo.length} step{undo.length === 1 ? "" : "s"}
+                      {pendingUndo === 0 ? " · rolled back" : ""}
+                    </div>
+                    {!live && pendingUndo > 0 && (
+                      <AsyncButton size="sm" variant="ghost" className="ml-auto text-amber-200" onClick={onRollback} onError={setRbErr}>
+                        <Undo2 size={13} className="mr-1 inline" /> Rollback
+                      </AsyncButton>
+                    )}
+                  </div>
+                  {rbErr && <div className="mt-1 text-xs text-red-300">{rbErr}</div>}
+                  <ol className="mono mt-1 space-y-0.5 text-[11px] text-zinc-300">
+                    {undo.map((u, i) => (
+                      <li key={i} className={u.done ? (u.ok ? "text-emerald-200/80" : "text-red-300") : ""}>
+                        {u.done ? (u.ok ? "✓" : "✗") : "·"} {u.tool} <span className="text-zinc-500">[{u.step}]</span>
+                        {u.summary ? <span className="text-zinc-500"> — {u.summary}</span> : null}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
               {r.outputText && (
                 <div className="mb-2">
                   <div className="text-[10px] uppercase tracking-wider text-zinc-500">Output</div>
@@ -617,6 +692,84 @@ function RunRow({ r, open, onToggle, onCancel }: { r: ProtocolRun; open: boolean
 }
 
 // ---------------------------------------------------------------------------
+
+function LibraryView({ onInstalled }: { onInstalled: (p: Protocol) => void }) {
+  const lib = useAsync<CapabilityTemplate[]>(() => api.capabilityLibrary(), []);
+  const [params, setParams] = useState<Record<string, Record<string, string>>>({});
+  if (lib.error) return <ErrorBox onRetry={() => lib.refresh(false)}>{lib.error}</ErrorBox>;
+  if (lib.loading && !lib.data) return <LoadingRows n={3} />;
+  const templates = lib.data ?? [];
+  if (!templates.length) return <Empty>The capability library is empty.</Empty>;
+  const trig = (t: unknown): string => {
+    const x = t as { type?: string; expr?: string; eventType?: string; everyMs?: number } | undefined;
+    if (!x?.type || x.type === "manual") return "manual";
+    if (x.type === "cron") return `cron ${x.expr ?? ""}`.trim();
+    if (x.type === "event") return `on ${x.eventType ?? "event"}`;
+    if (x.type === "interval") return `every ${x.everyMs ? humanMs(x.everyMs) : "interval"}`;
+    return x.type;
+  };
+  return (
+    <div className="mb-6 grid gap-3 md:grid-cols-2">
+      {templates.map((t) => {
+        const values = params[t.id] ?? {};
+        const coerce = (key: string, raw: string | undefined, def: unknown): string | number | boolean | undefined => {
+          if (raw === undefined || raw === "") return undefined;
+          if (typeof def === "number") return Number.isFinite(Number(raw)) ? Number(raw) : raw;
+          if (typeof def === "boolean") return raw === "true";
+          return raw;
+        };
+        return (
+          <Card key={t.id} className="flex flex-col gap-2 p-4">
+            <div className="flex items-start gap-2">
+              <Workflow size={16} className="mt-0.5 shrink-0 text-indigo-300" />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-zinc-100">{t.name}</div>
+                <p className="text-xs text-zinc-400">{t.goal}</p>
+              </div>
+              {t.report && <Pill tone="blue">report</Pill>}
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-500">
+              <span>{trig(t.trigger)}</span>
+              <span>policy {t.policy}</span>
+              {t.touches.length > 0 && <span>touches {t.touches.join(", ")}</span>}
+            </div>
+            {t.params.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {t.params.map((pr) => (
+                  <label key={pr.key} className="flex flex-col gap-1 text-[11px] text-zinc-400">
+                    {pr.label}
+                    <Input
+                      value={values[pr.key] ?? ""}
+                      placeholder={pr.default !== undefined ? String(pr.default) : "required"}
+                      onChange={(e) => setParams((prev) => ({ ...prev, [t.id]: { ...(prev[t.id] ?? {}), [pr.key]: e.target.value } }))}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+            {t.riskSummary && <p className="text-[11px] text-zinc-500">Risk: {t.riskSummary}</p>}
+            <div className="mt-auto flex justify-end">
+              <AsyncButton
+                size="sm"
+                onClick={async () => {
+                  const out: Record<string, string | number | boolean> = {};
+                  for (const pr of t.params) {
+                    const v = coerce(pr.key, values[pr.key], pr.default);
+                    if (v !== undefined) out[pr.key] = v;
+                  }
+                  const res = await api.installCapability(t.id, out);
+                  onInstalled(res.protocol);
+                }}
+              >
+                <Plus size={14} className="mr-1 inline" /> Install as draft
+              </AsyncButton>
+            </div>
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
 
 export function TriggerEditor({ value, onChange }: { value: ProtocolTrigger; onChange: (t: ProtocolTrigger) => void }) {
   const type = value.type;

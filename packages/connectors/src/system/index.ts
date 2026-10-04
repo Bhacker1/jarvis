@@ -6,6 +6,7 @@ import { filesystemConnector } from "./filesystem";
 import { notifyConnector } from "./notify";
 import { openConnector } from "./open";
 import { processConnector } from "./process";
+import { screenConnector } from "./screen";
 import { screenshotConnector } from "./screenshot";
 import { shellConnector } from "./shell";
 import { shortcutsConnector } from "./shortcuts";
@@ -18,6 +19,7 @@ export const systemConnectors: Connector[] = [
   processConnector,
   clipboardConnector,
   screenshotConnector,
+  screenConnector,
   systemInfoConnector,
   openConnector,
   notifyConnector,
@@ -33,6 +35,7 @@ export {
   notifyConnector,
   openConnector,
   processConnector,
+  screenConnector,
   screenshotConnector,
   shellConnector,
   shortcutsConnector,

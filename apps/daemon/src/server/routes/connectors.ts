@@ -93,4 +93,13 @@ r.post("/:id/refresh", async (c) => {
   }
 });
 
+// POST /reload → {registered, removed, tools}: re-import owner-built connectors (packages/connectors/src/custom).
+r.post("/reload", async (c) => {
+  try {
+    return c.json(await connectors.reloadCustomConnectors());
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
 export default r;

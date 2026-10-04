@@ -14,7 +14,7 @@
 // (`protocol.finished` | `protocol.failed`).
 import type { Actor, ToolResult } from "@jarvis/core";
 import { renderDeep, type TemplateScope } from "@jarvis/core";
-import type { Protocol, ProtocolDryRun, ProtocolRun, ProtocolStep } from "@jarvis/shared";
+import type { Protocol, ProtocolDryRun, ProtocolRollbackResult, ProtocolRun, ProtocolStep, ProtocolUndoStep } from "@jarvis/shared";
 import * as mk2 from "../db/repo-mk2";
 import { bus } from "../core/bus";
 import { emitEvent, hostLog } from "../core/host";
@@ -22,6 +22,7 @@ import { hub } from "../server/ws";
 // The agent module is built concurrently; resolve its functions lazily + defensively.
 import * as agentMod from "../agent";
 import { DEFAULT_SCRIPT_TIMEOUT_MS, prepareScriptDir, runScript, scriptEnv } from "./script";
+import { finishReport } from "./report";
 
 const SCOPE = "protocols";
 const OUTPUT_CAP = 50_000;
@@ -402,6 +403,19 @@ async function execute(protocol: Protocol, runId: string, trigger: string, opts:
   run = finished;
   publishRun(run);
   emitFinished(protocol, run, opts.event);
+  // Run report (roadmap 6c): read the current flag so a toggle during the run is honoured.
+  const wantsReport = (mk2.getProtocol(protocol.id)?.report ?? protocol.report) && run.status !== "cancelled";
+  if (wantsReport) {
+    try {
+      const withReport = await finishReport(protocol, run);
+      if (withReport) {
+        run = withReport;
+        publishRun(run);
+      }
+    } catch (e) {
+      hostLog(SCOPE, "warn", "run report failed", { error: e, runId });
+    }
+  }
   return run;
 }
 
@@ -421,6 +435,7 @@ async function executeToolchain(
   const executeTool = getExecutor();
   let lastOutput = "";
   let failures = 0;
+  const undoPlan: ProtocolUndoStep[] = []; // newest first
 
   for (const step of steps) {
     if (signal.aborted) return { status: "cancelled", outputText: lastOutput || null, error: "cancelled" };
@@ -462,6 +477,18 @@ async function executeToolchain(
       step: step.id,
       data: { output: out.output.slice(0, 2_000) },
     });
+    // Record the compensating call now (not at rollback time) so the plan survives a crash.
+    const undo = !isAgentStep(step) ? step.undo : undefined;
+    if (undo) {
+      const undoInput = resolveStepInput(undo.input, { ...buildScope(outputs, event, new Date(), protocol), output: out.output, json: out.json });
+      undoPlan.unshift({ step: step.id, tool: undo.tool, input: undoInput, at: Date.now() });
+      try {
+        mk2.setProtocolRunUndoPlan(runId, undoPlan);
+      } catch (e) {
+        hostLog(SCOPE, "warn", "could not persist undo plan", { error: e, runId });
+      }
+      logEntry(runId, "debug", `undo recorded: ${undo.tool}`, { step: step.id, data: { input: snapshot(undoInput) } });
+    }
   }
   const outputText = lastOutput.length > OUTPUT_CAP ? lastOutput.slice(0, OUTPUT_CAP) : lastOutput;
   return { status: "succeeded", outputText: outputText || null, error: failures ? `${failures} step(s) failed and were skipped` : null };
@@ -600,9 +627,65 @@ export function dryRun(protocolOrId: Protocol | string, event?: unknown, now: Da
       continue;
     }
     const resolvedInput = resolveStepInput(step.input, scope);
-    steps.push({ id: step.id, tool: step.tool, resolvedInput, ...toolMeta(step.tool), onError: step.onError ?? "stop" });
+    const undo = step.undo ? { tool: step.undo.tool, input: resolveStepInput(step.undo.input, { ...scope, output: `{{steps.${step.id}.output}}` }) } : undefined;
+    steps.push({ id: step.id, tool: step.tool, resolvedInput, ...toolMeta(step.tool), onError: step.onError ?? "stop", ...(undo ? { undo } : {}) });
     // Placeholder so later steps show where the dependency is, not an empty string.
     outputs[step.id] = { output: `{{steps.${step.id}.output}}` };
   }
   return { protocolId: protocol.id, steps };
+}
+
+// ---------------------------------------------------------------------------
+// rollback (roadmap 6b): execute the recorded undo plan, newest step first
+// ---------------------------------------------------------------------------
+
+const rollingBack = new Set<string>();
+
+/**
+ * Execute the run's undo plan through the policy-applying executor (gated
+ * tools still ask). Entries already marked done are skipped; results are
+ * written back to the plan and the run log. Throws ProtocolNotFoundError /
+ * ProtocolStateError.
+ */
+export async function rollbackRun(runId: string, opts: { actor?: Actor } = {}): Promise<ProtocolRollbackResult> {
+  const run = mk2.getProtocolRun(runId);
+  if (!run) throw new ProtocolNotFoundError(runId);
+  if (run.status === "running" || run.status === "queued") throw new ProtocolStateError(run.protocolId, `run ${runId} is still ${run.status}; cancel it first`);
+  const plan = run.undoPlan ?? [];
+  if (!plan.length) throw new ProtocolStateError(run.protocolId, `run ${runId} recorded no undo steps`);
+  if (plan.every((u) => u.done)) throw new ProtocolStateError(run.protocolId, `run ${runId} was already rolled back`);
+  if (rollingBack.has(runId)) throw new ProtocolBusyError(run.protocolId, runId);
+  rollingBack.add(runId);
+  const actor: Actor = opts.actor ?? { kind: "protocol", protocolId: run.protocolId, runId };
+  const executeTool = getExecutor();
+  let executed = 0;
+  let failed = 0;
+  try {
+    logEntry(runId, "info", `rollback started (${plan.filter((u) => !u.done).length} undo step(s))`);
+    for (const u of plan) {
+      if (u.done) continue;
+      logEntry(runId, "info", `↶ ${u.tool}`, { step: u.step, data: { input: snapshot(u.input) } });
+      let result: ToolResult & { approvalId?: string };
+      try {
+        result = await executeTool(u.tool, u.input, actor, "protocol");
+      } catch (e) {
+        const message = (e as Error)?.message ?? String(e);
+        result = { content: [{ type: "text", text: message }], isError: true, summary: message };
+      }
+      const flat = flattenToolResult(result);
+      u.done = true;
+      u.ok = !result.isError;
+      u.summary = (result.summary ?? flat.text).slice(0, 300);
+      u.at = Date.now();
+      executed++;
+      if (result.isError) failed++;
+      logEntry(runId, result.isError ? "error" : "info", `undo "${u.step}" ${result.isError ? "failed" : "ok"}: ${u.summary}`, { step: u.step });
+      mk2.setProtocolRunUndoPlan(runId, plan);
+    }
+    logEntry(runId, failed ? "warn" : "info", `rollback finished: ${executed - failed} ok, ${failed} failed`);
+  } finally {
+    rollingBack.delete(runId);
+  }
+  publishRun(mk2.getProtocolRun(runId));
+  return { runId, executed, failed, steps: plan };
 }

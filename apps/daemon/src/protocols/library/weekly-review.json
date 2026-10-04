@@ -1,0 +1,24 @@
+{
+  "id": "weekly-review",
+  "name": "Weekly review",
+  "goal": "Every week, pull open tasks, the coming week's calendar and recent pulse decisions, and write a short review with priorities.",
+  "params": [
+    { "key": "cron", "label": "Schedule (cron)", "default": "0 17 * * 5" },
+    { "key": "events", "label": "Calendar events to read", "default": 25 }
+  ],
+  "definition": {
+    "kind": "toolchain",
+    "steps": [
+      { "id": "tasks", "tool": "list_tasks", "input": { "status": "open", "limit": 100 } },
+      { "id": "calendar", "tool": "gcal_list", "input": { "max": "{{params.events}}" }, "onError": "continue", "note": "Skipped when Google is not connected" },
+      { "id": "pulses", "tool": "list_pulses", "input": { "limit": 30 }, "onError": "continue" },
+      { "id": "review", "agent": { "goal": "Write a weekly review in under 200 words from the open tasks, upcoming calendar and recent pulses above: what got done, what slipped, the three priorities for next week, and anything on the calendar that needs preparation.", "maxIterations": 3 } },
+      { "id": "tell", "tool": "notify", "input": { "text": "Weekly review: {{steps.review.output}}", "urgency": "low" } }
+    ]
+  },
+  "trigger": { "type": "cron", "expr": "{{params.cron}}" },
+  "policy": "auto",
+  "touches": ["tasks (read)", "Google Calendar (read)", "pulse history (read)", "notifications"],
+  "riskSummary": "Read-only; the only side effect is one notification.",
+  "report": true
+}

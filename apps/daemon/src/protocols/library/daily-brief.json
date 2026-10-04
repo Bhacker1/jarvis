@@ -1,0 +1,24 @@
+{
+  "id": "daily-brief",
+  "name": "Daily brief",
+  "goal": "Each morning: weather, the top Hacker News stories and today's calendar in one notification.",
+  "params": [
+    { "key": "location", "label": "Weather location", "default": "Old Saybrook, CT" },
+    { "key": "stories", "label": "HN stories", "default": 5 },
+    { "key": "cron", "label": "Schedule (cron)", "default": "30 7 * * *" }
+  ],
+  "definition": {
+    "kind": "toolchain",
+    "steps": [
+      { "id": "weather", "tool": "get_weather", "input": { "location": "{{params.location}}" }, "onError": "continue" },
+      { "id": "hn", "tool": "hn_stories", "input": { "limit": "{{params.stories}}" }, "onError": "continue" },
+      { "id": "calendar", "tool": "gcal_list", "input": { "max": 10 }, "onError": "continue", "note": "Skipped when Google is not connected" },
+      { "id": "tell", "tool": "notify", "input": { "text": "Good morning. Weather: {{steps.weather.output}}\nHN: {{steps.hn.output}}\nToday: {{steps.calendar.output}}", "urgency": "low" } }
+    ]
+  },
+  "trigger": { "type": "cron", "expr": "{{params.cron}}" },
+  "policy": "auto",
+  "touches": ["weather API", "Hacker News", "Google Calendar (read)", "notifications"],
+  "riskSummary": "Read-only; the only side effect is one notification.",
+  "report": false
+}
