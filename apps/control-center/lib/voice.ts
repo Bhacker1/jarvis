@@ -10,9 +10,13 @@
 //     to browser speechSynthesis.
 //   - anything else: browser speechSynthesis, preferring a British English voice
 //     ("Daniel" on macOS/iOS is the canonical JARVIS-adjacent voice).
+//
+// Also here: playAck() — the instant acknowledgement played while the real turn
+// runs — and startBargeInMonitor() — stop JARVIS when the owner talks over it.
 
 import { useEffect, useState } from "react";
-import { api, VoiceUnavailableError, type VoiceSettings } from "@/lib/api";
+import { BargeInGate, rmsOf, type BargeInGateOptions } from "@jarvis/shared";
+import { api, DAEMON_BASE, VoiceUnavailableError, type VoiceSettings } from "@/lib/api";
 import { groupSentences, speakableText } from "@/lib/speech-text";
 
 export { speakableText, splitSentences, groupSentences } from "@/lib/speech-text";
@@ -499,6 +503,184 @@ export function startListening(opts: StartListeningOptions): ListenHandle | null
         /* ignore */
       }
       finish("aborted");
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Instant acknowledgement ("Right away, sir.") — POST /api/voice/ack
+//
+// Played the moment a voice-initiated message is sent, in parallel with the real
+// turn. The daemon answers audio/wav (Kokoro, cached) or JSON { text, audio:false }
+// when Kokoro is not loaded / the engine is `say`; then the browser voice says it.
+// The reply's own speak() later cancels whatever is still playing (newer generation).
+
+export interface AckPlayed {
+  text: string;
+  source: "model" | "fallback";
+  /** How the line was voiced: Kokoro WAV, the browser voice, or nothing (unsupported / aborted). */
+  via: "kokoro" | "synth" | "none";
+}
+
+/** Client-side ceiling: the server already bounds the model race at ~700 ms; past this we skip the ack entirely. */
+export const ACK_CLIENT_TIMEOUT_MS = 2500;
+
+/**
+ * Fetch and play the acknowledgement for `request`. Never throws; resolves when
+ * playback ends (or immediately with via:"none" when nothing could be played).
+ */
+export async function playAck(request: string, opts: { conversationId?: string; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<AckPlayed | null> {
+  if (typeof window === "undefined") return null;
+  const text = request.trim();
+  if (!text) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort("timeout"), opts.timeoutMs ?? ACK_CLIENT_TIMEOUT_MS);
+  const onOuter = () => controller.abort(opts.signal?.reason);
+  opts.signal?.addEventListener("abort", onOuter, { once: true });
+  // Claim the speaker now so a reply that arrives first wins (its speak() bumps the generation).
+  stopSpeaking();
+  const gen = ++generation;
+  try {
+    const r = await fetch(DAEMON_BASE + "/api/voice/ack", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: text.slice(0, 4000), ...(opts.conversationId ? { conversationId: opts.conversationId } : {}) }),
+      signal: controller.signal,
+    });
+    if (!r.ok) return null;
+    const line = decodeURIComponent(r.headers.get("X-Jarvis-Ack-Text") ?? "");
+    const source: AckPlayed["source"] = r.headers.get("X-Jarvis-Ack-Source") === "model" ? "model" : "fallback";
+    if (gen !== generation) return { text: line, source, via: "none" };
+    if ((r.headers.get("content-type") ?? "").includes("audio/wav")) {
+      const blob = await r.blob();
+      if (gen !== generation) return { text: line, source, via: "none" };
+      setSpeaking(true);
+      try {
+        await playBlob(blob, gen);
+      } finally {
+        if (gen === generation) setSpeaking(false);
+      }
+      return { text: line, source, via: "kokoro" };
+    }
+    const j = (await r.json().catch(() => null)) as { text?: string } | null;
+    const say = (j?.text ?? line).trim();
+    if (!say || gen !== generation) return { text: say, source, via: "none" };
+    setSpeaking(true);
+    try {
+      const settings = await getVoiceSettings();
+      await speakWithSynth(say, { voice: settings.voice, rate: 1.05 }, gen);
+    } finally {
+      if (gen === generation) setSpeaking(false);
+    }
+    return { text: say, source, via: "synth" };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onOuter);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Barge-in: while JARVIS audio plays and the mic is live, a sustained speech
+// onset (~150 ms, clearly louder than JARVIS's own voice at the mic) stops the
+// speech. Energy only — Web Audio analyser → RMS → BargeInGate (@jarvis/shared).
+
+export interface BargeInMonitor {
+  stop(): void;
+  /** Latest mic RMS (0..1) for a level meter. */
+  readonly level: number;
+  /** True while the monitor holds a live microphone stream. */
+  readonly live: boolean;
+}
+
+export interface BargeInOptions {
+  /** Called once per JARVIS utterance when the owner talks over it (speech already stopped). */
+  onBarge: () => void;
+  /** Reuse an existing MediaStream (e.g. from the ears) instead of opening the mic again. */
+  stream?: MediaStream;
+  /** Sampling period for the energy detector (default 50 ms). */
+  periodMs?: number;
+  gate?: BargeInGateOptions;
+}
+
+export function bargeInSupported(): boolean {
+  return typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia && (typeof AudioContext !== "undefined" || "webkitAudioContext" in window);
+}
+
+/**
+ * Start listening for barge-in. Resolves null when the mic is unavailable / denied.
+ * Cheap while JARVIS is silent (no detector runs); the gate is re-armed per utterance
+ * via subscribeSpeaking(). Call stop() to release the microphone.
+ */
+export async function startBargeInMonitor(opts: BargeInOptions): Promise<BargeInMonitor | null> {
+  if (!bargeInSupported()) return null;
+  let stream: MediaStream;
+  let ownsStream = false;
+  try {
+    if (opts.stream) stream = opts.stream;
+    else {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+      ownsStream = true;
+    }
+  } catch {
+    return null;
+  }
+  const Ctx = (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext) as typeof AudioContext;
+  let ctx: AudioContext;
+  try {
+    ctx = new Ctx();
+  } catch {
+    if (ownsStream) stream.getTracks().forEach((t) => t.stop());
+    return null;
+  }
+  const source = ctx.createMediaStreamSource(stream);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = 0;
+  source.connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  let gate: BargeInGate | null = null;
+  let level = 0;
+  let stopped = false;
+  const unsub = subscribeSpeaking((on) => {
+    gate = on ? new BargeInGate(performance.now(), opts.gate) : null;
+  });
+  if (isSpeaking()) gate = new BargeInGate(performance.now(), opts.gate);
+  const timer = setInterval(() => {
+    if (stopped) return;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+    analyser.getByteTimeDomainData(buf);
+    level = rmsOf(buf, true);
+    if (gate && gate.push(level, performance.now())) {
+      gate = null;
+      stopSpeaking();
+      try {
+        opts.onBarge();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, opts.periodMs ?? 50);
+  return {
+    get level() {
+      return level;
+    },
+    get live() {
+      return !stopped;
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      unsub();
+      try {
+        source.disconnect();
+      } catch {
+        /* ignore */
+      }
+      void ctx.close().catch(() => {});
+      if (ownsStream) stream.getTracks().forEach((t) => t.stop());
     },
   };
 }

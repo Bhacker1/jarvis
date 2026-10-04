@@ -46,6 +46,10 @@ Then open **http://127.0.0.1:4321**
 - **Desktop app:** `pnpm --filter @jarvis/desktop dev` (spawns the daemon, opens the window).
 - **iPhone:** `bash scripts/serve-tailscale.sh` then open the `*.ts.net` URL in Safari →
   Add to Home Screen → enable notifications in Settings.
+- **Run in the cloud (24/7 hub + Mac node):** `docs/CLOUD.md` — one-line Ubuntu installer
+  (`deploy/install-ubuntu.sh`), Docker image (`deploy/Dockerfile`), Tailscale serve/funnel, data
+  migration (`scripts/migrate-to-cloud.sh`) and the Mac node launchd agent
+  (`scripts/install-node-launchd.sh`). Smoke-test the Linux paths locally: `bash deploy/check-linux.sh`.
 - **API access from a browser is gated** (`apps/daemon/src/core/ui-auth.ts`): every
   `/api/*` request and the `/ws` upgrade must come to a loopback/private/`*.ts.net` Host,
   must not name a foreign `Origin`, and must carry the UI token — a random secret in

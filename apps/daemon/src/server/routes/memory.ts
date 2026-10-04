@@ -14,6 +14,7 @@ import {
 import { sqlite } from "../../db/client";
 import * as mk2 from "../../db/repo-mk2";
 import {
+  buildMemoryContext,
   bumpNewSinceProfile,
   getLastExtractedAt,
   getNewSinceProfile,
@@ -84,6 +85,14 @@ r.post("/profile/regenerate", async (c) => {
     warn("memory profile regeneration failed:", message);
     return c.json({ error: `profile regeneration failed: ${message}` }, 502);
   }
+});
+
+/** What the agent would see for `q` (profile + pinned + hybrid hits + knowledge snippets); never marks memories used. */
+r.get("/context", async (c) => {
+  const q = (c.req.query("q") ?? "").slice(0, 500);
+  const ctx = await buildMemoryContext(q, { touch: false });
+  const chars = ctx.profileSummary.length + ctx.memories.reduce((n, m) => n + m.subject.length + m.content.length + 4, 0);
+  return c.json({ ...ctx, chars });
 });
 
 r.get("/stats", (c) => {

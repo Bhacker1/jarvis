@@ -2,9 +2,11 @@
 // Mark II settings sections (Provider, Persona, Voice, Pulse, Calls, Shell
 // allowlist, Approvals). Rendered inside app/settings/page.tsx above the Mark I cards.
 import { useCallback, useEffect, useState } from "react";
-import { Bot, KeyRound, FlaskConical, Check, UserRound, Activity, Terminal, ShieldCheck, Eye, EyeOff, Trash2, PhoneCall } from "lucide-react";
-import type { ProviderInfo } from "@jarvis/shared";
+import { Bot, KeyRound, FlaskConical, Check, UserRound, Activity, Terminal, ShieldCheck, Eye, EyeOff, Trash2, PhoneCall, Ear, Mic, RefreshCw } from "lucide-react";
+import type { ProviderInfo, PresenceStatus, PresenceState, PresenceTestResult, PermissionState } from "@jarvis/shared";
 import { api, DEFAULT_CALLS_SETTINGS, type Mk2Settings, type Mk2SettingsUpdate, type ProviderPreferred, type AgentEffort, type CallsSettings } from "@/lib/api";
+import { presenceApi } from "@/lib/ears";
+import { useGlobalEvents } from "@/lib/ws";
 import { Card, Button, Input, Select, Label, Textarea, Badge, cn } from "@/components/ui";
 import { Toggle, AsyncButton, ErrorBox, LoadingRows, Segmented, useFlash, Pill } from "@/components/mk2";
 import { VoiceSettingsCard } from "@/components/VoiceSettings";
@@ -60,6 +62,7 @@ export function Mk2SettingsSections() {
       <ProviderCard s={s} provider={provider} put={put} onError={(m) => flash(m, "err")} />
       <PersonaCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <VoiceSettingsCard s={s} put={put} onError={(m) => flash(m, "err")} />
+      <PresenceCard onSaved={(m) => flash(m)} onError={(m) => flash(m, "err")} />
       <PulseCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <CallsCard s={s} put={put} onError={(m) => flash(m, "err")} />
       <ShellCard s={s} put={put} onError={(m) => flash(m, "err")} />
@@ -545,6 +548,197 @@ function CallsCard({ s, put, onError }: CardProps) {
           Save call settings
         </AsyncButton>
       </div>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+const PRESENCE_POLL_MS = 3000;
+
+function permTone(p: PermissionState): "emerald" | "red" | "amber" | "zinc" {
+  return p === "granted" ? "emerald" : p === "denied" || p === "restricted" ? "red" : p === "undetermined" ? "amber" : "zinc";
+}
+
+/**
+ * "Presence" — wake word + ambient listening on the Mac (`/api/presence`): the Swift
+ * helper (compiled on first use), Microphone + Speech Recognition permissions, wake
+ * word, chime, barge-in behaviour, and a 3 s microphone test. Settings live in their
+ * own route, so this card loads and saves independently of the Mark II settings blob.
+ */
+function PresenceCard({ onSaved, onError }: { onSaved: (m: string) => void; onError: (m: string) => void }) {
+  const [st, setSt] = useState<PresenceStatus | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [wakeWord, setWakeWord] = useState("jarvis");
+  const [test, setTest] = useState<PresenceTestResult | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await presenceApi.status();
+      setSt(r);
+      setErr(null);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  useEffect(() => {
+    if (st) setWakeWord(st.settings.wakeWord);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st?.settings.wakeWord]);
+
+  // Live state from the daemon (WS global "presence"), plus a light poll while the ears move.
+  useGlobalEvents(["presence"], (e) => {
+    const data = e.data as PresenceState | undefined;
+    if (data && typeof data === "object" && "state" in data) setSt((prev) => (prev ? { ...prev, state: data, running: data.state !== "off" && data.state !== "error" ? true : prev.running } : prev));
+  });
+  const moving = !!st && (st.running || st.helper.compiling || st.state.state === "starting");
+  useEffect(() => {
+    if (!moving) return;
+    const t = setInterval(load, PRESENCE_POLL_MS);
+    return () => clearInterval(t);
+  }, [moving, load]);
+
+  async function save(patch: Parameters<typeof presenceApi.updateSettings>[0], msg: string) {
+    try {
+      const r = await presenceApi.updateSettings(patch);
+      setSt(r);
+      onSaved(msg);
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  }
+
+  async function runTest() {
+    setTesting(true);
+    setTest(null);
+    try {
+      setTest(await presenceApi.test());
+      load();
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  if (err && !st) return <ErrorBox onRetry={load}>Presence unavailable: {err}</ErrorBox>;
+  if (!st) return <LoadingRows n={1} h="h-28" />;
+
+  const s = st.settings;
+  const state = st.state.state;
+  const stateTone = state === "listening" ? "emerald" : state === "capturing" || state === "thinking" ? "indigo" : state === "speaking" ? "violet" : state === "error" ? "red" : state === "starting" ? "amber" : "zinc";
+  const wakeOk = /^[\p{L}\p{N}' -]{2,40}$/u.test(wakeWord.trim());
+  const wakeDirty = wakeWord.trim() !== s.wakeWord;
+
+  return (
+    <Card>
+      <H
+        icon={Ear}
+        color="text-sky-300"
+        right={
+          <span className="flex items-center gap-1.5">
+            <Pill tone={stateTone} live={state === "listening" || state === "capturing"}>
+              {st.supported ? (s.enabled ? state : "off") : "Mac only"}
+            </Pill>
+            <button onClick={load} title="Refresh" className="text-zinc-500 hover:text-zinc-200" aria-label="Refresh presence status">
+              <RefreshCw size={13} />
+            </button>
+          </span>
+        }
+      >
+        Presence
+      </H>
+      <p className="mb-3 text-xs text-zinc-400">
+        Hands-free JARVIS on this Mac: say <span className="text-zinc-200">“{s.wakeWord}”</span> and your request. Speech is recognised on-device where macOS supports it, a short chime confirms the wake word, and
+        “stop” or “never mind” cancels. On the phone, use the ear button on the JARVIS page instead.
+      </p>
+
+      {!st.supported && <p className="mb-3 text-xs text-amber-300">This daemon runs on {st.platform}; ambient listening needs the Mac (or the Mac node).</p>}
+
+      <div className="flex flex-col gap-3">
+        <SettingRow label="Listen on this Mac" hint="Opens the microphone and runs the wake-word helper whenever the daemon is up.">
+          <Toggle checked={s.enabled} onChange={(v) => save({ enabled: v }, v ? "Listening on this Mac" : "Listening off")} label="Listen on this Mac" disabled={!st.supported} />
+        </SettingRow>
+        <SettingRow label="Wake word" hint='"jarvis" also matches common mis-hearings (jarvs, javis, charvis).'>
+          <div className="flex items-center gap-2">
+            <Input value={wakeWord} onChange={(e) => setWakeWord(e.target.value)} className={cn("w-36", !wakeOk && "border-red-400/60")} maxLength={40} aria-label="Wake word" />
+            <AsyncButton size="sm" disabled={!wakeDirty || !wakeOk} onClick={() => save({ wakeWord: wakeWord.trim().toLowerCase() }, `Wake word: ${wakeWord.trim()}`)} onError={onError}>
+              Save
+            </AsyncButton>
+          </div>
+        </SettingRow>
+        <SettingRow label="Chime on wake" hint="A 120 ms tone confirms JARVIS heard its name.">
+          <Toggle checked={s.chime} onChange={(v) => save({ chime: v }, v ? "Chime on" : "Chime off")} label="Chime on wake" />
+        </SettingRow>
+        <SettingRow label="Talking over JARVIS cancels the turn" hint="Barge-in always stops the speech; this also cancels the work in progress.">
+          <Toggle checked={s.bargeInCancels} onChange={(v) => save({ bargeInCancels: v }, v ? "Barge-in cancels the turn" : "Barge-in only stops speech")} label="Barge-in cancels the turn" />
+        </SettingRow>
+      </div>
+
+      {st.supported && (
+        <div className="mt-4 rounded-xl border border-white/10 bg-black/20 p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-zinc-400">Helper</span>
+            <Pill tone={st.helper.compiled ? "emerald" : st.helper.compiling ? "amber" : st.helper.swiftc ? "zinc" : "red"} title={st.helper.binaryPath}>
+              {st.helper.compiled ? "compiled" : st.helper.compiling ? "compiling…" : st.helper.swiftc ? "compiles on first use" : "swiftc missing"}
+            </Pill>
+            <span className="ml-2 mr-1 text-zinc-400">Microphone</span>
+            <Pill tone={permTone(st.permissions.microphone)}>{st.permissions.microphone}</Pill>
+            <span className="ml-2 mr-1 text-zinc-400">Speech Recognition</span>
+            <Pill tone={permTone(st.permissions.speech)}>{st.permissions.speech}</Pill>
+            {st.permissions.onDevice !== null && <Pill tone={st.permissions.onDevice ? "emerald" : "amber"}>{st.permissions.onDevice ? "on-device" : "server recognition"}</Pill>}
+            {typeof st.level === "number" && st.running && (
+              <span className="ml-auto flex items-center gap-1 text-zinc-400" title="Microphone level (RMS)">
+                <Mic size={12} />
+                <span className="inline-block h-1.5 w-20 overflow-hidden rounded-full bg-white/10">
+                  <span className="block h-full rounded-full bg-sky-400 transition-[width]" style={{ width: `${Math.min(100, Math.round(Math.sqrt(st.level) * 100))}%` }} />
+                </span>
+              </span>
+            )}
+          </div>
+          {(st.state.lastUtterance || st.state.heard) && (
+            <div className="mt-2 text-zinc-400">
+              {st.state.heard ? (
+                <>
+                  hearing: <span className="text-zinc-200">“{st.state.heard}”</span>
+                </>
+              ) : (
+                <>
+                  last heard: <span className="text-zinc-200">“{st.state.lastUtterance}”</span>
+                </>
+              )}
+            </div>
+          )}
+          {st.error && <div className="mt-2 text-red-300">{st.error}</div>}
+          {st.instructions.length > 0 && (
+            <ul className="mt-2 list-disc space-y-1 pl-4 text-zinc-300">
+              {st.instructions.map((i) => (
+                <li key={i}>{i}</li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <AsyncButton variant="ghost" size="sm" onClick={runTest} disabled={testing} onError={onError} title='Speaks "Listening, sir." then samples the microphone for 3 seconds'>
+              <FlaskConical size={13} className="mr-1 inline" /> {testing ? "Listening for 3 s…" : "Test microphone"}
+            </AsyncButton>
+            {test && (
+              <span className={cn("text-xs", test.ok ? "text-emerald-300" : "text-amber-300")}>
+                {test.ok && <Check size={13} className="mr-1 inline" />}
+                {test.detail}
+                {test.spoke ? "" : " (could not speak the test line)"}
+              </span>
+            )}
+          </div>
+          <p className="mt-2 text-[11px] text-zinc-500">
+            The helper is a small Swift program compiled from <code className="mono">presence/helper/jarvis-ears.swift</code> into the JARVIS data folder; macOS asks for Microphone and Speech Recognition access on
+            first start. The microphone is paused whenever JARVIS speaks so it never hears itself — only a clearly louder voice interrupts it.
+          </p>
+        </div>
+      )}
     </Card>
   );
 }

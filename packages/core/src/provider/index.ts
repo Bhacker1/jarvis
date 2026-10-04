@@ -41,6 +41,39 @@ export interface SelectProviderOptions {
   env?: NodeJS.ProcessEnv;
   configDir?: string;
   fileExists?: (p: string) => boolean;
+  /** PATH lookup (default `Bun.which`); returns the absolute path or null. */
+  which?: (name: string) => string | null;
+}
+
+/** Env var holding a Claude Code subscription token (`claude setup-token`); lets the CLI run headless on a hub. */
+export const CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
+
+const defaultWhich = (name: string): string | null => {
+  try {
+    return typeof Bun !== "undefined" && typeof Bun.which === "function" ? Bun.which(name) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Resolve the `claude` binary: the configured path when it exists, else `claude` on PATH
+ * (e.g. `npm i -g @anthropic-ai/claude-code` on a Linux hub puts it in /usr/bin or
+ * /usr/local/bin, not ~/.local/bin). Returns null when neither exists.
+ */
+export function resolveClaudeBin(opts: { claudeBin?: string; fileExists?: (p: string) => boolean; which?: (name: string) => string | null } = {}): string | null {
+  const fileExists = opts.fileExists ?? ((p: string) => fs.existsSync(p));
+  const which = opts.which ?? defaultWhich;
+  const configured = opts.claudeBin || DEFAULT_CLAUDE_BIN;
+  if (fileExists(configured)) return configured;
+  const onPath = which("claude");
+  if (onPath && fileExists(onPath)) return onPath;
+  return null;
+}
+
+/** Does the environment carry a Claude Code subscription token (counts as a CLI credential)? */
+export function hasClaudeCliToken(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!env[CLAUDE_OAUTH_TOKEN_ENV]?.trim();
 }
 
 export interface ProviderSelection {
@@ -55,9 +88,15 @@ export interface ProviderSelection {
  */
 export function selectProviderWithReason(opts: SelectProviderOptions = {}): ProviderSelection {
   const fileExists = opts.fileExists ?? ((p: string) => fs.existsSync(p));
-  const claudeBin = opts.claudeBin || DEFAULT_CLAUDE_BIN;
+  const resolved = resolveClaudeBin({ claudeBin: opts.claudeBin, fileExists, which: opts.which });
+  const claudeBin = resolved ?? (opts.claudeBin || DEFAULT_CLAUDE_BIN);
   const creds = detectAnthropicCredentials({ apiKey: opts.apiKey, env: opts.env, configDir: opts.configDir });
-  const cliAvailable = fileExists(claudeBin);
+  const cliAvailable = resolved !== null;
+  // A subscription token in the environment is a CLI credential: with it the CLI works
+  // headless (cloud hub) and, absent explicit Anthropic credentials, it is the reason to
+  // pick the CLI. It never outranks an explicit API key/preference.
+  const cliToken = hasClaudeCliToken(opts.env ?? process.env);
+  const cliWhy = `claude binary at ${claudeBin}${cliToken ? ` + ${CLAUDE_OAUTH_TOKEN_ENV}` : ""}`;
 
   const anthropic = () =>
     new AnthropicProvider({
@@ -72,7 +111,7 @@ export function selectProviderWithReason(opts: SelectProviderOptions = {}): Prov
 
   const preferred = opts.preferred ?? "auto";
   if (preferred === "claude-cli") {
-    if (cliAvailable) return { provider: cli(), reason: "preferred: claude-cli" };
+    if (cliAvailable) return { provider: cli(), reason: `preferred: claude-cli (${cliWhy})` };
     if (creds.available) return { provider: anthropic(), reason: `claude-cli preferred but binary missing at ${claudeBin}; using Anthropic API (${creds.source})` };
   }
   if (preferred === "anthropic") {
@@ -80,9 +119,11 @@ export function selectProviderWithReason(opts: SelectProviderOptions = {}): Prov
     if (cliAvailable) return { provider: cli(), reason: "anthropic preferred but no credentials; falling back to claude-cli" };
   }
   if (creds.available) return { provider: anthropic(), reason: `anthropic credentials found (${creds.source})` };
-  if (cliAvailable) return { provider: cli(), reason: `no Anthropic credentials; using claude binary at ${claudeBin}` };
+  if (cliAvailable) return { provider: cli(), reason: `no Anthropic credentials; using ${cliWhy}` };
   return {
-    provider: new NoneProvider(`No Anthropic credentials found and no claude binary at ${claudeBin}.`),
+    provider: new NoneProvider(
+      `No Anthropic credentials found and no claude binary at ${claudeBin} or on PATH${cliToken ? ` (${CLAUDE_OAUTH_TOKEN_ENV} is set but the CLI is not installed: npm i -g @anthropic-ai/claude-code)` : ""}.`,
+    ),
     reason: "no provider available",
   };
 }

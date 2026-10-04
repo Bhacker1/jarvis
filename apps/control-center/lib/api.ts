@@ -48,6 +48,10 @@ import type {
   McpTestResult,
   CreateMcpServerRequest,
   UpdateMcpServerRequest,
+  NodeInfo,
+  NodeTokenInfo,
+  NodesListResponse,
+  MintNodeTokenResponse,
 } from "@jarvis/shared";
 
 import type { CallRecord, CallStatus, CallBackend } from "@/lib/calls";
@@ -249,6 +253,35 @@ export const api = {
     http<MemoryProfile>("/api/memory/profile", { method: "PUT", body: JSON.stringify({ summary }) }),
   regenerateMemoryProfile: () => http<MemoryProfile>("/api/memory/profile/regenerate", { method: "POST" }),
   memoryStats: () => http<MemoryStats>("/api/memory/stats"),
+  /** What the agent would see for `q`: profile + pinned + hybrid hits + knowledge snippets (never marks memories used). */
+  memoryContext: (q: string) => http<MemoryContextPreview>(`/api/memory/context?q=${encodeURIComponent(q)}`),
+
+  // ---- /api/knowledge (roadmap 3) ---------------------------------------
+  knowledgeStats: () => http<KnowledgeStats>("/api/knowledge"),
+  knowledgeStatus: () => http<KnowledgeStatus>("/api/knowledge/status"),
+  knowledgeSources: () => http<KnowledgeSourceInfo[]>("/api/knowledge/sources"),
+  knowledgeIngest: (b: { source?: string; full?: boolean; cheapOnly?: boolean } = {}) =>
+    http<IngestRunResult>("/api/knowledge/ingest", { method: "POST", body: JSON.stringify(b) }),
+  knowledgeSearch: (q: string, opts: { sources?: string[]; limit?: number; vector?: boolean } = {}) => {
+    const p = new URLSearchParams({ q });
+    if (opts.sources?.length) p.set("sources", opts.sources.join(","));
+    if (opts.limit) p.set("limit", String(opts.limit));
+    if (opts.vector === false) p.set("vector", "0");
+    return http<KnowledgeHit[]>(`/api/knowledge/search?${p.toString()}`);
+  },
+  knowledgeEntities: (opts: { q?: string; kind?: EntityKind | ""; limit?: number } = {}) => {
+    const p = new URLSearchParams();
+    if (opts.q) p.set("q", opts.q);
+    if (opts.kind) p.set("kind", opts.kind);
+    if (opts.limit) p.set("limit", String(opts.limit));
+    const qs = p.toString();
+    return http<KnowledgeEntity[]>(`/api/knowledge/entities${qs ? `?${qs}` : ""}`);
+  },
+  knowledgeEntity: (id: string) => http<EntityLookupResult>(`/api/knowledge/entities/${encodeURIComponent(id)}`),
+  knowledgeEntityLookup: (name: string) => http<EntityLookupResult>(`/api/knowledge/entities/lookup?name=${encodeURIComponent(name)}`),
+  deleteKnowledgeEntity: (id: string) => http<{ ok: boolean }>(`/api/knowledge/entities/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  knowledgeDreams: (limit = 30) => http<DreamRun[]>(`/api/knowledge/dreams?limit=${limit}`),
+  knowledgeDream: () => http<DreamRun>("/api/knowledge/dream", { method: "POST" }),
 
   // ---- /api/pulse ---------------------------------------------------------
   pulseFeed: (limit = 50) => http<PulseFeed>(`/api/pulse/feed?limit=${limit}`),
@@ -408,6 +441,14 @@ export const api = {
     http<{ ok: boolean }>(`/api/calls/${encodeURIComponent(id)}/hangup`, { method: "POST" }),
   /** Short test call ("This is JARVIS. Your calling channel works, sir."). */
   testCall: () => http<PlaceCallResponse>("/api/calls/test", { method: "POST" }),
+
+  // ---- /api/nodes (CLOUD-SPEC "Hub routes": Macs lending tools to this hub) ----
+  /** Known nodes (online/offline, lent tools/channels) + minted tokens (never the hashes). */
+  nodes: () => http<NodesListResponse>("/api/nodes"),
+  /** Mint a node token. The plaintext token is returned ONCE, with the exact install command. */
+  mintNodeToken: (name: string) => http<MintNodeTokenResponse>("/api/nodes/tokens", { method: "POST", body: JSON.stringify({ name }) }),
+  /** Revoke a token; any Mac connected with it is disconnected. */
+  revokeNodeToken: (id: string) => http<{ ok: boolean; id: string; name: string; disconnected: number }>(`/api/nodes/tokens/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 async function errorMessage(r: Response, fallback: string): Promise<string> {
@@ -609,5 +650,153 @@ export interface Mk2SettingsUpdate {
 }
 
 /** Re-exported for convenience so pages import one module. */
-export type { Pulse, Approval, Memory, Protocol, ProtocolRun, ConnectorInfoFull, ChannelInfoFull, McpServerInfo };
+export type { Pulse, Approval, Memory, Protocol, ProtocolRun, ConnectorInfoFull, ChannelInfoFull, McpServerInfo, NodeInfo, NodeTokenInfo, NodesListResponse, MintNodeTokenResponse };
 export type { CallRecord, CallStatus, CallBackend, CallTranscriptEntry } from "@/lib/calls";
+
+// ---------------------------------------------------------------------------
+// Knowledge (roadmap 3) wire shapes — mirror apps/daemon/src/knowledge/types.ts.
+// ---------------------------------------------------------------------------
+
+export const ENTITY_KINDS = ["person", "project", "org", "place", "thing"] as const;
+export type EntityKind = (typeof ENTITY_KINDS)[number];
+
+export interface SourceStatus {
+  state: "ready" | "needs_setup" | "unavailable" | "error";
+  detail?: string;
+}
+
+export interface SourceIngestStats {
+  source: string;
+  startedAt: number;
+  finishedAt: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  removed: number;
+  chunks: number;
+  error: string | null;
+  incremental: boolean;
+}
+
+export interface IngestRunResult {
+  startedAt: number;
+  finishedAt: number;
+  sources: SourceIngestStats[];
+  embedded: number;
+  entitiesUpserted: number;
+  relationsUpserted: number;
+}
+
+export interface KnowledgeSourceInfo {
+  id: string;
+  label: string;
+  cheap: boolean;
+  status: SourceStatus;
+  docs: number;
+  chunks: number;
+  embedded: number;
+  lastIngestAt: number | null;
+  lastIngest: SourceIngestStats | null;
+  running: boolean;
+}
+
+export interface KnowledgeHit {
+  id: string;
+  source: string;
+  sourceRef: string;
+  title: string;
+  text: string;
+  /** ≤ 300 chars, added by the search route. */
+  snippet: string;
+  chunkIndex: number;
+  updatedAt: number;
+  score: number;
+  via: ("fts" | "vector")[];
+}
+
+export interface EmbedderStatus {
+  model: string;
+  ready: boolean;
+  loading: boolean;
+  error: string | null;
+  loadMs: number | null;
+  dims: number | null;
+  cacheDir: string;
+}
+
+export interface KnowledgeStats {
+  docs: number;
+  chunks: number;
+  embedded: number;
+  entities: number;
+  relations: number;
+  sources: number;
+  lastIngestAt: number | null;
+  lastDreamAt: number | null;
+  embedder: EmbedderStatus;
+  fts: boolean;
+}
+
+export interface KnowledgeStatus {
+  embedder: EmbedderStatus;
+  fts: boolean;
+  ingesting: boolean;
+  dreaming: boolean;
+}
+
+export interface KnowledgeEntity {
+  id: string;
+  kind: EntityKind;
+  name: string;
+  summary: string;
+  aliases: string[];
+  updatedAt: number;
+}
+
+export interface KnowledgeRelation {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: string;
+  note: string | null;
+  updatedAt: number;
+}
+
+export interface EntityLookupResult {
+  entity: KnowledgeEntity;
+  relations: { relation: KnowledgeRelation; other: KnowledgeEntity | null }[];
+  knowledge: KnowledgeHit[];
+  memories: { id: string; kind: string; subject: string; content: string }[];
+}
+
+export interface DreamStats {
+  conversationsRead: number;
+  turnsRead: number;
+  eventsRead: number;
+  factsInserted: number;
+  factsMerged: number;
+  memoriesMerged: number;
+  memoriesDecayed: number;
+  memoriesArchived: number;
+  profileRefreshed: boolean;
+  briefsWritten: number;
+  entitiesTouched: number;
+  provider: string | null;
+  durationMs: number;
+}
+
+export interface DreamRun {
+  id: string;
+  startedAt: number;
+  finishedAt: number | null;
+  stats: Partial<DreamStats>;
+  notes: string | null;
+}
+
+export interface MemoryContextPreview {
+  profileSummary: string;
+  memories: { subject: string; content: string }[];
+  knowledge: { source: string; sourceRef: string; title: string; snippet: string }[];
+  chars: number;
+}

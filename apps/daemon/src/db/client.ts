@@ -376,6 +376,52 @@ function ensureMk2Schema() {
     );
     CREATE INDEX IF NOT EXISTS calls_started_idx ON calls(started_at);
     CREATE INDEX IF NOT EXISTS calls_status_idx ON calls(status);
+
+    -- Knowledge (roadmap 3): chunked, embedded documents from every ingest source
+    CREATE TABLE IF NOT EXISTS knowledge_docs (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      source_ref TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      text TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL DEFAULT 0,
+      hash TEXT NOT NULL DEFAULT '',
+      embedding BLOB,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS knowledge_docs_source_ref_idx ON knowledge_docs(source, source_ref);
+    CREATE INDEX IF NOT EXISTS knowledge_docs_updated_idx ON knowledge_docs(updated_at);
+
+    CREATE TABLE IF NOT EXISTS entities (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS entities_kind_idx ON entities(kind);
+    CREATE INDEX IF NOT EXISTS entities_name_idx ON entities(name);
+
+    CREATE TABLE IF NOT EXISTS relations (
+      id TEXT PRIMARY KEY,
+      from_id TEXT NOT NULL,
+      to_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      note TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS relations_from_idx ON relations(from_id);
+    CREATE INDEX IF NOT EXISTS relations_to_idx ON relations(to_id);
+
+    CREATE TABLE IF NOT EXISTS dream_runs (
+      id TEXT PRIMARY KEY,
+      started_at INTEGER NOT NULL,
+      finished_at INTEGER,
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      notes TEXT
+    );
+    CREATE INDEX IF NOT EXISTS dream_runs_started_idx ON dream_runs(started_at);
   `);
 
   // FTS5 index over memories, kept in sync by triggers. We store a copy of the
@@ -420,6 +466,48 @@ function ensureMk2Schema() {
   } catch (e) {
     ftsAvailable = false;
     warn("failed to create memories_fts; falling back to LIKE search:", (e as Error).message);
+  }
+  ensureKnowledgeFts();
+}
+
+/**
+ * FTS5 index over knowledge chunks (same copy-the-text design as memories_fts,
+ * for the same TEXT-primary-key reason). Only attempted when FTS5 is available;
+ * knowledge search falls back to LIKE + vectors otherwise.
+ */
+let knowledgeFtsAvailable = false;
+export const isKnowledgeFtsAvailable = () => knowledgeFtsAvailable;
+
+function ensureKnowledgeFts() {
+  knowledgeFtsAvailable = false;
+  if (!ftsAvailable) return;
+  try {
+    sqlite.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+        doc_id UNINDEXED,
+        title,
+        text,
+        tokenize = 'porter unicode61'
+      );
+      CREATE TRIGGER IF NOT EXISTS knowledge_docs_ai AFTER INSERT ON knowledge_docs BEGIN
+        INSERT INTO knowledge_fts(doc_id, title, text) VALUES (new.id, new.title, new.text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS knowledge_docs_ad AFTER DELETE ON knowledge_docs BEGIN
+        DELETE FROM knowledge_fts WHERE doc_id = old.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS knowledge_docs_au AFTER UPDATE OF title, text ON knowledge_docs BEGIN
+        DELETE FROM knowledge_fts WHERE doc_id = old.id;
+        INSERT INTO knowledge_fts(doc_id, title, text) VALUES (new.id, new.title, new.text);
+      END;
+    `);
+    const docs = sqlite.query<{ c: number }, []>("SELECT count(*) AS c FROM knowledge_docs").get()?.c ?? 0;
+    const idx = sqlite.query<{ c: number }, []>("SELECT count(*) AS c FROM knowledge_fts").get()?.c ?? 0;
+    if (docs > 0 && idx === 0) {
+      sqlite.exec("INSERT INTO knowledge_fts(doc_id, title, text) SELECT id, title, text FROM knowledge_docs");
+    }
+    knowledgeFtsAvailable = true;
+  } catch (e) {
+    warn("failed to create knowledge_fts; knowledge search falls back to LIKE + vectors:", (e as Error).message);
   }
 }
 

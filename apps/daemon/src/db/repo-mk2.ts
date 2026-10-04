@@ -1697,3 +1697,518 @@ export function pruneCalls(olderThanMs = 90 * DAY_MS): number {
   const res = sqlite.query("DELETE FROM calls WHERE ended_at IS NOT NULL AND ended_at < ?").run(now() - olderThanMs);
   return Number((res as { changes?: number }).changes ?? 0);
 }
+
+// ===========================================================================
+// Knowledge (roadmap 3): knowledge_docs (+ knowledge_fts), entities, relations,
+// dream_runs. Raw SQL over the tables appended in client.ts; the wire shapes
+// live in ../knowledge/types.ts (packages/shared is owned by another agent).
+// ===========================================================================
+
+import { isKnowledgeFtsAvailable } from "./client";
+
+export interface KnowledgeDocRow {
+  id: string;
+  source: string;
+  sourceRef: string;
+  title: string;
+  text: string;
+  chunkIndex: number;
+  hash: string;
+  updatedAt: number;
+}
+
+export interface KnowledgeChunkInput {
+  text: string;
+  embedding?: Float32Array | null;
+}
+
+export interface KnowledgeSourceStat {
+  source: string;
+  docs: number;
+  chunks: number;
+  embedded: number;
+  lastUpdatedAt: number | null;
+}
+
+const KDOC_COLS = "id, source, source_ref AS sourceRef, title, text, chunk_index AS chunkIndex, hash, updated_at AS updatedAt";
+
+/** Float32Array → SQLite BLOB (little-endian, as the platform writes it). */
+export function embeddingToBlob(v: Float32Array): Uint8Array {
+  return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+}
+
+/** SQLite BLOB → Float32Array (copies so the view is 4-byte aligned). */
+export function blobToEmbedding(b: Uint8Array | ArrayBuffer | null | undefined): Float32Array | null {
+  if (!b) return null;
+  const bytes = b instanceof Uint8Array ? b : new Uint8Array(b);
+  if (bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) return null;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Float32Array(copy.buffer);
+}
+
+/** Stored content hash for one (source, source_ref) document, or null when unknown. */
+export function getKnowledgeHash(source: string, sourceRef: string): string | null {
+  const r = sqlite
+    .query<{ hash: string }, [string, string]>("SELECT hash FROM knowledge_docs WHERE source = ? AND source_ref = ? ORDER BY chunk_index LIMIT 1")
+    .get(source, sourceRef);
+  return r?.hash ?? null;
+}
+
+/** Replace every chunk of one document atomically. Returns the inserted rows. */
+export function replaceKnowledgeDoc(
+  doc: { source: string; sourceRef: string; title: string; hash: string; updatedAt?: number },
+  chunks: KnowledgeChunkInput[],
+): KnowledgeDocRow[] {
+  const ts = doc.updatedAt ?? now();
+  const ids: string[] = [];
+  const tx = sqlite.transaction(() => {
+    sqlite.query("DELETE FROM knowledge_docs WHERE source = ? AND source_ref = ?").run(doc.source, doc.sourceRef);
+    const ins = sqlite.query(
+      "INSERT INTO knowledge_docs (id, source, source_ref, title, text, chunk_index, hash, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    chunks.forEach((c, i) => {
+      const id = uuid();
+      ids.push(id);
+      ins.run(id, doc.source, doc.sourceRef, doc.title, c.text, i, doc.hash, c.embedding ? embeddingToBlob(c.embedding) : null, ts);
+    });
+  });
+  tx();
+  return ids.length ? getKnowledgeDocs(ids) : [];
+}
+
+export function deleteKnowledgeDoc(source: string, sourceRef: string): number {
+  const res = sqlite.query("DELETE FROM knowledge_docs WHERE source = ? AND source_ref = ?").run(source, sourceRef);
+  return Number((res as { changes?: number }).changes ?? 0);
+}
+
+export function deleteKnowledgeSource(source: string): number {
+  const res = sqlite.query("DELETE FROM knowledge_docs WHERE source = ?").run(source);
+  return Number((res as { changes?: number }).changes ?? 0);
+}
+
+/** Source_refs of one source that are NOT in `keep` (for pruning retired documents). */
+export function listKnowledgeRefs(source: string): string[] {
+  return sqlite
+    .query<{ r: string }, [string]>("SELECT DISTINCT source_ref AS r FROM knowledge_docs WHERE source = ?")
+    .all(source)
+    .map((x) => x.r);
+}
+
+export function getKnowledgeDocs(ids: string[]): KnowledgeDocRow[] {
+  if (ids.length === 0) return [];
+  const out: KnowledgeDocRow[] = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const slice = ids.slice(i, i + 500);
+    const rows = sqlite
+      .query<KnowledgeDocRow, string[]>(`SELECT ${KDOC_COLS} FROM knowledge_docs WHERE id IN (${slice.map(() => "?").join(",")})`)
+      .all(...slice);
+    out.push(...rows);
+  }
+  const byId = new Map(out.map((r) => [r.id, r] as const));
+  return ids.map((id) => byId.get(id)).filter((r): r is KnowledgeDocRow => !!r);
+}
+
+export function listKnowledgeDocsBySourceRef(source: string, sourceRef: string): KnowledgeDocRow[] {
+  return sqlite
+    .query<KnowledgeDocRow, [string, string]>(`SELECT ${KDOC_COLS} FROM knowledge_docs WHERE source = ? AND source_ref = ? ORDER BY chunk_index`)
+    .all(source, sourceRef);
+}
+
+/** Chunks without an embedding yet (oldest first). */
+export function listKnowledgeDocsMissingEmbedding(limit = 256, sources?: string[]): KnowledgeDocRow[] {
+  const where = sources?.length ? ` AND source IN (${sources.map(() => "?").join(",")})` : "";
+  return sqlite
+    .query<KnowledgeDocRow, (string | number)[]>(`SELECT ${KDOC_COLS} FROM knowledge_docs WHERE embedding IS NULL${where} ORDER BY updated_at ASC LIMIT ?`)
+    .all(...(sources?.length ? sources : []), limit);
+}
+
+export function setKnowledgeEmbedding(id: string, embedding: Float32Array): void {
+  sqlite.query("UPDATE knowledge_docs SET embedding = ? WHERE id = ?").run(embeddingToBlob(embedding), id);
+}
+
+export function setKnowledgeEmbeddings(rows: { id: string; embedding: Float32Array }[]): void {
+  if (!rows.length) return;
+  const tx = sqlite.transaction(() => {
+    const q = sqlite.query("UPDATE knowledge_docs SET embedding = ? WHERE id = ?");
+    for (const r of rows) q.run(embeddingToBlob(r.embedding), r.id);
+  });
+  tx();
+}
+
+/** Every embedded chunk's vector (capped) — the in-process cosine scan reads this. */
+export function listKnowledgeEmbeddings(opts: { sources?: string[]; limit?: number } = {}): { id: string; source: string; embedding: Float32Array }[] {
+  const where = opts.sources?.length ? ` AND source IN (${opts.sources.map(() => "?").join(",")})` : "";
+  const rows = sqlite
+    .query<{ id: string; source: string; embedding: Uint8Array | null }, (string | number)[]>(
+      `SELECT id, source, embedding FROM knowledge_docs WHERE embedding IS NOT NULL${where} ORDER BY updated_at DESC LIMIT ?`,
+    )
+    .all(...(opts.sources?.length ? opts.sources : []), Math.min(Math.max(opts.limit ?? 50_000, 1), 50_000));
+  const out: { id: string; source: string; embedding: Float32Array }[] = [];
+  for (const r of rows) {
+    const v = blobToEmbedding(r.embedding);
+    if (v) out.push({ id: r.id, source: r.source, embedding: v });
+  }
+  return out;
+}
+
+export function countKnowledgeDocs(opts: { source?: string; since?: number } = {}): number {
+  const conds: string[] = [];
+  const params: (string | number)[] = [];
+  if (opts.source) {
+    conds.push("source = ?");
+    params.push(opts.source);
+  }
+  if (opts.since !== undefined) {
+    conds.push("updated_at > ?");
+    params.push(opts.since);
+  }
+  const r = sqlite
+    .query<{ c: number }, (string | number)[]>(`SELECT count(*) AS c FROM knowledge_docs${conds.length ? ` WHERE ${conds.join(" AND ")}` : ""}`)
+    .get(...params);
+  return r?.c ?? 0;
+}
+
+export function knowledgeSourceStats(): KnowledgeSourceStat[] {
+  return sqlite
+    .query<KnowledgeSourceStat, []>(
+      `SELECT source, count(DISTINCT source_ref) AS docs, count(*) AS chunks,
+              sum(CASE WHEN embedding IS NULL THEN 0 ELSE 1 END) AS embedded, max(updated_at) AS lastUpdatedAt
+       FROM knowledge_docs GROUP BY source ORDER BY source`,
+    )
+    .all()
+    .map((r) => ({ ...r, docs: Number(r.docs), chunks: Number(r.chunks), embedded: Number(r.embedded ?? 0), lastUpdatedAt: r.lastUpdatedAt ?? null }));
+}
+
+/** Chunks updated after `since` (for entity extraction over new material). */
+export function listKnowledgeDocsSince(since: number, opts: { limit?: number; sources?: string[] } = {}): KnowledgeDocRow[] {
+  const where = opts.sources?.length ? ` AND source IN (${opts.sources.map(() => "?").join(",")})` : "";
+  return sqlite
+    .query<KnowledgeDocRow, (string | number)[]>(`SELECT ${KDOC_COLS} FROM knowledge_docs WHERE updated_at > ?${where} ORDER BY updated_at ASC LIMIT ?`)
+    .all(since, ...(opts.sources?.length ? opts.sources : []), Math.min(Math.max(opts.limit ?? 500, 1), 5000));
+}
+
+export interface KnowledgeFtsHit {
+  doc: KnowledgeDocRow;
+  /** -bm25 (higher is better) for FTS5; token overlap for the LIKE fallback. */
+  score: number;
+}
+
+/** Lexical search over knowledge chunks: FTS5 bm25 (title 2x) or a LIKE scan. */
+export function searchKnowledgeFts(query: string, opts: { limit?: number; sources?: string[] } = {}): KnowledgeFtsHit[] {
+  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 200);
+  const srcFilter = (d: KnowledgeDocRow) => !opts.sources || opts.sources.length === 0 || opts.sources.includes(d.source);
+  if (isKnowledgeFtsAvailable()) {
+    const match = ftsQuery(query, "or");
+    if (!match) return [];
+    try {
+      const rows = sqlite
+        .query<KnowledgeDocRow & { score: number }, [string, number]>(
+          `SELECT d.id, d.source, d.source_ref AS sourceRef, d.title, d.text, d.chunk_index AS chunkIndex, d.hash, d.updated_at AS updatedAt,
+                  -bm25(knowledge_fts, 0.0, 2.0, 1.0) AS score
+           FROM knowledge_fts f JOIN knowledge_docs d ON d.id = f.doc_id
+           WHERE knowledge_fts MATCH ? ORDER BY score DESC LIMIT ?`,
+        )
+        .all(match, limit * 4);
+      return rows
+        .map((r) => {
+          const { score, ...doc } = r;
+          return { doc, score: Number(score) };
+        })
+        .filter((h) => srcFilter(h.doc))
+        .slice(0, limit);
+    } catch {
+      /* malformed MATCH → LIKE below */
+    }
+  }
+  const toks = tokenize(query).slice(0, 12);
+  if (toks.length === 0) return [];
+  const where = toks.map(() => "(lower(title) LIKE ? ESCAPE '\\' OR lower(text) LIKE ? ESCAPE '\\')").join(" OR ");
+  const params: string[] = [];
+  for (const t of toks) {
+    const like = `%${t.replace(/[%_\\]/g, (c) => "\\" + c)}%`;
+    params.push(like, like);
+  }
+  const rows = sqlite.query<KnowledgeDocRow, string[]>(`SELECT ${KDOC_COLS} FROM knowledge_docs WHERE ${where} LIMIT 1000`).all(...params);
+  return rows
+    .map((doc) => ({ doc, score: tokenSimilarity(query, `${doc.title} ${doc.text}`) + (doc.title.toLowerCase().includes(query.toLowerCase()) ? 0.5 : 0) }))
+    .filter((h) => srcFilter(h.doc))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
+// ---- entities + relations --------------------------------------------------
+
+export const ENTITY_KINDS = ["person", "project", "org", "place", "thing"] as const;
+export type EntityKind = (typeof ENTITY_KINDS)[number];
+
+export interface EntityRow {
+  id: string;
+  kind: EntityKind;
+  name: string;
+  summary: string;
+  aliases: string[];
+  updatedAt: number;
+}
+
+export interface RelationRow {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: string;
+  note: string | null;
+  updatedAt: number;
+}
+
+interface RawEntity {
+  id: string;
+  kind: string;
+  name: string;
+  summary: string;
+  aliases_json: string;
+  updated_at: number;
+}
+
+function toEntity(r: RawEntity): EntityRow {
+  const aliases = fromJson<unknown>(r.aliases_json, []);
+  return {
+    id: r.id,
+    kind: (ENTITY_KINDS as readonly string[]).includes(r.kind) ? (r.kind as EntityKind) : "thing",
+    name: r.name,
+    summary: r.summary ?? "",
+    aliases: Array.isArray(aliases) ? aliases.filter((a): a is string => typeof a === "string") : [],
+    updatedAt: r.updated_at,
+  };
+}
+
+export function normaliseEntityName(s: string): string {
+  return s
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function getEntity(id: string): EntityRow | null {
+  const r = sqlite.query<RawEntity, [string]>("SELECT * FROM entities WHERE id = ?").get(id);
+  return r ? toEntity(r) : null;
+}
+
+/** Exact (normalised) match on name or any alias; optional kind restriction. */
+export function findEntityByName(name: string, kind?: EntityKind): EntityRow | null {
+  const key = normaliseEntityName(name);
+  if (!key) return null;
+  const rows = sqlite.query<RawEntity, []>("SELECT * FROM entities ORDER BY updated_at DESC").all();
+  for (const r of rows) {
+    const e = toEntity(r);
+    if (kind && e.kind !== kind) continue;
+    if (normaliseEntityName(e.name) === key) return e;
+    if (e.aliases.some((a) => normaliseEntityName(a) === key)) return e;
+  }
+  return null;
+}
+
+export function listEntities(opts: { kind?: EntityKind; q?: string; limit?: number } = {}): EntityRow[] {
+  const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
+  const rows = opts.kind
+    ? sqlite.query<RawEntity, [string]>("SELECT * FROM entities WHERE kind = ? ORDER BY updated_at DESC").all(opts.kind)
+    : sqlite.query<RawEntity, []>("SELECT * FROM entities ORDER BY updated_at DESC").all();
+  let list = rows.map(toEntity);
+  if (opts.q?.trim()) {
+    const key = normaliseEntityName(opts.q);
+    list = list.filter((e) => normaliseEntityName(e.name).includes(key) || e.aliases.some((a) => normaliseEntityName(a).includes(key)) || normaliseEntityName(e.summary).includes(key));
+  }
+  return list.slice(0, limit);
+}
+
+export function countEntities(): number {
+  return sqlite.query<{ c: number }, []>("SELECT count(*) AS c FROM entities").get()?.c ?? 0;
+}
+
+/**
+ * Insert or merge an entity: an existing row with the same normalised name /
+ * alias (same kind) absorbs the new aliases and, when given, the new summary.
+ */
+export function upsertEntity(data: { kind: EntityKind; name: string; summary?: string; aliases?: string[] }): { entity: EntityRow; created: boolean } {
+  const name = data.name.replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!name) throw new Error("entity name is required");
+  const incomingAliases = (data.aliases ?? []).map((a) => a.replace(/\s+/g, " ").trim().slice(0, 200)).filter((a) => a && normaliseEntityName(a) !== normaliseEntityName(name));
+  const existing = findEntityByName(name, data.kind) ?? incomingAliases.map((a) => findEntityByName(a, data.kind)).find((e): e is EntityRow => !!e) ?? null;
+  const ts = now();
+  if (existing) {
+    const seen = new Set(existing.aliases.map(normaliseEntityName));
+    seen.add(normaliseEntityName(existing.name));
+    const merged = [...existing.aliases];
+    for (const a of [name, ...incomingAliases]) {
+      const k = normaliseEntityName(a);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      merged.push(a);
+    }
+    const summary = data.summary?.trim() ? data.summary.trim().slice(0, 2000) : existing.summary;
+    sqlite.query("UPDATE entities SET summary = ?, aliases_json = ?, updated_at = ? WHERE id = ?").run(summary, toJson(merged.slice(0, 40)), ts, existing.id);
+    return { entity: getEntity(existing.id)!, created: false };
+  }
+  const id = uuid();
+  sqlite
+    .query("INSERT INTO entities (id, kind, name, summary, aliases_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(id, data.kind, name, (data.summary ?? "").trim().slice(0, 2000), toJson([...new Set(incomingAliases)].slice(0, 40)), ts);
+  return { entity: getEntity(id)!, created: true };
+}
+
+export function deleteEntity(id: string): boolean {
+  const tx = sqlite.transaction(() => {
+    sqlite.query("DELETE FROM relations WHERE from_id = ? OR to_id = ?").run(id, id);
+    return Number((sqlite.query("DELETE FROM entities WHERE id = ?").run(id) as { changes?: number }).changes ?? 0);
+  });
+  return tx() > 0;
+}
+
+interface RawRelation {
+  id: string;
+  from_id: string;
+  to_id: string;
+  kind: string;
+  note: string | null;
+  updated_at: number;
+}
+
+const toRelation = (r: RawRelation): RelationRow => ({ id: r.id, fromId: r.from_id, toId: r.to_id, kind: r.kind, note: r.note ?? null, updatedAt: r.updated_at });
+
+/** One row per (from, to, kind); the note is refreshed on repeat. */
+export function upsertRelation(data: { fromId: string; toId: string; kind: string; note?: string | null }): RelationRow {
+  const kind = data.kind.trim().toLowerCase().replace(/\s+/g, "_").slice(0, 60) || "related_to";
+  const ts = now();
+  const existing = sqlite
+    .query<RawRelation, [string, string, string]>("SELECT * FROM relations WHERE from_id = ? AND to_id = ? AND kind = ?")
+    .get(data.fromId, data.toId, kind);
+  if (existing) {
+    sqlite.query("UPDATE relations SET note = ?, updated_at = ? WHERE id = ?").run(data.note?.trim().slice(0, 500) ?? existing.note, ts, existing.id);
+    return toRelation(sqlite.query<RawRelation, [string]>("SELECT * FROM relations WHERE id = ?").get(existing.id)!);
+  }
+  const id = uuid();
+  sqlite.query("INSERT INTO relations (id, from_id, to_id, kind, note, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, data.fromId, data.toId, kind, data.note?.trim().slice(0, 500) ?? null, ts);
+  return toRelation(sqlite.query<RawRelation, [string]>("SELECT * FROM relations WHERE id = ?").get(id)!);
+}
+
+export function listRelationsFor(entityId: string, limit = 100): RelationRow[] {
+  return sqlite
+    .query<RawRelation, [string, string, number]>("SELECT * FROM relations WHERE from_id = ? OR to_id = ? ORDER BY updated_at DESC LIMIT ?")
+    .all(entityId, entityId, limit)
+    .map(toRelation);
+}
+
+export function countRelations(): number {
+  return sqlite.query<{ c: number }, []>("SELECT count(*) AS c FROM relations").get()?.c ?? 0;
+}
+
+// ---- dream runs -------------------------------------------------------------
+
+export interface DreamRunRow {
+  id: string;
+  startedAt: number;
+  finishedAt: number | null;
+  stats: Record<string, unknown>;
+  notes: string | null;
+}
+
+interface RawDreamRun {
+  id: string;
+  started_at: number;
+  finished_at: number | null;
+  stats_json: string;
+  notes: string | null;
+}
+
+const toDreamRun = (r: RawDreamRun): DreamRunRow => ({
+  id: r.id,
+  startedAt: r.started_at,
+  finishedAt: r.finished_at ?? null,
+  stats: fromJson<Record<string, unknown>>(r.stats_json, {}),
+  notes: r.notes ?? null,
+});
+
+export function createDreamRun(startedAt = now()): DreamRunRow {
+  const id = uuid();
+  sqlite.query("INSERT INTO dream_runs (id, started_at, finished_at, stats_json, notes) VALUES (?, ?, NULL, '{}', NULL)").run(id, startedAt);
+  return getDreamRun(id)!;
+}
+
+export function finishDreamRun(id: string, stats: Record<string, unknown>, notes?: string | null, finishedAt = now()): DreamRunRow | null {
+  sqlite.query("UPDATE dream_runs SET finished_at = ?, stats_json = ?, notes = ? WHERE id = ?").run(finishedAt, toJson(stats), notes ?? null, id);
+  return getDreamRun(id);
+}
+
+export function getDreamRun(id: string): DreamRunRow | null {
+  const r = sqlite.query<RawDreamRun, [string]>("SELECT * FROM dream_runs WHERE id = ?").get(id);
+  return r ? toDreamRun(r) : null;
+}
+
+export function listDreamRuns(limit = 30): DreamRunRow[] {
+  return sqlite
+    .query<RawDreamRun, [number]>("SELECT * FROM dream_runs ORDER BY started_at DESC LIMIT ?")
+    .all(Math.min(Math.max(limit, 1), 500))
+    .map(toDreamRun);
+}
+
+export function lastDreamRun(): DreamRunRow | null {
+  const r = sqlite.query<RawDreamRun, []>("SELECT * FROM dream_runs WHERE finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1").get();
+  return r ? toDreamRun(r) : null;
+}
+
+export function pruneDreamRuns(olderThanMs = 180 * DAY_MS): number {
+  const res = sqlite.query("DELETE FROM dream_runs WHERE started_at < ?").run(now() - olderThanMs);
+  return Number((res as { changes?: number }).changes ?? 0);
+}
+
+/** Messages (user/assistant) across every conversation in a window — the dream's raw material. */
+export function listMessagesBetween(opts: { since: number; until?: number; excludeConversationIds?: string[]; limit?: number }): AgentMessage[] {
+  const until = opts.until ?? now();
+  const ex = opts.excludeConversationIds ?? [];
+  const rows = db
+    .select()
+    .from(messages)
+    .where(and(gt(messages.createdAt, opts.since), lt(messages.createdAt, until + 1)))
+    .orderBy(asc(messages.createdAt))
+    .limit(Math.min(Math.max(opts.limit ?? 2000, 1), 10_000))
+    .all();
+  return rows.filter((r) => !ex.includes(r.conversationId)).map(toMessage);
+}
+
+/**
+ * Memories not used for `unusedForMs` that are neither pinned nor user-asserted:
+ * the only rows the dream is allowed to decay.
+ */
+export function listDecayCandidates(opts: { unusedForMs: number; now?: number; limit?: number }): Memory[] {
+  const ts = (opts.now ?? now()) - opts.unusedForMs;
+  const rows = sqlite
+    .query<MemoryRow, [number, number, number]>(
+      `SELECT id, kind, subject, content, confidence, source, source_ref AS sourceRef, created_at AS createdAt,
+              updated_at AS updatedAt, last_used_at AS lastUsedAt, pinned, archived
+       FROM memories
+       WHERE archived = 0 AND pinned = 0 AND source != 'user'
+         AND COALESCE(last_used_at, updated_at) < ? AND updated_at < ?
+       ORDER BY COALESCE(last_used_at, updated_at) ASC LIMIT ?`,
+    )
+    .all(ts, ts, Math.min(Math.max(opts.limit ?? 500, 1), 5000));
+  return rows.map(toMemory);
+}
+
+/** Memories by id, in the order given (missing ids are skipped). */
+export function getMemoriesByIds(ids: string[]): Memory[] {
+  if (ids.length === 0) return [];
+  const out = new Map<string, Memory>();
+  for (let i = 0; i < ids.length; i += 500) {
+    const slice = ids.slice(i, i + 500);
+    const rows = sqlite
+      .query<MemoryRow, string[]>(
+        `SELECT id, kind, subject, content, confidence, source, source_ref AS sourceRef, created_at AS createdAt,
+                updated_at AS updatedAt, last_used_at AS lastUsedAt, pinned, archived
+         FROM memories WHERE id IN (${slice.map(() => "?").join(",")})`,
+      )
+      .all(...slice);
+    for (const r of rows) out.set(r.id, toMemory(r));
+  }
+  return ids.map((id) => out.get(id)).filter((m): m is Memory => !!m);
+}

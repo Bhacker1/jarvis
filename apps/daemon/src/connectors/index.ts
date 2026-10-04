@@ -203,6 +203,7 @@ function registerSafely(connector: Connector, origin: string): boolean {
 async function registerSiblingConnectors(): Promise<void> {
   const siblings: [string, () => Promise<unknown>, string][] = [
     ["memory", () => import("../memory"), "memoryConnector"],
+    ["knowledge", () => import("../knowledge"), "knowledgeConnector"],
     ["pulse", () => import("../pulse"), "pulseConnector"],
     ["protocols", () => import("../protocols"), "protocolsConnector"],
     ["calls", () => import("../calls"), "callsConnector"],
@@ -725,4 +726,63 @@ export async function noteOauthCompleted(connectorId: string): Promise<Connector
   broadcastStatus(connectorId, st, { oauth: "completed" });
   if (eventSourcesOn) await reconcileSourcesFor(connectorId, st.state);
   return st;
+}
+
+// ---------------------------------------------------------------------------
+// runtime connectors (hub ⇄ Mac node proxies — nodes/registry.ts)
+// ---------------------------------------------------------------------------
+// A node's connectors come and go after boot. These helpers register/activate
+// them into the live registries exactly like boot-time connectors (status
+// broadcasts, event-source reconciliation, policy by risk) so the agent, the
+// approvals flow and `/api/connectors` need no special cases.
+
+/**
+ * Register a connector after boot and activate its tools. An existing connector
+ * with the same id is replaced (its tools unregistered first). Resolves to the
+ * fresh status (broadcast when it changed).
+ */
+export async function registerRuntimeConnector(connector: Connector, opts: { trusted?: boolean } = {}): Promise<ConnectorStatus> {
+  const { connectors } = regs();
+  if (connectors.has(connector.id)) await unregisterRuntimeConnector(connector.id, { quiet: true });
+  connectors.register(connector, { trusted: opts.trusted ?? trustSetting(connector.id) ?? true });
+  const tools = activateOne(connector.id);
+  hostLog(SCOPE, "info", `runtime connector ${connector.id} registered (${tools.length} tool${tools.length === 1 ? "" : "s"})`);
+  const st = await statusOf(connector.id, { force: true });
+  if (eventSourcesOn) await reconcileSourcesFor(connector.id, st.state);
+  return st;
+}
+
+/** Remove a runtime connector and its tools. Returns false when it was not registered. */
+export async function unregisterRuntimeConnector(id: string, opts: { quiet?: boolean } = {}): Promise<boolean> {
+  if (!toolRegistry || !connectorRegistry || !connectorRegistry.has(id)) return false;
+  stopSourcesFor(id);
+  connectorRegistry.deactivate(id, toolRegistry);
+  connectorRegistry.unregister(id);
+  const had = lastStates.delete(id);
+  if (had && !opts.quiet) broadcastStatus(id, { state: "unavailable", detail: "removed" }, { removed: true });
+  return true;
+}
+
+/**
+ * Keep the connector row but drop its tools and re-status it — a node went
+ * offline, so its proxy connector now reports `unavailable — <node> offline`.
+ */
+export async function suspendRuntimeConnector(id: string): Promise<ConnectorStatus | null> {
+  if (!toolRegistry || !connectorRegistry || !connectorRegistry.has(id)) return null;
+  stopSourcesFor(id);
+  connectorRegistry.deactivate(id, toolRegistry);
+  connectorRegistry.invalidateStatus(id);
+  return statusOf(id, { force: true });
+}
+
+/** Re-status one connector right now (broadcasts when the state moved). */
+export async function refreshRuntimeConnectorStatus(id: string): Promise<ConnectorStatus | null> {
+  if (!connectorRegistry?.has(id)) return null;
+  connectorRegistry.invalidateStatus(id);
+  return statusOf(id, { force: true });
+}
+
+/** Is a tool name taken on the hub (local, MCP or another node's)? False before boot. */
+export function hasTool(name: string): boolean {
+  return toolRegistry?.has(name) ?? false;
 }

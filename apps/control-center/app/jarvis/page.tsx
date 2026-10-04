@@ -20,6 +20,8 @@ import {
   ChevronDown,
   Pencil,
   Settings as SettingsIcon,
+  Ear,
+  CircleHelp,
 } from "lucide-react";
 import {
   agentChannel,
@@ -33,7 +35,20 @@ import {
 } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useChannelEvents, useGlobalEvents, unwrapApproval } from "@/lib/ws";
-import { speechInputSupported, speechOutputSupported, speak, stopSpeaking, warmVoice, useSpeaking, createRecognizer, type Recognizer } from "@/lib/voice";
+import {
+  speechInputSupported,
+  speechOutputSupported,
+  speak,
+  stopSpeaking,
+  warmVoice,
+  useSpeaking,
+  createRecognizer,
+  playAck,
+  startBargeInMonitor,
+  type BargeInMonitor,
+  type Recognizer,
+} from "@/lib/voice";
+import { EARS_IOS_CAVEATS, earsSupported, isIosSafari, presenceApi, startEars, type EarsHandle, type EarsUiState } from "@/lib/ears";
 import { Button, Spinner, cn, Input } from "@/components/ui";
 import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/ApprovalCard";
@@ -102,6 +117,24 @@ export default function JarvisPage() {
   const autoSentRef = useRef(false);
   const spokenRef = useRef<string | null>(null);
 
+  // Presence: instant ack, barge-in, phone ears ("Listen for 'Jarvis'").
+  const [earsOn, setEarsOn] = useState(false);
+  const [earsState, setEarsState] = useState<EarsUiState>("off");
+  const [earsDetail, setEarsDetail] = useState<string | null>(null);
+  const [earsHeard, setEarsHeard] = useState<string | null>(null);
+  const [earsHelp, setEarsHelp] = useState(false);
+  const earsRef = useRef<EarsHandle | null>(null);
+  const bargeRef = useRef<BargeInMonitor | null>(null);
+  /** Daemon-side presence settings (wake word, chime, whether barge-in also cancels the turn). */
+  const presenceRef = useRef({ wakeWord: "jarvis", chime: true, bargeInCancels: false });
+  /** The last text dictated with the mic button; sending it counts as voice-initiated. */
+  const dictatedRef = useRef<string | null>(null);
+  /** A voice-initiated turn speaks its reply even when the speaker toggle is off. */
+  const speakNextRef = useRef(false);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const busyRef = useRef(false);
+
   const channel = agentChannel(activeId);
   const events = useChannelEvents(channel, 0);
   const base = useTranscript(events);
@@ -114,6 +147,7 @@ export default function JarvisPage() {
   }, [base, pending]);
 
   const busy = transcript.busy || sending || serverBusy;
+  busyRef.current = busy;
 
   // ---- data loading --------------------------------------------------------
   const loadConversations = useCallback(async () => {
@@ -136,7 +170,24 @@ export default function JarvisPage() {
     } catch {
       /* ignore */
     }
+    presenceApi
+      .status()
+      .then((s) => {
+        presenceRef.current = { wakeWord: s.settings.wakeWord, chime: s.settings.chime, bargeInCancels: s.settings.bargeInCancels };
+      })
+      .catch(() => {});
   }, [loadConversations]);
+
+  // Release the microphone when leaving the page.
+  useEffect(
+    () => () => {
+      earsRef.current?.stop();
+      earsRef.current = null;
+      bargeRef.current?.stop();
+      bargeRef.current = null;
+    },
+    [],
+  );
 
   // Busy flag + reset per conversation (history itself arrives via WS replay).
   useEffect(() => {
@@ -170,12 +221,14 @@ export default function JarvisPage() {
     prevBusy.current = base.busy;
   }, [base.busy, loadConversations]);
 
-  // Voice out.
+  // Voice out. A voice-initiated turn (mic button, phone ears) is always answered aloud.
   useEffect(() => {
     const t = base.lastFinalText;
-    if (!speakOn || !t || base.busy) return;
+    if (!t || base.busy) return;
+    if (!speakOn && !speakNextRef.current) return;
     if (spokenRef.current === t) return;
     spokenRef.current = t;
+    speakNextRef.current = false;
     speak(t).catch(() => {});
   }, [base.lastFinalText, base.busy, speakOn]);
 
@@ -237,10 +290,14 @@ export default function JarvisPage() {
 
   // ---- actions -------------------------------------------------------------
   const send = useCallback(
-    async (override?: string) => {
+    async (override?: string, opts: { voice?: boolean } = {}) => {
       const text = (override ?? input).trim();
       if ((!text && images.length === 0) || busy) return;
       const payloadText = text || "(image)";
+      // Voice-initiated (mic button dictation or the phone ears): acknowledge instantly,
+      // in parallel with the real turn, and speak the reply when it lands.
+      const voice = opts.voice ?? (!!text && dictatedRef.current === text);
+      dictatedRef.current = null;
       setInput("");
       setSendError(null);
       setSending(true);
@@ -248,6 +305,10 @@ export default function JarvisPage() {
       const imgs = images.map(({ mediaType, dataBase64 }) => ({ mediaType, dataBase64 }));
       setImages([]);
       if (taRef.current) taRef.current.style.height = "";
+      if (voice && text) {
+        speakNextRef.current = true;
+        void playAck(text, { conversationId: activeId });
+      }
       try {
         await api.sendAgentMessage(activeId, payloadText, imgs.length ? imgs : undefined);
       } catch (e) {
@@ -255,11 +316,13 @@ export default function JarvisPage() {
         setPending(null);
         setInput(text);
         setSendError((e as Error).message);
+        speakNextRef.current = false;
+        if (voice) stopSpeaking();
       }
     },
     [input, images, busy, activeId],
   );
-  const sendRef = useRef<((t?: string) => Promise<void>) | null>(null);
+  const sendRef = useRef<((t?: string, opts?: { voice?: boolean }) => Promise<void>) | null>(null);
   sendRef.current = send;
 
   async function cancel() {
@@ -329,17 +392,77 @@ export default function JarvisPage() {
       return;
     }
     stopSpeaking();
+    earsRef.current?.pause(); // one recogniser at a time
     const rec = createRecognizer(
       (t, final) => {
         setInput(t);
-        if (final) recognizerRef.current?.stop();
+        if (final) {
+          dictatedRef.current = t.trim();
+          recognizerRef.current?.stop();
+        }
       },
-      () => setListening(false),
+      () => {
+        setListening(false);
+        earsRef.current?.resume();
+      },
     );
     if (!rec) return;
     recognizerRef.current = rec;
     setListening(true);
     rec.start();
+  }
+
+  /** Phone ears: "Listen for 'Jarvis'" while this page is open (Web Speech, restarted on end). */
+  function toggleEars() {
+    if (earsOn) {
+      earsRef.current?.stop();
+      earsRef.current = null;
+      bargeRef.current?.stop();
+      bargeRef.current = null;
+      setEarsOn(false);
+      setEarsState("off");
+      setEarsHeard(null);
+      return;
+    }
+    stopSpeaking();
+    warmVoice();
+    const p = presenceRef.current;
+    const h = startEars({
+      wakeWord: p.wakeWord,
+      chime: p.chime,
+      onState: (s, d) => {
+        setEarsState(s);
+        setEarsDetail(d ?? null);
+        if (s !== "capturing") setEarsHeard(null);
+      },
+      onHeard: (t) => setEarsHeard(t),
+      onUtterance: async (t) => {
+        setEarsHeard(null);
+        await sendRef.current?.(t, { voice: true });
+      },
+      onStop: () => {
+        stopSpeaking();
+        if (busyRef.current) api.cancelAgentTurn(activeIdRef.current).catch(() => {});
+      },
+    });
+    if (!h) {
+      setEarsDetail("Speech recognition is not available in this browser.");
+      setEarsState("error");
+      return;
+    }
+    earsRef.current = h;
+    setEarsOn(true);
+    if (isIosSafari()) setEarsHelp(true);
+    // Barge-in: a sustained, clearly louder onset while JARVIS talks stops the speech
+    // (and, when the Presence setting says so, cancels the running turn).
+    startBargeInMonitor({
+      onBarge: () => {
+        if (presenceRef.current.bargeInCancels && busyRef.current) api.cancelAgentTurn(activeIdRef.current).catch(() => {});
+      },
+    }).then((m) => {
+      if (earsRef.current === h) bargeRef.current = m;
+      else m?.stop();
+    });
   }
 
   function onPaste(e: React.ClipboardEvent) {
@@ -456,10 +579,37 @@ export default function JarvisPage() {
                   "connecting…"
                 )}
                 {active?.channelOrigin && active.channelOrigin !== "web" ? ` · from ${active.channelOrigin}` : ""}
+                {earsOn && (
+                  <span className={cn("ml-1", earsState === "error" ? "text-red-300" : earsState === "capturing" ? "text-indigo-200" : "text-zinc-400")}>
+                    {" · "}
+                    {earsState === "capturing"
+                      ? earsHeard
+                        ? `hearing: “${earsHeard}”`
+                        : "listening…"
+                      : earsState === "paused"
+                        ? "ears paused while I speak"
+                        : earsState === "error"
+                          ? earsDetail ?? "ears unavailable"
+                          : `listening for “${presenceRef.current.wakeWord}”`}
+                  </span>
+                )}
               </p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {mounted && earsSupported() && (
+              <Button
+                variant={earsOn ? "primary" : "ghost"}
+                size="sm"
+                title={earsOn ? `Listening for “${presenceRef.current.wakeWord}” — tap to stop` : `Listen for “${presenceRef.current.wakeWord}” while this page is open`}
+                onClick={toggleEars}
+                className={cn(earsOn && earsState === "capturing" && "ring-2 ring-indigo-300/60")}
+                aria-pressed={earsOn}
+              >
+                <Ear size={15} className={cn(earsOn && earsState === "listening" && "animate-pulse")} />
+                <span className="sr-only">{earsOn ? "Stop listening for the wake word" : "Listen for the wake word"}</span>
+              </Button>
+            )}
             {mounted && speechOutputSupported() && speaking && (
               <Button variant="ghost" size="sm" title="Stop speaking" onClick={() => stopSpeaking()} className="text-indigo-200">
                 <Square size={13} />
@@ -512,6 +662,31 @@ export default function JarvisPage() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Phone ears: how it behaves (iOS Safari especially) */}
+        {earsOn && (earsHelp || earsState === "error") && (
+          <div className="mb-3">
+            <Notice tone={earsState === "error" ? "amber" : "indigo"}>
+              <div className="flex items-start gap-2">
+                <CircleHelp size={14} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="font-medium">
+                    {earsState === "error" ? earsDetail ?? "Listening is unavailable." : `Say “${presenceRef.current.wakeWord}”, then your request. “Stop” or “never mind” cancels.`}
+                  </div>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 opacity-90">
+                    {EARS_IOS_CAVEATS.map((c) => (
+                      <li key={c}>{c}</li>
+                    ))}
+                  </ul>
+                  <div className="mt-1 opacity-80">For hands-free listening when this page is closed, turn on “Listen on this Mac” in Settings → Presence.</div>
+                </div>
+                <button onClick={() => setEarsHelp(false)} aria-label="Dismiss" className="shrink-0">
+                  <X size={14} />
+                </button>
+              </div>
+            </Notice>
+          </div>
+        )}
 
         {/* First-run banner */}
         {providerNotReady && (
@@ -622,7 +797,7 @@ export default function JarvisPage() {
                 }
               }}
               onPaste={onPaste}
-              placeholder={listening ? "Listening…" : busy ? "JARVIS is working… (you can queue a message)" : "Message JARVIS…"}
+              placeholder={listening ? "Listening…" : busy ? "JARVIS is working… (you can queue a message)" : earsOn ? `Message JARVIS… or say “${presenceRef.current.wakeWord}”` : "Message JARVIS…"}
               aria-label="Message JARVIS"
               className="max-h-40 min-h-[40px] w-full flex-1 resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-400/60"
             />

@@ -65,3 +65,57 @@ describe("selectProvider", () => {
     expect(p.fastModel).toBe("claude-haiku-4-5");
   });
 });
+
+// --- cloud hub: `claude` on PATH + CLAUDE_CODE_OAUTH_TOKEN --------------------------
+import { CLAUDE_OAUTH_TOKEN_ENV, hasClaudeCliToken, resolveClaudeBin } from "../index";
+
+describe("selectProvider on a Linux hub", () => {
+  const PATH_BIN = "/usr/bin/claude";
+  const onPath = (p: string) => p === PATH_BIN;
+  const which = (n: string) => (n === "claude" ? PATH_BIN : null);
+  const noWhich = () => null;
+
+  test("resolveClaudeBin: configured path wins, else PATH, else null", () => {
+    expect(resolveClaudeBin({ claudeBin: BIN, fileExists: has, which })).toBe(BIN);
+    expect(resolveClaudeBin({ claudeBin: BIN, fileExists: onPath, which })).toBe(PATH_BIN);
+    expect(resolveClaudeBin({ claudeBin: BIN, fileExists: none, which })).toBeNull();
+    // `which` returning a path that does not exist is ignored.
+    expect(resolveClaudeBin({ claudeBin: BIN, fileExists: none, which: () => "/ghost/claude" })).toBeNull();
+    expect(resolveClaudeBin({ claudeBin: BIN, fileExists: onPath, which: noWhich })).toBeNull();
+  });
+
+  test("finds `claude` on PATH when ~/.local/bin/claude is missing (npm -g install on Linux)", () => {
+    const sel = selectProviderWithReason({ env: NO_ENV, configDir: NO_DIR, fileExists: onPath, claudeBin: BIN, which });
+    expect(sel.provider).toBeInstanceOf(ClaudeCliProvider);
+    expect(sel.provider.describe().ready).toBe(true);
+    expect(sel.reason).toContain(PATH_BIN);
+    // The CLI provider is pointed at the PATH binary, not the missing default.
+    expect((sel.provider as ClaudeCliProvider).binaryAvailable()).toBe(true);
+  });
+
+  test("preferred=claude-cli also honours the PATH binary", () => {
+    const sel = selectProviderWithReason({ preferred: "claude-cli", apiKey: "k", env: NO_ENV, configDir: NO_DIR, fileExists: onPath, claudeBin: BIN, which });
+    expect(sel.provider).toBeInstanceOf(ClaudeCliProvider);
+    expect(sel.reason).toContain(PATH_BIN);
+  });
+
+  test("CLAUDE_CODE_OAUTH_TOKEN counts as a CLI credential and shows in the reason", () => {
+    const env = { ...NO_ENV, [CLAUDE_OAUTH_TOKEN_ENV]: "sk-ant-oat01-x" };
+    expect(hasClaudeCliToken(env)).toBe(true);
+    expect(hasClaudeCliToken(NO_ENV)).toBe(false);
+    expect(hasClaudeCliToken({ [CLAUDE_OAUTH_TOKEN_ENV]: "  " })).toBe(false);
+    const sel = selectProviderWithReason({ env, configDir: NO_DIR, fileExists: onPath, claudeBin: BIN, which });
+    expect(sel.provider).toBeInstanceOf(ClaudeCliProvider);
+    expect(sel.reason).toContain(CLAUDE_OAUTH_TOKEN_ENV);
+    // The token is NOT an Anthropic API credential: an explicit API key still wins in auto mode.
+    const sel2 = selectProviderWithReason({ apiKey: "k", env, configDir: NO_DIR, fileExists: onPath, claudeBin: BIN, which });
+    expect(sel2.provider).toBeInstanceOf(AnthropicProvider);
+  });
+
+  test("token set but no binary anywhere → NoneProvider explains the npm install", () => {
+    const env = { ...NO_ENV, [CLAUDE_OAUTH_TOKEN_ENV]: "sk-ant-oat01-x" };
+    const sel = selectProviderWithReason({ env, configDir: NO_DIR, fileExists: none, claudeBin: BIN, which: noWhich });
+    expect(sel.provider).toBeInstanceOf(NoneProvider);
+    expect(sel.provider.describe().detail).toContain("@anthropic-ai/claude-code");
+  });
+});

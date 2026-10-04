@@ -58,6 +58,8 @@ interface Entry {
   lastStatus: ConnectorStatus | null;
   /** Serialises start/stop/setup per channel. */
   lock: Promise<unknown>;
+  /** Registered after boot by a Mac node (nodes/registry.ts); removed when the node leaves. */
+  runtime?: boolean;
 }
 
 const entries = new Map<string, Entry>();
@@ -503,10 +505,57 @@ export function channelAllowlist(channelId: string): string[] {
   return getAllowlist(entry.ctx, entry.channel.id);
 }
 
+// ---------------------------------------------------------------------------
+// runtime channels (hub ⇄ Mac node proxies — nodes/registry.ts)
+// ---------------------------------------------------------------------------
+
+/** Package/host entries a runtime channel took the place of (same id); restored on unregister. */
+const shadowed = new Map<string, Entry>();
+
+/**
+ * Register a channel after boot (a node's proxied iMessage, say) and start it.
+ * An existing channel with the same id — e.g. the hub's own, non-running
+ * `imessage` on Linux — is stopped and shadowed until the runtime channel leaves.
+ */
+export async function registerRuntimeChannel(channel: Channel): Promise<ConnectorStatus> {
+  ensureRegistry();
+  const existing = entries.get(channel.id);
+  if (existing) {
+    await withLock(existing, () => stopEntry(existing));
+    entries.delete(channel.id);
+    if (!existing.runtime) shadowed.set(channel.id, existing);
+  }
+  register(channel, false);
+  const entry = entries.get(channel.id)!;
+  entry.runtime = true;
+  if (!started) return statusOf(entry);
+  return withLock(entry, () => startEntry(entry));
+}
+
+/** Stop + forget a runtime channel; a shadowed hub channel of the same id comes back (stopped). */
+export async function unregisterRuntimeChannel(id: string): Promise<boolean> {
+  const entry = entries.get(id);
+  if (!entry?.runtime) return false;
+  await withLock(entry, () => stopEntry(entry));
+  entries.delete(id);
+  const prev = shadowed.get(id);
+  if (prev) {
+    shadowed.delete(id);
+    prev.running = false;
+    entries.set(id, prev);
+  }
+  return true;
+}
+
+export function isRuntimeChannel(id: string): boolean {
+  return entries.get(id)?.runtime === true;
+}
+
 /** Test hook: forget every channel instance (next call rebuilds the registry). */
 export async function __resetChannelsForTests(): Promise<void> {
   await stopChannels();
   entries.clear();
+  shadowed.clear();
   registryBuilt = false;
   agentModule = null;
 }

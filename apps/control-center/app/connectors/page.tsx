@@ -30,12 +30,15 @@ import {
   EyeOff,
   Server,
   ExternalLink,
+  Laptop,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
-import type { ConnectorInfoFull, ConnectorCategory, ConnectorRequirement, ChannelInfoFull, McpServerInfo, McpTestResult, SelfTestResult, PolicyDecision } from "@jarvis/shared";
+import type { ConnectorInfoFull, ConnectorCategory, ConnectorRequirement, ChannelInfoFull, McpServerInfo, McpTestResult, SelfTestResult, PolicyDecision, NodeInfo, NodeTokenInfo, MintNodeTokenResponse } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
 import { Card, PageTitle, Button, Input, Label, Empty, cn } from "@/components/ui";
-import { Pill, StatePill, Drawer, ErrorBox, LoadingRows, SectionTitle, Toggle, AsyncButton, useAsync, useFlash, RiskBadge, Expandable, fmtMs, Segmented } from "@/components/mk2";
+import { Pill, StatePill, Drawer, ErrorBox, LoadingRows, SectionTitle, Toggle, AsyncButton, useAsync, useFlash, RiskBadge, Expandable, fmtMs, Segmented, CopyButton, Notice } from "@/components/mk2";
 import { timeAgo } from "@/lib/format";
 
 type Icon = React.ComponentType<{ size?: number; className?: string }>;
@@ -57,7 +60,7 @@ const CATEGORY_META: Record<ConnectorCategory, { label: string; icon: Icon }> = 
 };
 const CATEGORY_ORDER = Object.keys(CATEGORY_META) as ConnectorCategory[];
 
-type Section = "connectors" | "channels" | "mcp";
+type Section = "connectors" | "channels" | "mcp" | "nodes";
 
 export default function ConnectorsPage() {
   const [section, setSection] = useState<Section>("connectors");
@@ -67,7 +70,7 @@ export default function ConnectorsPage() {
     <div className="mx-auto max-w-6xl">
       <PageTitle
         title="Connectors"
-        subtitle="Everything JARVIS can reach: tools, channels and MCP servers."
+        subtitle="Everything JARVIS can reach: tools, channels, MCP servers and the Macs lending theirs."
         action={<div className="flex items-center gap-2">{flashNode}</div>}
       />
       <div className="mb-5">
@@ -79,12 +82,14 @@ export default function ConnectorsPage() {
             { value: "connectors", label: "Connectors" },
             { value: "channels", label: "Channels" },
             { value: "mcp", label: "MCP servers" },
+            { value: "nodes", label: "Nodes" },
           ]}
         />
       </div>
       {section === "connectors" && <ConnectorsSection flash={flash} />}
       {section === "channels" && <ChannelsSection flash={flash} />}
       {section === "mcp" && <McpSection flash={flash} />}
+      {section === "nodes" && <NodesSection flash={flash} />}
     </div>
   );
 }
@@ -220,6 +225,12 @@ function ConnectorsSection({ flash }: { flash: Flash }) {
   );
 }
 
+/** `node_<name>_<connectorId>` → `<name>` for connectors a Mac node lent to this hub (nodes/registry.ts). */
+function nodeNameOf(connectorId: string): string | null {
+  const m = /^node_([a-z0-9-]+)_/.exec(connectorId);
+  return m ? m[1]! : null;
+}
+
 function stateOf(c: ConnectorInfoFull | ChannelInfoFull): string {
   return (c as { state?: string }).state ?? c.status?.state ?? "unavailable";
 }
@@ -272,6 +283,12 @@ function ConnectorCard({ c, onOpen, onTrust }: { c: ConnectorInfoFull; onOpen: (
           </Pill>
           {c.eventSources?.length > 0 && <Pill tone="sky">{c.eventSources.filter((s) => s.running).length}/{c.eventSources.length} sources</Pill>}
           {c.host && <Pill tone="violet">host</Pill>}
+          {nodeNameOf(c.id) && (
+            <Pill tone="sky">
+              <Laptop size={10} className="mr-1 inline" />
+              via {nodeNameOf(c.id)}
+            </Pill>
+          )}
         </div>
         {detail && state !== "ready" && <div className="mt-2 line-clamp-2 text-[11px] text-zinc-500">{detail}</div>}
       </button>
@@ -858,6 +875,221 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
 // ===========================================================================
 // MCP servers
 // ===========================================================================
+
+// ===========================================================================
+// Nodes (Macs lending their tools to this hub — CLOUD-SPEC "Node protocol")
+// ===========================================================================
+
+function NodesSection({ flash }: { flash: Flash }) {
+  const list = useAsync(() => api.nodes(), []);
+  const [minted, setMinted] = useState<MintNodeTokenResponse | null>(null);
+
+  useGlobalEvents(["node", "connector_status"], () => list.refresh());
+
+  const nodes = list.data?.nodes ?? [];
+  const tokens = list.data?.tokens ?? [];
+  const online = nodes.filter((n) => n.online).length;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Notice>
+        A <b>node</b> is a Mac running this same daemon with <span className="mono">JARVIS_MODE=node</span>. It connects <i>out</i> to this hub and lends its Mac-only tools
+        (iMessage, Apple apps, screenshots, local shell/files, Shortcuts…). When the Mac is off those connectors report <i>unavailable — &lt;mac&gt; offline</i> and JARVIS
+        uses hub-side alternatives. Hub policy, approvals and audit apply to lent tools exactly as to local ones.
+      </Notice>
+
+      {list.error && <ErrorBox onRetry={() => list.refresh(false)}>{list.error}</ErrorBox>}
+
+      <SectionTitle
+        action={
+          <span className="text-xs text-zinc-500">
+            {online}/{nodes.length} online
+          </span>
+        }
+      >
+        Connected Macs
+      </SectionTitle>
+      {list.loading && !list.data ? (
+        <LoadingRows n={2} />
+      ) : nodes.length === 0 ? (
+        <Empty>No Mac has connected yet. Mint a token below and run the install command on the Mac.</Empty>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {nodes.map((n) => (
+            <NodeCard key={n.name} n={n} />
+          ))}
+        </div>
+      )}
+
+      <SectionTitle>Node tokens</SectionTitle>
+      <MintTokenCard
+        tokens={tokens}
+        minted={minted}
+        onMinted={(m) => {
+          setMinted(m);
+          flash(`Token "${m.tokenInfo.name}" minted — copy it now, it is shown once`);
+          list.refresh();
+        }}
+        onRevoked={(t) => {
+          if (minted?.tokenInfo.id === t.id) setMinted(null);
+          flash(`Token "${t.name}" revoked`);
+          list.refresh();
+        }}
+        flash={flash}
+      />
+    </div>
+  );
+}
+
+function NodeCard({ n }: { n: NodeInfo }) {
+  const ready = n.connectors.filter((c) => c.state === "ready").length;
+  return (
+    <Card className="p-4">
+      <div className="flex items-start gap-3">
+        <div className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-xl", n.online ? "bg-emerald-500/15 text-emerald-200" : "bg-white/5 text-zinc-400")}>
+          <Laptop size={18} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mono text-sm font-medium text-zinc-100">{n.name}</span>
+            {n.online ? (
+              <Pill tone="emerald" live>
+                <Wifi size={10} className="mr-1 inline" />
+                online
+              </Pill>
+            ) : (
+              <Pill tone="zinc">
+                <WifiOff size={10} className="mr-1 inline" />
+                offline
+              </Pill>
+            )}
+            {n.platform && <Pill tone="zinc">{n.platform}</Pill>}
+            {n.version && <Pill tone="zinc">v{n.version}</Pill>}
+          </div>
+          <div className="mt-0.5 text-[11px] text-zinc-500">
+            {n.online ? (
+              <>
+                {n.tools.length} tool{n.tools.length === 1 ? "" : "s"} lent · {ready}/{n.connectors.length} connectors ready · {n.channels.length} channel{n.channels.length === 1 ? "" : "s"}
+                {n.connectedAt ? ` · connected ${timeAgo(n.connectedAt)}` : ""}
+              </>
+            ) : (
+              <>
+                {n.connectors.length} connector{n.connectors.length === 1 ? "" : "s"} unavailable — {n.name} offline{n.lastSeen ? ` · last seen ${timeAgo(n.lastSeen)}` : ""}
+              </>
+            )}
+            {n.tokenName ? ` · token “${n.tokenName}”` : ""}
+          </div>
+        </div>
+      </div>
+
+      {n.connectors.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {n.connectors.map((c) => (
+            <span key={c.hubId} title={`${c.hubId}${c.detail ? ` — ${c.detail}` : ""}`} className="inline-flex items-center gap-1.5 rounded-md bg-black/30 px-1.5 py-0.5 text-[10px] text-zinc-300">
+              <span className={cn("h-1.5 w-1.5 rounded-full", c.state === "ready" ? "bg-emerald-400" : c.state === "unavailable" ? "bg-zinc-500" : "bg-amber-400")} />
+              {c.name}
+              <span className="text-zinc-500">{c.toolCount}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {n.online && n.tools.length > 0 && (
+        <Expandable summary={`Tools lent (${n.tools.length})`} className="mt-3">
+          <div className="flex flex-wrap gap-1">
+            {n.tools.map((t) => (
+              <span key={t} className={cn("mono rounded-md bg-black/30 px-1.5 py-0.5 text-[10px]", t.endsWith(`__${n.name}`) ? "text-sky-200" : "text-zinc-200")} title={t.endsWith(`__${n.name}`) ? "Mac variant of a hub tool with the same name" : undefined}>
+                {t}
+              </span>
+            ))}
+          </div>
+        </Expandable>
+      )}
+      {n.channels.length > 0 && (
+        <div className="mt-2 text-[11px] text-zinc-500">
+          Channels: {n.channels.map((c) => (c.hubId === c.id ? c.name : `${c.name} (as ${c.hubId})`)).join(", ")}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function MintTokenCard({ tokens, minted, onMinted, onRevoked, flash }: { tokens: NodeTokenInfo[]; minted: MintNodeTokenResponse | null; onMinted: (m: MintNodeTokenResponse) => void; onRevoked: (t: NodeTokenInfo) => void; flash: Flash }) {
+  const [name, setName] = useState("macbook");
+  const [err, setErr] = useState<string | null>(null);
+  const valid = /^[a-z][a-z0-9_-]{0,31}$/.test(name);
+
+  return (
+    <Card className="p-4">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <Label>Node name (lowercase, becomes JARVIS_NODE_NAME)</Label>
+            <Input value={name} onChange={(e) => setName(e.target.value.trim().toLowerCase())} placeholder="macbook" aria-label="Node name" className="mono" />
+          </div>
+          <AsyncButton
+            disabled={!valid}
+            onClick={async () => {
+              setErr(null);
+              const m = await api.mintNodeToken(name);
+              onMinted(m);
+            }}
+            onError={(m) => setErr(m)}
+          >
+            <KeyRound size={14} className="mr-1 inline" /> Mint token
+          </AsyncButton>
+        </div>
+        {!valid && name && <div className="text-[11px] text-amber-200">Use lowercase letters, digits, _ and -; start with a letter; up to 32 chars.</div>}
+        {err && <ErrorBox>{err}</ErrorBox>}
+
+        {minted && (
+          <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/5 p-3">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-200">Run this on the Mac “{minted.tokenInfo.name}” — shown once</span>
+              <CopyButton text={minted.install} label="Copy command" />
+            </div>
+            <pre className="mono overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2.5 text-[11px] leading-relaxed text-zinc-100">{minted.install}</pre>
+            <div className="mt-1.5 text-[11px] text-zinc-500">
+              From a clone of the JARVIS repo on that Mac. It writes <span className="mono">~/Library/LaunchAgents/com.jarvis.node.plist</span> (KeepAlive, RunAtLoad) so the node connects to{" "}
+              <span className="mono">{minted.hubUrl}</span> whenever the Mac is awake. Remove with <span className="mono">bash scripts/uninstall-node-launchd.sh</span>. The token is stored only as a hash
+              here; if you lose it, revoke and mint again.
+            </div>
+          </div>
+        )}
+
+        {tokens.length === 0 ? (
+          <div className="text-xs text-zinc-500">No node tokens yet.</div>
+        ) : (
+          <div className="flex flex-col divide-y divide-white/5">
+            {tokens.map((t) => (
+              <div key={t.id} className="flex items-center gap-3 py-2 text-xs">
+                <KeyRound size={13} className="shrink-0 text-zinc-500" />
+                <span className="mono text-zinc-100">{t.name}</span>
+                {t.online ? <Pill tone="emerald" live>in use</Pill> : <Pill tone="zinc">idle</Pill>}
+                <span className="min-w-0 flex-1 truncate text-zinc-500">
+                  minted {timeAgo(t.createdAt)}
+                  {t.lastUsedAt ? ` · last used ${timeAgo(t.lastUsedAt)}` : " · never used"}
+                </span>
+                <AsyncButton
+                  size="sm"
+                  variant="danger"
+                  onClick={async () => {
+                    await api.revokeNodeToken(t.id);
+                    onRevoked(t);
+                  }}
+                  onError={(m) => flash(m, "err")}
+                  title={t.online ? "Revoke and disconnect the Mac using it" : "Revoke"}
+                >
+                  <Trash2 size={12} className="mr-1 inline" /> Revoke
+                </AsyncButton>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
 
 function McpSection({ flash }: { flash: Flash }) {
   const list = useAsync(() => api.mcpServers(), []);

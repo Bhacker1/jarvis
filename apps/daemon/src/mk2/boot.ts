@@ -7,18 +7,24 @@ import { PULSE_CONVERSATION_ID } from "@jarvis/shared";
 import { startConnectors, stopConnectors, refreshStatuses } from "../connectors";
 import { startAgent, stopAgent } from "../agent";
 import { startMemory, stopMemory } from "../memory";
+import { startKnowledge, stopKnowledge } from "../knowledge";
 import { startChannels, stopChannels } from "../channels";
+import { startNodes, stopNodes } from "../nodes";
 import { startCalls, stopCalls } from "../calls";
 import { startProtocols, stopProtocols } from "../protocols";
 import { startPulse, stopPulse } from "../pulse";
 import { startVoice, stopVoice } from "../voice";
+import { startPresence, stopPresence } from "../presence";
 
 const ORDER: [string, () => Promise<void>, () => Promise<void>][] = [
   ["connectors", startConnectors, stopConnectors], // registry + host connectors + MCP
   ["voice", startVoice, stopVoice], // Kokoro TTS (preloads in the background; never blocks boot)
+  ["presence", startPresence, stopPresence], // Mac ears: wake word + ambient listening (off by default)
   ["agent", startAgent, stopAgent], // provider, executor, approvals, conversations
   ["memory", startMemory, stopMemory],
+  ["knowledge", startKnowledge, stopKnowledge], // embeddings + ingest + dreaming (needs memory)
   ["channels", startChannels, stopChannels],
+  ["nodes", startNodes, stopNodes], // hub ⇄ Mac node registry (/node/ws); node connectors/channels register at runtime
   ["calls", startCalls, stopCalls], // PWA "JARVIS is calling" (needs channels + push)
   ["protocols", startProtocols, stopProtocols],
   ["pulse", startPulse, stopPulse], // last: needs everything above

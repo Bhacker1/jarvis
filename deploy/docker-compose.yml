@@ -1,0 +1,41 @@
+# JARVIS hub via Docker (docs/CLOUD.md "Pure-Docker path").
+#   cp deploy/env.example /etc/jarvis/env  (or ./jarvis.env) and fill in the token(s)
+#   docker compose -f deploy/docker-compose.yml up -d --build
+# The daemon listens on 127.0.0.1:4321 of the host only; expose it with
+#   tailscale serve --bg 4321   (tailnet UI/API) and
+#   tailscale funnel --bg --set-path /hooks http://127.0.0.1:4321/hooks   (public webhooks)
+services:
+  jarvis:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: jarvis:latest
+    container_name: jarvis
+    restart: always
+    init: true
+    env_file:
+      - ${JARVIS_ENV_FILE:-/etc/jarvis/env}
+    environment:
+      JARVIS_HOST: 0.0.0.0
+      JARVIS_PORT: "4321"
+      JARVIS_DATA_DIR: /data
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:4321:4321"
+    volumes:
+      - jarvis-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4321/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+    # The daemon's own 16GB-tuned defaults are conservative; a 4GB VM needs these.
+    mem_limit: 3g
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
+
+volumes:
+  jarvis-data:

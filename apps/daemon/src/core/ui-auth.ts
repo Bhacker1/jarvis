@@ -17,6 +17,14 @@
 //      bridge, protocol scripts) are already authenticated and skip it; an
 //      allowlisted dev origin skips it too, because cross-site cookies can't be
 //      sent to it (the allowlist is the operator's explicit opt-in).
+//   0. Funnel ingress guard (cloud hub, CLOUD-SPEC "Networking") — runs before all of
+//      the above. `tailscale serve` stamps every request that arrived over the tailnet
+//      with `Tailscale-User-Login` (and strips any client-supplied copy); a request that
+//      reaches a *.ts.net Host WITHOUT that header came in from the public internet via
+//      `tailscale funnel`. Such a request may only hit provider webhooks under /hooks/*
+//      (they carry their own signatures); every other path is 403, even with a valid
+//      cookie. `funnelIngressGuard` is the app-wide middleware (static UI included);
+//      `checkUiAuth` applies the same rule so /api and /ws are covered regardless.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,6 +34,10 @@ import { DATA_DIR, HOST } from "../config";
 import { requireInternal } from "./internal-token";
 
 export const UI_COOKIE = "jarvis_ui";
+/** Set by `tailscale serve` on tailnet-originated requests; absent on Funnel requests. */
+export const TAILSCALE_USER_HEADER = "Tailscale-User-Login";
+/** The only path prefix public Funnel ingress may reach. */
+export const FUNNEL_ALLOWED_PREFIX = "/hooks/";
 export const UI_HEADER = "X-Jarvis-UI";
 
 let token: string | null = null;
@@ -87,6 +99,52 @@ function isPrivateIp(h: string): boolean {
   return /^(fe80|fd[0-9a-f]{2}|fc[0-9a-f]{2}):/i.test(h);
 }
 
+function isTailnetHost(hostHeader: string | undefined | null): boolean {
+  if (!hostHeader) return false;
+  const h = hostname(hostHeader.split(",")[0]!.trim());
+  return !!h && h.endsWith(".ts.net");
+}
+
+/**
+ * Did this request arrive through `tailscale funnel` (public internet) rather than the
+ * tailnet? True when the Host (or X-Forwarded-Host) is a *.ts.net name and the
+ * `Tailscale-User-Login` identity header is missing or empty.
+ */
+export function isFunnelIngress(
+  host: string | undefined | null,
+  forwardedHost: string | undefined | null,
+  tailscaleUserLogin: string | undefined | null,
+): boolean {
+  if (!isTailnetHost(host) && !isTailnetHost(forwardedHost)) return false;
+  return !(tailscaleUserLogin && tailscaleUserLogin.trim());
+}
+
+/** May a Funnel (public) request reach `pathname`? Only provider webhooks under /hooks/*. */
+export function isFunnelAllowedPath(pathname: string): boolean {
+  if (!pathname.startsWith(FUNNEL_ALLOWED_PREFIX)) return false;
+  // No traversal tricks: a normalised path must still live under /hooks/.
+  const segs = pathname.split("/");
+  if (segs.some((seg) => seg === ".." || seg === "." || /%2e/i.test(seg))) return false;
+  return true;
+}
+
+export type IngressDecision = { ok: true; funnel: boolean } | { ok: false; status: 403; error: string };
+
+/** Pure Funnel decision for one request (exported for tests). */
+export function checkIngress(c: Context): IngressDecision {
+  const funnel = isFunnelIngress(c.req.header("host"), c.req.header("x-forwarded-host"), c.req.header(TAILSCALE_USER_HEADER.toLowerCase()));
+  if (!funnel) return { ok: true, funnel: false };
+  if (isFunnelAllowedPath(c.req.path)) return { ok: true, funnel: true };
+  return { ok: false, status: 403, error: "public ingress is limited to /hooks/*" };
+}
+
+/** App-wide middleware: refuse Funnel requests outside /hooks/* (mount with `app.use("*", funnelIngressGuard)`). */
+export const funnelIngressGuard: MiddlewareHandler = async (c, next) => {
+  const r = checkIngress(c);
+  if (!r.ok) return c.json({ error: r.error }, r.status);
+  await next();
+};
+
 /** Is this hostname one the daemon may legitimately be addressed as? */
 export function isAllowedHost(hostHeader: string | undefined | null): boolean {
   if (!hostHeader) return false;
@@ -131,6 +189,8 @@ export type UiAuthResult = { ok: true; via: "internal" | "ui-token" | "allowlist
 
 /** Pure decision for one request (exported for tests). */
 export function checkUiAuth(c: Context): UiAuthResult {
+  const ingress = checkIngress(c);
+  if (!ingress.ok) return { ok: false, status: ingress.status, error: ingress.error };
   const host = c.req.header("host");
   if (!isAllowedHost(host)) return { ok: false, status: 403, error: "host not allowed" };
 

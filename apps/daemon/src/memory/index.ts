@@ -11,7 +11,19 @@ import { extractFromTurn, isNonHumanTurn, type TurnPayload } from "./extract";
 import { maybeRegenerateProfile, regenerateProfile } from "./profile";
 import { getLastNightlyAt, getTimezone, setLastNightlyAt } from "./settings";
 
-export { buildMemoryContext, type MemoryContext, type MemoryContextOptions } from "./context";
+export {
+  buildMemoryContext,
+  rankMemoriesHybrid,
+  fitToBudget,
+  CONTEXT_SEARCH_LIMIT,
+  CONTEXT_PINNED_LIMIT,
+  CONTEXT_KNOWLEDGE_LIMIT,
+  CONTEXT_MAX_CHARS,
+  CONTEXT_MAX_ITEMS,
+  type MemoryContext,
+  type MemoryContextOptions,
+  type KnowledgeSnippet,
+} from "./context";
 export { memoryConnector, MEMORY_GUIDANCE, formatMemoryLine, resolveMemoryRef, sourceForActor } from "./connector";
 export {
   applyCandidates,

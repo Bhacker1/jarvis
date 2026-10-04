@@ -13,5 +13,7 @@ export * from "./pulse";
 export * from "./protocols";
 export * from "./connectors";
 export * from "./calls";
+export * from "./presence";
 
 export const JARVIS_DEFAULT_PORT = 4321;
+export * from "./nodes";

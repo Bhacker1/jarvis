@@ -40,3 +40,23 @@ export function ensureDirs() {
     fs.mkdirSync(d, { recursive: true });
   }
 }
+
+// --- hub ⇄ Mac node (docs/CLOUD-SPEC.md "Node protocol") -------------------------
+/** `JARVIS_MODE=node` turns this daemon into a thin node that lends its local
+ *  connectors/channels to a hub; anything else is the full hub (default). */
+export const MODE: "hub" | "node" = process.env.JARVIS_MODE === "node" ? "node" : "hub";
+/** Hub WebSocket origin the node connects to, e.g. `wss://hub.tailnet.ts.net` (the `/node/ws` path is appended when missing). */
+export const HUB_URL = process.env.JARVIS_HUB_URL || "";
+/** Node token minted on the hub (`POST /api/nodes/tokens`); never logged. */
+export const NODE_TOKEN = process.env.JARVIS_NODE_TOKEN || "";
+export const NODE_NAME =
+  (process.env.JARVIS_NODE_NAME || os.hostname().split(".")[0] || "mac")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[^a-z]+/, "")
+    .slice(0, 32) || "mac";
+/** Node mode's loopback health endpoint (`GET /health`); `JARVIS_PORT` is honoured in node mode (the launchd plist sets it). */
+export const NODE_HEALTH_PORT = Number(process.env.JARVIS_NODE_HEALTH_PORT || (MODE === "node" ? process.env.JARVIS_PORT : "") || 4322);
+/** Node mode's own tiny settings/secrets store (never the hub's jarvis.db). */
+export const NODE_DB_PATH = process.env.JARVIS_NODE_DB_PATH || (IS_TEST ? ":memory:" : path.join(DATA_DIR, "node.db"));
+export const NODE_KEY_PATH = path.join(DATA_DIR, "node-secret.key");

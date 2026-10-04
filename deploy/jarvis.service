@@ -1,0 +1,33 @@
+# JARVIS hub — systemd unit (installed by deploy/install-ubuntu.sh to /etc/systemd/system/).
+#   sudo systemctl enable --now jarvis ; journalctl -u jarvis -f
+[Unit]
+Description=JARVIS hub daemon (Bun)
+Documentation=https://github.com/Bhacker1/jarvis/blob/main/docs/CLOUD.md
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jarvis
+Group=jarvis
+WorkingDirectory=/opt/jarvis
+EnvironmentFile=/etc/jarvis/env
+Environment=HOME=/var/lib/jarvis
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/bun run apps/daemon/src/index.ts
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=20
+# The daemon writes only under JARVIS_DATA_DIR (/var/lib/jarvis): DB, secrets, models,
+# uploads, worktrees, logs, the claude CLI's ~/.claude.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/jarvis
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

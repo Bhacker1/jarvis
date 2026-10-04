@@ -1,0 +1,22 @@
+# BuildKit picks this up for deploy/Dockerfile (context = repo root).
+**/node_modules
+**/.next
+**/out
+**/dist
+**/.turbo
+**/*.tsbuildinfo
+.git
+.review
+.claude
+docs
+scripts/logs
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/secrets*
+**/.env
+**/.env.*
+**/worktrees
+**/uploads
+**/*.log
+.DS_Store

@@ -10,7 +10,7 @@ import * as repo from "../db/repo";
 import * as orch from "../orchestrator";
 import { hub, type Conn } from "./ws";
 import { resolveStaticFile, mimeFor } from "./static";
-import { isAllowlistedOrigin, uiAuth, uiCookieHeader, UI_HEADER } from "../core/ui-auth";
+import { funnelIngressGuard, isAllowlistedOrigin, uiAuth, uiCookieHeader, UI_HEADER } from "../core/ui-auth";
 
 import systemRouter from "./routes/system";
 import projectsRouter from "./routes/projects";
@@ -27,6 +27,7 @@ import agentRouter from "./routes/agent";
 import toolsRouter from "./routes/tools";
 import approvalsRouter from "./routes/approvals";
 import memoryRouter from "./routes/memory";
+import knowledgeRouter from "./routes/knowledge";
 import pulseRouter from "./routes/pulse";
 import protocolsRouter from "./routes/protocols";
 import connectorsRouter from "./routes/connectors";
@@ -35,6 +36,8 @@ import mcpRouter from "./routes/mcp";
 import oauthRouter from "./routes/oauth";
 import voiceRouter from "./routes/voice";
 import callsRouter from "./routes/calls";
+import presenceRouter from "./routes/presence";
+import nodesRouter, { nodeWsAuth, nodeWsEvents } from "./routes/nodes";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
 
@@ -52,6 +55,8 @@ app.use(
     credentials: true,
   }),
 );
+// Public (Funnel) ingress may only reach /hooks/*; everything else is tailnet/loopback only.
+app.use("*", funnelIngressGuard);
 app.use("/api/*", uiAuth);
 app.use("/ws", uiAuth);
 app.get("/health", (c) => c.text("ok"));
@@ -73,6 +78,7 @@ app.route("/api/agent", agentRouter);
 app.route("/api/tools", toolsRouter);
 app.route("/api/approvals", approvalsRouter);
 app.route("/api/memory", memoryRouter);
+app.route("/api/knowledge", knowledgeRouter);
 app.route("/api/pulse", pulseRouter);
 app.route("/api/protocols", protocolsRouter);
 app.route("/api/connectors", connectorsRouter);
@@ -80,6 +86,8 @@ app.route("/api/channels", channelsRouter);
 app.route("/api/mcp", mcpRouter);
 app.route("/api/voice", voiceRouter);
 app.route("/api/calls", callsRouter);
+app.route("/api/presence", presenceRouter);
+app.route("/api/nodes", nodesRouter); // hub ⇄ Mac node tokens + list (CLOUD-SPEC "Hub routes")
 app.route("/oauth", oauthRouter); // /oauth/spotify/callback etc. (google keeps its own router above)
 
 // --- realtime hub --------------------------------------------------------
@@ -135,6 +143,12 @@ app.get(
     };
   }),
 );
+
+// --- Mac node socket (CLOUD-SPEC "Node protocol") --------------------------
+// Deliberately outside the `/api/*` + `/ws` uiAuth mounts above: a node has no UI
+// cookie. nodeWsAuth requires a valid node token (Bearer) and still applies the
+// Funnel ingress guard + host allowlist, so this is not a weaker gate — a different one.
+app.get("/node/ws", nodeWsAuth, upgradeWebSocket(nodeWsEvents));
 
 // --- static Control Center UI (catch-all, registered LAST) ---------------
 const uiExists = fs.existsSync(UI_DIST);

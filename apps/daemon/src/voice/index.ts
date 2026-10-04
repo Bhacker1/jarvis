@@ -8,7 +8,12 @@
 //   synthesize(text, opts)          — one WAV (PCM16 mono 24 kHz) + duration
 //   synthesizeChunks(text, opts)    — async generator, one chunk per sentence
 //   speak(text, opts)/stopSpeaking() — play on the Mac speakers, FIFO, never overlapping
+//   subscribeSpeaking(fn)           — speaking-state changes (the ears pause while JARVIS talks)
+//   playRawWav(wav)                 — immediate one-shot playback (wake chime), bypasses the queue
 //   transcribe(audio, opts)         — local Whisper STT (ctx.transcribe; loads on first use)
+//
+// Linux / JARVIS_PLATFORM_OVERRIDE=linux (cloud hub): synthesis works, local playback
+// is a logged no-op and the macOS `say` fallback is skipped.
 import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR } from "../config";
@@ -20,6 +25,7 @@ import { SpeechQueue } from "./queue";
 import { SPEAK_MAX_CHARS, speakableText, splitSentences } from "./text";
 import { concatFloat32, encodeWavPcm16 } from "./wav";
 import { DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, KOKORO_VOICES, type VoiceInfo, clampSpeed, isKokoroVoice } from "./voices";
+import { canPlayLocally, canSay, platform } from "./platform";
 
 export { speakableText, splitSentences, plainify, SPEAK_MAX_CHARS } from "./text";
 export { encodeWavPcm16, parseWavHeader, concatFloat32 } from "./wav";
@@ -29,6 +35,11 @@ export type { VoiceInfo } from "./voices";
 export { KOKORO_MODEL_ID, MODEL_DIR, loaderStatus } from "./kokoro";
 export { DEFAULT_STT_MODEL_ID, STT_SAMPLE_RATE, STT_MAX_SECONDS, decodeToPcm16k, loadWhisper, normalizeTranscript, sttLoaderStatus, unloadWhisper } from "./stt";
 export type { TranscribeOptions, TranscribeResult, SttLoaderStatus } from "./stt";
+export { platform, isMac, canPlayLocally, canSay, which } from "./platform";
+export { chimeWav, chimeSamples, CHIME_SAMPLE_RATE } from "./chime";
+export type { ChimeOptions } from "./chime";
+export { ackText, ackWav, acknowledge, warmAcks, ackCache, AckCache, ACK_MODEL_BUDGET_MS, ACK_CACHE_MAX, ACK_SLOW_PROVIDERS } from "./ack";
+export type { AckText, AckAudio, AckDeps, AckProvider } from "./ack";
 
 export type VoiceEngine = "kokoro" | "say";
 
@@ -73,6 +84,9 @@ export interface VoiceStatus {
   detail?: string;
   queue: number;
   speaking: boolean;
+  /** Where speak() ends up: afplay on the Mac; "none" on a hub without a sound device (synthesis still works). */
+  playback: "afplay" | "none";
+  platform: string;
   /** Speech-to-text (Whisper) model state; loads on the first voice note, never at boot. */
   stt: { modelId: string; ready: boolean; loading: boolean; error: string | null; loadMs: number | null; detail: string };
 }
@@ -157,14 +171,21 @@ export function getVoiceStatus(): VoiceStatus {
     detail,
     queue: queue.size,
     speaking: queue.busy,
+    playback: canPlayLocally() ? "afplay" : "none",
+    platform: platform(),
     stt: { modelId: sttModel, ready: st.ready, loading: st.loading, error: st.error, loadMs: st.loadMs, detail: sttDetail },
   };
 }
 
-/** Start loading Kokoro now (idempotent). Resolves when loaded; never throws. */
+/**
+ * Start loading Kokoro now (idempotent). Resolves when loaded; never throws. Once
+ * the model is in, the acknowledgement phrases are pre-synthesised in the background
+ * (idempotent per voice/speed/address) so the first "Right away, sir." is instant.
+ */
 export async function preload(): Promise<boolean> {
   try {
     await loadKokoro();
+    void import("./ack").then((m) => m.warmAcks()).catch(() => {});
     return true;
   } catch {
     return false;
@@ -180,6 +201,7 @@ export async function startVoice(): Promise<void> {
       if (!ok) warn("voice: preload failed; speech falls back to `say` until the model loads");
     });
   }
+  if (!canPlayLocally()) log(`voice: no afplay on ${platform()} — local playback is a no-op (synthesis for the UI still works)`);
   log(`voice: ${s.engine}${s.engine === "kokoro" ? ` ${s.kokoroVoice}` : ` ${s.voice}`} @${s.speed}${s.enabled ? "" : " (disabled)"}`);
 }
 
@@ -285,8 +307,24 @@ async function runChild(argv: string[], signal: AbortSignal, timeoutMs = 180_000
   }
 }
 
-const afplay: PlayFn = (file, signal) => runChild(["afplay", file], signal);
-const macSay: SayFn = (text, voice, signal) => runChild(["say", "-v", voice, text], signal);
+let warnedNoPlayback = false;
+const afplay: PlayFn = (file, signal) => {
+  if (!canPlayLocally()) {
+    if (!warnedNoPlayback) {
+      warnedNoPlayback = true;
+      log(`voice: afplay unavailable on ${platform()}; local playback skipped`);
+    }
+    return Promise.resolve();
+  }
+  return runChild(["afplay", file], signal);
+};
+const macSay: SayFn = (text, voice, signal) => {
+  if (!canSay()) {
+    log(`voice: \`say\` unavailable on ${platform()}; skipped: "${text.slice(0, 60)}"`);
+    return Promise.resolve();
+  }
+  return runChild(["say", "-v", voice, text], signal);
+};
 
 let playFn: PlayFn = afplay;
 let sayFn: SayFn = macSay;
@@ -318,6 +356,57 @@ async function playWav(wav: Uint8Array, signal: AbortSignal): Promise<void> {
   }
 }
 
+// --- speaking state ---------------------------------------------------------
+// Listeners learn when audio actually starts/stops on the speakers (not when it is
+// merely queued). The Mac ears use this to ignore JARVIS's own voice.
+
+export type SpeakingListener = (speaking: boolean, info: { text: string }) => void;
+const speakingListeners = new Set<SpeakingListener>();
+let speakingNow = false;
+
+function notifySpeaking(v: boolean, text: string) {
+  if (speakingNow === v) return;
+  speakingNow = v;
+  for (const l of Array.from(speakingListeners)) {
+    try {
+      l(v, { text });
+    } catch (e) {
+      warn("voice: speaking listener failed:", (e as Error).message);
+    }
+  }
+}
+
+/** Subscribe to speaking-state changes. Returns an unsubscribe function. */
+export function subscribeSpeaking(fn: SpeakingListener): () => void {
+  speakingListeners.add(fn);
+  return () => {
+    speakingListeners.delete(fn);
+  };
+}
+
+/**
+ * Play one WAV right now (wake chime, test tones) — bypasses the speech queue so
+ * it never waits behind an utterance, and never interrupts one. Resolves when
+ * playback ends; a no-op where afplay is unavailable. Never throws.
+ */
+export async function playRawWav(wav: Uint8Array, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<boolean> {
+  if (!canPlayLocally()) return false;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(opts.signal?.reason);
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort("timeout"), opts.timeoutMs ?? 10_000);
+  try {
+    await playWav(wav, controller.signal);
+    return !controller.signal.aborted;
+  } catch (e) {
+    warn("voice: raw playback failed:", (e as Error).message);
+    return false;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export interface SpeakResult {
   /** Seconds of audio produced (0 for the `say` path, which does not report duration). */
   seconds: number;
@@ -338,7 +427,12 @@ export function speak(text: string, opts: SynthOptions = {}): Promise<SpeakResul
     const s = voiceSettings();
     const useKokoro = s.engine === "kokoro" && (isKokoroReady() || (await preload()));
     if (!useKokoro) {
-      await sayFn(clean, s.voice, signal);
+      notifySpeaking(true, clean);
+      try {
+        await sayFn(clean, s.voice, signal);
+      } finally {
+        notifySpeaking(false, clean);
+      }
       return { seconds: 0, engine: "say" as const, sentences: splitSentences(clean).length };
     }
     let seconds = 0;
@@ -351,12 +445,15 @@ export function speak(text: string, opts: SynthOptions = {}): Promise<SpeakResul
         sentences++;
         const wav = encodeWavPcm16(chunk.audio, chunk.sampleRate);
         await playing; // keep strictly sequential while the next sentence synthesises
+        notifySpeaking(true, clean);
         playing = playWav(wav, signal);
       }
       await playing;
     } catch (e) {
       await playing.catch(() => {});
       throw e;
+    } finally {
+      notifySpeaking(false, clean);
     }
     if (signal.aborted) throw new Error(String(signal.reason ?? "aborted"));
     return { seconds, engine: "kokoro" as const, sentences };
@@ -370,6 +467,8 @@ export function stopSpeaking(): number {
 
 export const speechQueueSize = () => queue.size;
 export const isSpeaking = () => queue.busy;
+/** True while audio is actually coming out of the speakers (narrower than isSpeaking, which includes queued text). */
+export const isAudioPlaying = () => speakingNow;
 
 // ---------------------------------------------------------------------------
 // speech-to-text

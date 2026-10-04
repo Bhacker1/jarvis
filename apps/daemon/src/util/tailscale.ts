@@ -1,8 +1,22 @@
-const TAILSCALE_BINS = ["/usr/local/bin/tailscale", "tailscale"];
 const TIMEOUT_MS = 2500;
 const CACHE_MS = 60_000;
 
 let cached: { at: number; url: string | null } | null = null;
+
+/** Candidate `tailscale` binaries: PATH first (Linux hub: /usr/bin/tailscale from the
+ *  official install script; Mac: Homebrew or the app's CLI), then well-known paths. */
+export function tailscaleCandidates(which: (name: string) => string | null = (n) => Bun.which(n)): string[] {
+  const out: string[] = [];
+  const add = (p: string | null | undefined) => {
+    if (p && !out.includes(p)) out.push(p);
+  };
+  add(which("tailscale"));
+  add("/usr/bin/tailscale");
+  add("/usr/local/bin/tailscale");
+  add("/opt/homebrew/bin/tailscale");
+  add("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+  return out;
+}
 
 /** Returns the https tailnet URL for this machine (e.g.
  *  https://mac.tailnet.ts.net/) or null if Tailscale isn't available.
@@ -17,7 +31,7 @@ export async function getTailscaleUrl(): Promise<string | null> {
 }
 
 async function probe(): Promise<string | null> {
-  for (const bin of TAILSCALE_BINS) {
+  for (const bin of tailscaleCandidates()) {
     let proc: ReturnType<typeof Bun.spawn> | null = null;
     try {
       proc = Bun.spawn([bin, "status", "--json"], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
