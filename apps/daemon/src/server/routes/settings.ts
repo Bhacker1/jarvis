@@ -244,7 +244,20 @@ export function readSettings() {
 }
 
 /** The nested `calls` settings block (also read by the calls module). */
-export function readCallsSettings() {
+export interface CallsSettings {
+  enabled: boolean;
+  backend: "auto" | "pwa" | "twilio";
+  to: string;
+  from: string;
+  publicBaseUrl: string;
+  voice: "kokoro" | "twilio";
+  twilioVoice: string;
+  maxMinutes: number;
+  allowDuringQuiet: boolean;
+  onHighUrgency: boolean;
+}
+
+export function readCallsSettings(): CallsSettings {
   return {
     enabled: get("calls.enabled"),
     backend: get("calls.backend"),
@@ -256,7 +269,7 @@ export function readCallsSettings() {
     maxMinutes: get("calls.maxMinutes"),
     allowDuringQuiet: get("calls.allowDuringQuiet"),
     onHighUrgency: get("calls.onHighUrgency"),
-  };
+  } as CallsSettings;
 }
 export type CallsSettings = ReturnType<typeof readCallsSettings>;
 export type SettingsDocument = ReturnType<typeof readSettings>;
