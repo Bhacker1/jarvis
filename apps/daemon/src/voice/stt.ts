@@ -163,7 +163,8 @@ export function findFfmpeg(): string | null {
   return null;
 }
 
-async function* iterateStream(stream: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
+/** ReadableStream → async iterable (Bun.spawn pipes). Shared with tts-export.ts. */
+export async function* iterateStream(stream: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
   const reader = stream.getReader();
   try {
     for (;;) {
@@ -204,7 +205,8 @@ async function writeTmp(data: Uint8Array): Promise<string> {
   return file;
 }
 
-async function drain(stream: AsyncIterable<Uint8Array> | null | undefined, max = 4000): Promise<string> {
+/** Collect a child's stderr as text (capped). Shared with tts-export.ts. */
+export async function drain(stream: AsyncIterable<Uint8Array> | null | undefined, max = 4000): Promise<string> {
   if (!stream) return "";
   let out = "";
   try {

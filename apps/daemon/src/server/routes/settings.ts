@@ -41,6 +41,7 @@ export const MK2_SETTING_DEFAULTS = {
   "voice.speed": DEFAULT_SPEED,
   "voice.sttModel": DEFAULT_STT_MODEL_ID,
   "telegram.transcribeVoice": true,
+  "telegram.voiceReplies": "mirror" as "off" | "mirror" | "always",
   "pulse.intervalMin": 30,
   "pulse.debounceSec": 20,
   "pulse.quietStart": "23:00",
@@ -137,6 +138,8 @@ export const SettingsUpdate = z
       .object({
         /** Transcribe Telegram voice/audio messages locally before handing them to the agent. */
         transcribeVoice: z.boolean().optional(),
+        /** Answer with a Kokoro voice note too: never, when the user's message was a voice note, or always. */
+        voiceReplies: z.enum(["off", "mirror", "always"]).optional(),
       })
       .optional(),
     pulse: z
@@ -227,7 +230,7 @@ export function readSettings() {
       speed: get("voice.speed"),
       sttModel: get("voice.sttModel"),
     },
-    telegram: { transcribeVoice: get("telegram.transcribeVoice") },
+    telegram: { transcribeVoice: get("telegram.transcribeVoice"), voiceReplies: get("telegram.voiceReplies") },
     pulse: {
       intervalMin: get("pulse.intervalMin"),
       debounceSec: get("pulse.debounceSec"),
@@ -316,6 +319,7 @@ export function applySettings(u: SettingsUpdate): string[] {
     if (u.voice.sttModel !== undefined) set("voice.sttModel", u.voice.sttModel);
   }
   if (u.telegram?.transcribeVoice !== undefined) set("telegram.transcribeVoice", u.telegram.transcribeVoice);
+  if (u.telegram?.voiceReplies !== undefined) set("telegram.voiceReplies", u.telegram.voiceReplies);
   if (u.pulse) {
     if (u.pulse.intervalMin !== undefined) set("pulse.intervalMin", u.pulse.intervalMin);
     if (u.pulse.debounceSec !== undefined) set("pulse.debounceSec", u.pulse.debounceSec);

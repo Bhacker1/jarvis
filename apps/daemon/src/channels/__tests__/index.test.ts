@@ -92,8 +92,9 @@ describe("registry + lifecycle", () => {
 describe("delivery", () => {
   test("sendToChannel splits for chat channels and truncates for notify-only ones", async () => {
     const long = `**${"a".repeat(30)}** ${"b".repeat(30)} ${"c".repeat(20)}`;
-    await channels.sendToChannel("fakechat", "t1", { text: long, images: [{ mediaType: "image/png", dataBase64: "AA" }] });
+    await channels.sendToChannel("fakechat", "t1", { text: long, images: [{ mediaType: "image/png", dataBase64: "AA" }], voice: true });
     expect(chat.sent.length).toBe(3);
+    expect(chat.sent.map((s) => s.msg.voice)).toEqual([true, undefined, undefined]); // one voice note per reply
     expect(chat.sent.every((s) => s.msg.text.length <= 40)).toBe(true);
     expect(chat.sent[0]!.msg.text.startsWith("aaaa")).toBe(true); // markdown flattened
     expect(chat.sent[0]!.msg.images).toBeUndefined();

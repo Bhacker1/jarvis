@@ -73,6 +73,10 @@ export interface ToolContext {
    *  model loads on first use). `audio` is a complete file (ogg/opus, mp3, m4a, wav…).
    *  Absent on hosts without speech-to-text — channels must degrade gracefully. */
   transcribe?(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }>;
+  /** Render speech to a compressed audio file for sending over a channel (daemon: the same local
+   *  Kokoro voice as `speak`, encoded by ffmpeg to ogg/opus). Nothing is played locally. Absent on
+   *  hosts without text-to-speech — channels must fall back to text only. */
+  synthesize?(text: string, opts?: { voice?: string; speed?: number }): Promise<{ audio: Uint8Array; mediaType: string; durationSec: number }>;
 }
 
 export interface Tool<I = any> {
@@ -255,6 +259,9 @@ export interface OutboundMessage {
   urgency?: "low" | "normal" | "high";
   /** For replies: the inbound this answers. */
   replyTo?: InboundMessage;
+  /** Also deliver the text as spoken audio where the channel supports it (Telegram voice note).
+   *  The text is always sent; the audio is best-effort. Set by the host for replies to voice notes. */
+  voice?: boolean;
 }
 
 export interface ChannelCapabilities {
