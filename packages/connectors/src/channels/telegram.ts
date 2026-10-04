@@ -3,7 +3,8 @@
 // Voice notes / audio from paired chats are downloaded and transcribed through
 // ctx.transcribe (local Whisper on the daemon) so the agent reads the words, not "[voice]".
 // Replies can go back as voice notes too (ctx.synthesize → Kokoro ogg/opus), governed by
-// `telegram.voiceReplies`; the text is always sent first and the audio is best-effort.
+// `telegram.voiceReplies`; the text is sent first and the audio is best-effort — unless
+// `telegram.voiceOnly` is on, in which case a spoken reply replaces the text (text is the fallback).
 import { Bot } from "grammy";
 import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, InboundMessage, OutboundMessage } from "@jarvis/core";
 import { maskId, plainify, secretOrSetting } from "../_util/comms-common";
@@ -156,6 +157,13 @@ export function wantsTelegramVoice(mode: TelegramVoiceReplies, msg: Pick<Outboun
   return mode === "always" || (mode === "mirror" && msg.voice === true);
 }
 
+/** Setting `telegram.voiceOnly` (default false): when a reply goes out as a voice note, skip the text copy. The text is still sent if synthesis or the upload fails. */
+export const TELEGRAM_VOICE_ONLY_KEY = "telegram.voiceOnly";
+export function telegramVoiceOnly(ctx: Pick<ConnectorContext, "getSetting">): boolean {
+  const v = ctx.getSetting<unknown>(TELEGRAM_VOICE_ONLY_KEY, false);
+  return v === true || v === 1 || (typeof v === "string" && /^(true|1|yes|on)$/i.test(v.trim()));
+}
+
 /** Did the inbound arrive as a voice note (enrichTelegramVoice's "[voice note, Ns]" marker or a voice:<file_id> attachment)? */
 export function isSpokenInbound(msg: Pick<InboundMessage, "text" | "attachments">): boolean {
   if (msg.attachments?.some((a) => a.name.startsWith("voice:"))) return true;
@@ -259,8 +267,12 @@ export class TelegramChannel extends ChannelBase implements Channel {
     if (!token) throw new Error("Telegram bot token missing (secret `telegram.botToken`).");
     const chatId = this.resolveTarget(target, msg);
     const text = plainify(msg.text);
-    // Text first: the reply stays searchable and quotable; the voice note is a bonus.
-    if (text) await sendTelegramText(token, chatId, text);
+    const wantVoice = !!text && !!ctx.synthesize && wantsTelegramVoice(telegramVoiceReplyMode(ctx), msg);
+    const voiceOnly = wantVoice && telegramVoiceOnly(ctx);
+    // Voice-only: the spoken reply replaces the text; the text is sent only if the voice note fails.
+    let voice = voiceOnly ? await this.sendVoiceNote(token, chatId, msg.text, ctx.synthesize!) : false;
+    // Text first (default): the reply stays searchable and quotable; the voice note is a bonus.
+    if (text && !voice) await sendTelegramText(token, chatId, text);
     for (const img of msg.images ?? []) {
       try {
         await sendTelegramPhoto(token, chatId, img.dataBase64, img.mediaType);
@@ -268,8 +280,8 @@ export class TelegramChannel extends ChannelBase implements Channel {
         this.logError("sendPhoto failed", e);
       }
     }
-    const voice = text && ctx.synthesize && wantsTelegramVoice(telegramVoiceReplyMode(ctx), msg) ? await this.sendVoiceNote(token, chatId, msg.text, ctx.synthesize) : false;
-    ctx.log("debug", "telegram sent", { chat: maskId(chatId), chars: text.length, images: msg.images?.length ?? 0, voice });
+    if (wantVoice && !voiceOnly) voice = await this.sendVoiceNote(token, chatId, msg.text, ctx.synthesize!);
+    ctx.log("debug", "telegram sent", { chat: maskId(chatId), chars: text.length, images: msg.images?.length ?? 0, voice, voiceOnly });
   }
 
   /** Best-effort spoken rendition of a reply (never throws): "recording" indicator → synthesize → sendVoice. */

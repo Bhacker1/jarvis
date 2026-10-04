@@ -27,6 +27,12 @@ describe("voice settings validation", () => {
     expect(SettingsUpdate.safeParse({ telegram: { voiceReplies: "Always" } }).success).toBe(false);
   });
 
+  test("telegram.voiceOnly: off by default; boolean only", () => {
+    expect(MK2_SETTING_DEFAULTS["telegram.voiceOnly"]).toBe(false);
+    expect(SettingsUpdate.safeParse({ telegram: { voiceOnly: true } }).success).toBe(true);
+    expect(SettingsUpdate.safeParse({ telegram: { voiceOnly: "yes" } }).success).toBe(false);
+  });
+
   test("accepts speed within 0.5–1.5 and rejects outside", () => {
     expect(SettingsUpdate.safeParse({ voice: { speed: 0.5 } }).success).toBe(true);
     expect(SettingsUpdate.safeParse({ voice: { speed: 1.5 } }).success).toBe(true);

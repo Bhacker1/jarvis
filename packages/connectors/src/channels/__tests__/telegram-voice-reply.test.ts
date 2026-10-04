@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ConnectorContext } from "@jarvis/core";
 import { makeTestCtx } from "../../_util/sys-test-ctx";
 import { addToAllowlist } from "../pairing";
-import { isSpokenInbound, TelegramChannel, telegramVoiceReplyMode, wantsTelegramVoice } from "../telegram";
+import { isSpokenInbound, TelegramChannel, telegramVoiceOnly, telegramVoiceReplyMode, wantsTelegramVoice } from "../telegram";
 
 const token = "123456:SECRET-TOKEN";
 const ogg = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 1, 2, 3]);
@@ -24,8 +24,8 @@ function stubBotApi() {
   return calls;
 }
 
-function setup(opts: { setting?: string; synthesize?: ConnectorContext["synthesize"] | null } = {}) {
-  const t = makeTestCtx({ secrets: { "telegram.botToken": token }, settings: opts.setting ? { "telegram.voiceReplies": opts.setting } : {} });
+function setup(opts: { setting?: string; voiceOnly?: boolean; synthesize?: ConnectorContext["synthesize"] | null } = {}) {
+  const t = makeTestCtx({ secrets: { "telegram.botToken": token }, settings: { ...(opts.setting ? { "telegram.voiceReplies": opts.setting } : {}), ...(opts.voiceOnly !== undefined ? { "telegram.voiceOnly": opts.voiceOnly } : {}) } });
   const synthCalls: string[] = [];
   const synthesize: ConnectorContext["synthesize"] = async (text) => {
     synthCalls.push(text);
@@ -114,6 +114,44 @@ describe("TelegramChannel.send voice replies", () => {
     expect(api.map((c) => c.method)).toEqual(["sendMessage"]);
   });
 
+  test("voiceOnly: a spoken reply replaces the text (no sendMessage)", async () => {
+    const { tg, synthCalls } = setup({ voiceOnly: true });
+    await tg.send("4242", { text: "**Good evening**, sir.", voice: true });
+    expect(api.map((c) => c.method)).toEqual(["sendChatAction", "sendVoice"]);
+    expect(synthCalls).toEqual(["**Good evening**, sir."]);
+  });
+
+  test("voiceOnly: typed inbound under mirror still gets plain text", async () => {
+    const { tg, synthCalls } = setup({ voiceOnly: true });
+    await tg.send("4242", { text: "hello" });
+    expect(api.map((c) => c.method)).toEqual(["sendMessage"]);
+    expect(synthCalls).toEqual([]);
+  });
+
+  test("voiceOnly: when synthesis fails the text is sent instead", async () => {
+    const { tg, logs } = setup({
+      voiceOnly: true,
+      synthesize: async () => {
+        throw new Error("kokoro not loaded");
+      },
+    });
+    await tg.send("4242", { text: "hello", voice: true });
+    expect(api.map((c) => c.method)).toEqual(["sendChatAction", "sendMessage"]);
+    expect(logs.some((l) => l.level === "warn" && /voice reply failed/.test(l.msg))).toBe(true);
+  });
+
+  test("voiceOnly: when the upload fails the text is sent instead", async () => {
+    const { tg } = setup({ voiceOnly: true });
+    const ok = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/sendVoice")) return new Response(JSON.stringify({ ok: false, description: "Bad Request: VOICE_MESSAGES_FORBIDDEN" }), { status: 400 });
+      return ok(input, init);
+    }) as typeof fetch;
+    await tg.send("4242", { text: "hello", voice: true });
+    expect(api.map((c) => c.method)).toEqual(["sendChatAction", "sendMessage"]);
+  });
+
   test("image-only messages never get a voice note", async () => {
     const { tg, synthCalls } = setup({ setting: "always" });
     await tg.send("4242", { text: "", images: [{ mediaType: "image/png", dataBase64: "AA==" }] });
@@ -136,6 +174,13 @@ describe("telegram.voiceReplies helpers", () => {
     expect(wantsTelegramVoice("mirror", { voice: true })).toBe(true);
     expect(wantsTelegramVoice("mirror", {})).toBe(false);
     expect(wantsTelegramVoice("always", {})).toBe(true);
+  });
+  test("telegramVoiceOnly: false by default; accepts boolean and string forms", () => {
+    expect(telegramVoiceOnly(ctx(undefined))).toBe(false);
+    expect(telegramVoiceOnly(ctx(true))).toBe(true);
+    expect(telegramVoiceOnly(ctx(" On "))).toBe(true);
+    expect(telegramVoiceOnly(ctx("false"))).toBe(false);
+    expect(telegramVoiceOnly(ctx("junk"))).toBe(false);
   });
   test("isSpokenInbound: marker or voice attachment", () => {
     expect(isSpokenInbound({ text: "[voice note, 7s] hello" })).toBe(true);

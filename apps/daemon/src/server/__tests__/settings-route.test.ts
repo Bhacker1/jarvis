@@ -23,8 +23,8 @@ describe("telegram.voiceReplies via /api/settings", () => {
   test("GET reports the default (mirror) next to transcribeVoice", async () => {
     const res = await app.request("/");
     expect(res.status).toBe(200);
-    const doc = (await res.json()) as { telegram: { transcribeVoice: boolean; voiceReplies: string } };
-    expect(doc.telegram).toEqual({ transcribeVoice: true, voiceReplies: "mirror" });
+    const doc = (await res.json()) as { telegram: { transcribeVoice: boolean; voiceReplies: string; voiceOnly: boolean } };
+    expect(doc.telegram).toEqual({ transcribeVoice: true, voiceReplies: "mirror", voiceOnly: false });
   });
 
   test("PUT round-trips every value and reports the changed key", async () => {
@@ -37,6 +37,11 @@ describe("telegram.voiceReplies via /api/settings", () => {
       expect(repo.getSetting<string | null>("telegram.voiceReplies", null)).toBe(v);
       expect(settings.readSettings().telegram.voiceReplies).toBe(v);
     }
+    const on = await put({ telegram: { voiceOnly: true } });
+    expect(on.status).toBe(200);
+    expect(((await on.json()) as { telegram: { voiceOnly: boolean } }).telegram.voiceOnly).toBe(true);
+    expect(repo.getSetting<boolean | null>("telegram.voiceOnly", null)).toBe(true);
+    await put({ telegram: { voiceOnly: false } });
   });
 
   test("bad values are rejected with the path; a corrupt stored value reads as the default", async () => {
