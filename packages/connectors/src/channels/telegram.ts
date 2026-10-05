@@ -170,6 +170,15 @@ export function isSpokenInbound(msg: Pick<InboundMessage, "text" | "attachments"
   return /(^|\n)\[voice note,/.test(msg.text ?? "");
 }
 
+/** Resolve/reject with `p`, or reject after `ms` (timer unref'd so it never keeps the process alive). */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms);
+    (t as { unref?: () => void }).unref?.();
+    p.then(resolve, reject).finally(() => clearTimeout(t));
+  });
+}
+
 export class TelegramChannel extends ChannelBase implements Channel {
   readonly name = "Telegram";
   readonly capabilities: ChannelCapabilities = { markdown: "none", maxLength: TELEGRAM_MAX_LEN, images: true, inbound: true };
@@ -178,6 +187,24 @@ export class TelegramChannel extends ChannelBase implements Channel {
   private running: Promise<void> | null = null;
   /** Set when the poller died after start(); surfaced via status() so the host can restart. */
   private dead: string | null = null;
+  /** Date.now() when bot.start() was invoked for the current Bot (null once stopped). */
+  private startedAt: number | null = null;
+  /** True between grammy's onStart callback (getMe + deleteWebhook done, updates flowing) and stop/death. */
+  private polling = false;
+  /** Startup watchdog: ticks every WATCHDOG_INTERVAL_MS until onStart fires or stop() is called. */
+  private watchdog: ReturnType<typeof setInterval> | null = null;
+  /** Pending restart scheduled by the watchdog or by a non-401 polling death. */
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Date.now() of the last watchdog-triggered restart; restarts are capped at one per RESTART_MIN_GAP_MS. */
+  private lastRestartAt = 0;
+  private restarting = false;
+
+  /** Timing knobs (ms); overridable for tests. */
+  static WATCHDOG_INTERVAL_MS = 15_000;
+  static START_TIMEOUT_MS = 60_000;
+  static RESTART_MIN_GAP_MS = 60_000;
+  static DEATH_RESTART_DELAY_MS = 15_000;
+  static STOP_TIMEOUT_MS = 10_000;
 
   constructor() {
     super("telegram");
@@ -188,8 +215,13 @@ export class TelegramChannel extends ChannelBase implements Channel {
     if (!token) return { state: "needs_setup", detail: "Missing Telegram bot token (secret `telegram.botToken`) — create a bot with @BotFather.", missing: [TELEGRAM_TOKEN_KEY] };
     if (this.dead) return { state: "error", detail: `Telegram polling stopped: ${this.dead}` };
     const allow = getAllowlist(ctx, this.id);
+    const paired = `${allow.length} paired chat(s)${allow.length ? "" : " — message the bot to receive a pairing code"}.`;
+    if (this.bot && !this.polling) {
+      const secs = this.startedAt ? Math.max(0, Math.round((Date.now() - this.startedAt) / 1000)) : 0;
+      return { state: "ready", detail: `Token present; starting (waiting for Telegram, ${secs} s); ${paired}` };
+    }
     const live = this.bot ? "polling" : "not started";
-    return { state: "ready", detail: `Token present; ${live}; ${allow.length} paired chat(s)${allow.length ? "" : " — message the bot to receive a pairing code"}.` };
+    return { state: "ready", detail: `Token present; ${live}; ${paired}` };
   }
 
   async start(ctx: ConnectorContext, onInbound: (m: InboundMessage) => void): Promise<void> {
@@ -232,32 +264,142 @@ export class TelegramChannel extends ChannelBase implements Channel {
       });
       this.bot = bot;
       this.dead = null;
+      this.polling = false;
+      this.startedAt = Date.now();
+      this.clearRestartTimer();
       this.running = bot
         .start({
           allowed_updates: ["message"],
-          onStart: (me) => ctx.log("info", `telegram channel polling as @${me.username}`),
+          onStart: (me) => {
+            if (this.bot !== bot) return;
+            this.polling = true;
+            this.clearWatchdog();
+            ctx.log("info", `telegram channel polling as @${me.username}`);
+          },
         })
         .catch((e) => {
+          const msg = errMsg(e);
+          if (this.bot !== bot) {
+            // Superseded by stop() or a watchdog restart: grammy aborts the old setup with an AbortError.
+            ctx.log("debug", "telegram: discarded poller ended", { error: msg });
+            return;
+          }
           this.logError("long polling stopped", e);
-          if (this.bot === bot) this.dead = errMsg(e);
-          if (/401|unauthorized/i.test(errMsg(e))) ctx.log("error", "telegram bot token rejected by Telegram (401) — regenerate it with @BotFather");
+          const unauthorized = /401|unauthorized/i.test(msg);
+          if (unauthorized) ctx.log("error", "telegram bot token rejected by Telegram (401) — regenerate it with @BotFather");
+          this.dead = msg;
           this.bot = null;
+          this.polling = false;
+          this.startedAt = null;
+          this.clearWatchdog();
+          // A rejected token is terminal; anything else (network, 5xx) gets a fresh Bot after a short pause.
+          if (!unauthorized) this.scheduleRestart(TelegramChannel.DEATH_RESTART_DELAY_MS, `long polling died (${msg})`);
         });
+      this.armWatchdog(bot);
     } catch (e) {
       this.logError("failed to start", e);
       this.bot = null;
+      this.polling = false;
+      this.startedAt = null;
+      this.clearWatchdog();
     }
   }
 
   async stop(): Promise<void> {
+    this.clearWatchdog();
+    this.clearRestartTimer();
     const bot = this.bot;
     this.bot = null;
+    this.polling = false;
+    this.startedAt = null;
     if (!bot) return;
     try {
       await bot.stop();
       await this.running;
     } catch (e) {
       this.logError("stop failed", e);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // startup watchdog
+  // ---------------------------------------------------------------------------
+  // grammy wraps its setup (getMe + deleteWebhook) in an exponential backoff that grows to
+  // 20 minutes, so a Bot started while Telegram is unreachable can sit silent long after the
+  // network returns. If onStart has not fired within START_TIMEOUT_MS we throw that Bot away
+  // and start a fresh one (fresh backoff). Restarts are capped at one per RESTART_MIN_GAP_MS
+  // and continue indefinitely; nothing here ever throws.
+
+  private armWatchdog(bot: Bot): void {
+    this.clearWatchdog();
+    const t = setInterval(() => {
+      if (this.bot !== bot || this.polling || this.restarting || this.startedAt === null) {
+        if (this.bot !== bot || this.polling) this.clearWatchdog();
+        return;
+      }
+      const now = Date.now();
+      const waited = now - this.startedAt;
+      if (waited < TelegramChannel.START_TIMEOUT_MS) return;
+      if (now - this.lastRestartAt < TelegramChannel.RESTART_MIN_GAP_MS) return;
+      const secs = Math.round(TelegramChannel.START_TIMEOUT_MS / 1000);
+      this.ctx?.log("warn", `telegram: polling did not start within ${secs} s (Telegram unreachable); restarting poller`, { waitedMs: waited });
+      void this.restartPoller(bot);
+    }, TelegramChannel.WATCHDOG_INTERVAL_MS);
+    (t as { unref?: () => void }).unref?.();
+    this.watchdog = t;
+  }
+
+  private clearWatchdog(): void {
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.watchdog = null;
+  }
+
+  private clearRestartTimer(): void {
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+  }
+
+  /** Schedule a fresh start() after `delayMs` (used after a non-401 polling death). Replaces any pending restart. */
+  private scheduleRestart(delayMs: number, why: string): void {
+    this.clearRestartTimer();
+    const t = setTimeout(() => {
+      this.restartTimer = null;
+      if (this.bot || this.restarting) return;
+      this.ctx?.log("info", `telegram: restarting poller after ${Math.round(delayMs / 1000)} s — ${why}`);
+      void this.restartPoller(null);
+    }, delayMs);
+    (t as { unref?: () => void }).unref?.();
+    this.restartTimer = t;
+  }
+
+  /** Stop `bot` (if it is still ours), discard it and call start() again with a brand-new Bot. Never throws. */
+  private async restartPoller(bot: Bot | null): Promise<void> {
+    if (this.restarting) return;
+    const ctx = this.ctx;
+    const onInbound = this.onInbound;
+    if (!ctx || !onInbound) return;
+    this.restarting = true;
+    this.lastRestartAt = Date.now();
+    this.clearWatchdog();
+    try {
+      if (bot && this.bot === bot) {
+        this.bot = null;
+        this.polling = false;
+        this.startedAt = null;
+        // grammy's stop() makes one more getUpdates call to persist the offset; with Telegram
+        // unreachable that can hang for minutes, so wait at most STOP_TIMEOUT_MS before moving on.
+        try {
+          await withTimeout(bot.stop(), TelegramChannel.STOP_TIMEOUT_MS);
+        } catch (e) {
+          this.logError("stop during restart failed", e);
+        }
+      }
+      if (this.bot) return; // someone else started a Bot while we were stopping
+      await this.start(ctx, onInbound);
+    } catch (e) {
+      this.logError("restart failed", e);
+    } finally {
+      this.restarting = false;
     }
   }
 
