@@ -6,8 +6,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  clampAutocompact,
   runTurn,
   selectProviderWithReason,
+  trimOldToolResults,
+  type CliStreamOptions,
   type Actor,
   type Approval,
   type ApprovalResolution,
@@ -48,12 +51,14 @@ import { createExecutor, describePolicy, gatedOverride, type ExecuteToolFn, type
 import { formatMinutes, parseChannelCommand } from "./commands";
 import { agentPendingApprovals } from "./approval-context";
 import { SeqCounter, PERSISTED_EVENT_TYPES, toJobEvent } from "./stream";
+import { isLoadEverything, normaliseCoreTools } from "./core-tools";
 
 export { PersistedApprovalBroker } from "./approvals";
 export { parseChannelCommand, splitForChannel, formatMinutes } from "./commands";
 export { describePolicy } from "./executor";
 export type { ExecuteToolResult } from "./executor";
 export { SeqCounter, replayFromMessages, toReplayEvent } from "./stream";
+export { DEFAULT_CORE_TOOLS, PULSE_ALWAYS_LOAD } from "./core-tools";
 
 const SCOPE = "agent";
 /** Mark I's brain already owns ~/.jarvis2/jarvis-mcp.json; Mark II uses its own file. */
@@ -96,6 +101,22 @@ function policyOverride(toolName: string): PolicyDecision | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Setting `agent.coreTools`, normalised (["*"] = load every schema up front). */
+export function coreToolNames(): string[] {
+  return normaliseCoreTools(setting("agent.coreTools"));
+}
+
+/** Whether the claude-cli provider should defer non-core tools behind ToolSearch. */
+export function cliDeferTools(): boolean {
+  return !isLoadEverything(coreToolNames());
+}
+
+/** Setting `agent.compactAtTokens` (positive integer; default 120k). */
+export function compactAtTokens(): number {
+  const n = Number(setting("agent.compactAtTokens"));
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : MK2_SETTING_DEFAULTS["agent.compactAtTokens"];
 }
 
 /** policyOverride as the executor / turn loop apply it (self-gated tools ask inside the tool). */
@@ -203,7 +224,7 @@ export function isBillingOrAuthFailure(error: string | undefined): boolean {
 
 function subscriptionProvider(): Provider | null {
   try {
-    const sel = selectProviderWithReason({ preferred: "claude-cli", claudeBin: CLAUDE_BIN, mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined, cliCwd: CLI_CWD });
+    const sel = selectProviderWithReason({ preferred: "claude-cli", claudeBin: CLAUDE_BIN, mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined, cliCwd: CLI_CWD, cliDeferTools: cliDeferTools() });
     return sel.provider.id === "claude-cli" ? sel.provider : null;
   } catch {
     return null;
@@ -213,7 +234,7 @@ function subscriptionProvider(): Provider | null {
 function providerOptionsFingerprint(apiKey: string | null): string {
   const s = readSettingsSafe();
   const keySig = apiKey ? `${apiKey.length}:${apiKey.slice(-4)}` : process.env.ANTHROPIC_API_KEY ? "env" : "";
-  return JSON.stringify([s.provider.preferred, s.agent.model, s.agent.fastModel, s.agent.effort, keySig]);
+  return JSON.stringify([s.provider.preferred, s.agent.model, s.agent.fastModel, s.agent.effort, keySig, cliDeferTools()]);
 }
 
 function readSettingsSafe() {
@@ -227,6 +248,8 @@ function readSettingsSafe() {
         fastModel: MK2_SETTING_DEFAULTS["agent.fastModel"],
         effort: MK2_SETTING_DEFAULTS["agent.effort"],
         maxIterations: MK2_SETTING_DEFAULTS["agent.maxIterations"],
+        coreTools: [...MK2_SETTING_DEFAULTS["agent.coreTools"]],
+        compactAtTokens: MK2_SETTING_DEFAULTS["agent.compactAtTokens"],
       },
       persona: { address: MK2_SETTING_DEFAULTS["persona.address"] },
       voice: { enabled: MK2_SETTING_DEFAULTS["voice.enabled"] },
@@ -252,6 +275,7 @@ export function rebuildProvider(): Provider {
       effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
       mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined,
       cliCwd: CLI_CWD,
+      cliDeferTools: cliDeferTools(),
     });
     provider = sel.provider;
     selectionReason = billingFallback ? `API key out of credits/rejected — using the Claude Code subscription (${sel.reason})` : sel.reason;
@@ -270,8 +294,18 @@ export function rebuildProvider(): Provider {
   return provider;
 }
 
+let pinnedForTests = false;
+/** Tests: pin a provider (e.g. a ClaudeCliProvider with a fake spawn); null restores normal selection. */
+export function setProviderForTests(p: Provider | null): void {
+  provider = p;
+  pinnedForTests = !!p;
+  providerFingerprint = "";
+  selectionReason = p ? "pinned for tests" : "not started";
+}
+
 /** The active provider; transparently rebuilt when provider settings or the key changed. */
 export function getProvider(): Provider {
+  if (pinnedForTests && provider) return provider;
   if (!provider) return rebuildProvider();
   try {
     const fp = providerOptionsFingerprint(getSecretSafe("anthropic.apiKey"));
@@ -432,6 +466,54 @@ export function toolRow(registry: ToolRegistry, t: Tool) {
   };
 }
 
+/** A tool row as the MCP bridge serves it to the claude CLI (deferred loading metadata). */
+export interface BridgeToolRow extends ReturnType<typeof toolRow> {
+  /** Schema goes in the first request (core tool or turn-specific must-have). */
+  alwaysLoad: boolean;
+  /** Extra words for ToolSearch (connector name + id). */
+  searchHint?: string;
+  /** The connector's guidance; the bridge appends it to deferred tools only. */
+  guidance?: string;
+}
+
+/**
+ * Tool rows for the MCP bridge. When a turn is running on `conversationId` with a tool
+ * filter (pulse turns), only the tools that turn may use are listed, hidden ones it
+ * explicitly allows included (stay_quiet); otherwise every visible tool. `alwaysLoad`
+ * marks the core set (setting `agent.coreTools`) plus the turn's own must-haves.
+ */
+export function listBridgeToolRows(conversationId?: string | null): BridgeToolRow[] {
+  const registry = getToolRegistry();
+  if (!registry) return [];
+  const scope = conversationId ? turnScope(conversationId) : null;
+  const core = coreToolNames();
+  const everything = isLoadEverything(core);
+  const always = new Set<string>([...core, ...(scope?.alwaysLoad ?? [])]);
+  const tools = scope?.toolFilter ? registry.list({ filter: scope.toolFilter }) : registry.list({ visibleOnly: true });
+  return tools.map((t) => {
+    const row = toolRow(registry, t);
+    const alwaysLoad = everything || always.has(t.name);
+    const cid = t.connectorId ?? "";
+    const name = cid ? registry.connectorName(cid) : undefined;
+    const guidance = !alwaysLoad && cid ? registry.connectorGuidance(cid) : undefined;
+    return {
+      ...row,
+      hidden: false, // listed for this turn: the bridge must expose it
+      alwaysLoad,
+      ...(cid ? { searchHint: name && name !== cid ? `${name} ${cid}` : cid } : {}),
+      ...(guidance ? { guidance } : {}),
+    };
+  });
+}
+
+/** Connectors whose guidance belongs in the system prompt when tools are deferred. */
+function alwaysLoadedConnectorIds(registry: ToolRegistry, extra: readonly string[] = []): string[] {
+  const names = new Set<string>([...coreToolNames(), ...extra]);
+  const ids = new Set<string>();
+  for (const t of registry.list()) if (t.connectorId && names.has(t.name)) ids.add(t.connectorId);
+  return [...ids];
+}
+
 // ---------------------------------------------------------------------------
 // WS streaming
 // ---------------------------------------------------------------------------
@@ -483,6 +565,13 @@ export interface RunAgentTurnOptions {
   turnId?: string;
   onEvent?: (e: TurnEvent) => void;
   signal?: AbortSignal;
+  /**
+   * Run without any earlier turns of this conversation: no history, no rolling summary,
+   * and a new claude-cli session (pulse turns — each pulse stands alone).
+   */
+  freshSession?: boolean;
+  /** Tool names whose schemas must load up front in this turn, on top of `agent.coreTools`. */
+  alwaysLoad?: readonly string[];
 }
 
 export interface RunAgentTurnResult {
@@ -491,6 +580,8 @@ export interface RunAgentTurnResult {
   turnId: string;
   usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
   error?: string;
+  /** Context size (input + cache tokens) of the turn's first model call, when known. */
+  firstCallContextTokens?: number;
 }
 
 interface RunningTurn {
@@ -500,9 +591,20 @@ interface RunningTurn {
   /** Settles when the turn has released the conversation (never rejects). */
   finished: Promise<void>;
   release: () => void;
+  /** Who the turn acts as (bridged CLI tool calls inherit it). */
+  actor: Actor;
+  /** Tools the turn may use (undefined = every visible tool). */
+  toolFilter?: (tool: Tool) => boolean;
+  alwaysLoad: readonly string[];
 }
 
 const running = new Map<string, RunningTurn>();
+
+/** The running turn's actor / tool scope on a conversation (MCP bridge requests), or null. */
+export function turnScope(conversationId: string): { turnId: string; actor: Actor; toolFilter?: (tool: Tool) => boolean; alwaysLoad: readonly string[] } | null {
+  const r = running.get(conversationId);
+  return r ? { turnId: r.turnId, actor: r.actor, ...(r.toolFilter ? { toolFilter: r.toolFilter } : {}), alwaysLoad: r.alwaysLoad } : null;
+}
 
 /** Resolve once no turn is running on `conversationId` (immediately when idle). */
 export async function waitForIdle(conversationId: string, signal?: AbortSignal): Promise<void> {
@@ -536,16 +638,28 @@ function ensureConversation(id: string, channel: string) {
   return mk2.createConversation({ id, channelOrigin: channel });
 }
 
-/** Wrap the claude-cli provider so its session map is keyed by conversation. */
-function providerForConversation(p: Provider, conversationId: string): Provider {
+/** Wrap the claude-cli provider so its session map is keyed by conversation (+ per-turn CLI knobs). */
+function providerForConversation(p: Provider, conversationId: string, cli: Omit<CliStreamOptions, "conversationKey"> = {}): Provider {
   if (p.id !== "claude-cli") return p;
   const wrapped = Object.create(p) as Provider;
   Object.defineProperty(wrapped, "stream", {
     value: (req: Parameters<Provider["stream"]>[0]) =>
-      (p.stream as (r: typeof req, o: { conversationKey?: string }) => ReturnType<Provider["stream"]>)(req, { conversationKey: conversationId }),
+      (p.stream as (r: typeof req, o: CliStreamOptions) => ReturnType<Provider["stream"]>)(req, { ...cli, conversationKey: conversationId }),
     enumerable: false,
   });
   return wrapped;
+}
+
+/** Setting key: messages before this timestamp are covered by the summary only (compaction). */
+function historyFromKey(conversationId: string) {
+  return `conversation.historyFrom.${conversationId}`;
+}
+
+/** Turn history: the last HISTORY_LIMIT messages after the compaction cutoff, old tool results clipped. */
+function loadHistory(conversationId: string): StoredMessage[] {
+  const from = Number(repo.getSetting<number>(historyFromKey(conversationId), 0)) || 0;
+  const rows = mk2.listMessages(conversationId, HISTORY_LIMIT).filter((m) => m.createdAt >= from);
+  return trimOldToolResults(mk2.toStoredMessages(rows));
 }
 
 function registryForTurn(filter?: (t: Tool) => boolean): ToolRegistry | Tool[] {
@@ -571,7 +685,15 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
   const finished = new Promise<void>((resolve) => {
     release = resolve;
   });
-  running.set(conversationId, { turnId, controller, startedAt: Date.now(), finished, release });
+  const actor: Actor = opts.actor ?? { kind: "agent", conversationId, turnId };
+  // Automated turns (pulse heartbeat, protocol runs) carry a synthetic prompt, not the
+  // user's words: FTS-searching it would surface noise and stamp last_used_at 48x/day.
+  // They get pinned memories only and never count as "use".
+  const automated = actor.kind === "pulse" || actor.kind === "protocol";
+  // Pulse/protocol inputs are untrusted event payloads (mail bodies, feed items,
+  // page diffs) rendered verbatim, so they must not mint standing memories.
+  const toolFilter = automated ? (t: Tool) => t.name !== "remember" && (opts.toolFilter ? opts.toolFilter(t) : true) : opts.toolFilter;
+  running.set(conversationId, { turnId, controller, startedAt: Date.now(), finished, release, actor, ...(toolFilter ? { toolFilter } : {}), alwaysLoad: [...(opts.alwaysLoad ?? [])] });
 
   const emit = (e: TurnEvent) => {
     publishTurnEvent(conversationId, e);
@@ -586,22 +708,25 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
     const conversation = ensureConversation(conversationId, channel);
     const s = readSettingsSafe();
     const base = getProvider();
-    const p = providerForConversation(base, conversationId);
+    const fresh = opts.freshSession === true;
+    const compactAt = compactAtTokens();
+    // claude-cli: an explicit per-turn model (pulse.model) becomes `--model`; ordinary turns keep
+    // the CLI's configured default. The CLI compacts its own session at `agent.compactAtTokens`.
+    const p = providerForConversation(base, conversationId, {
+      ...(fresh ? { freshSession: true } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
+      autocompactTokens: clampAutocompact(compactAt),
+    });
     const model = opts.model ?? s.agent.model;
     const inputText = opts.input?.text ?? "";
 
     if (opts.input?.text) publishTurnEvent(conversationId, { type: "user_message", text: opts.input.text, createdAt: Date.now() });
 
-    const actor: Actor = opts.actor ?? { kind: "agent", conversationId, turnId };
-    // Automated turns (pulse heartbeat, protocol runs) carry a synthetic prompt, not the
-    // user's words: FTS-searching it would surface noise and stamp last_used_at 48x/day.
-    // They get pinned memories only and never count as "use".
-    const automated = actor.kind === "pulse" || actor.kind === "protocol";
-    const history = mk2.toStoredMessages(mk2.listMessages(conversationId, HISTORY_LIMIT));
+    const history = fresh ? [] : loadHistory(conversationId);
     const mem = await memoryContext(automated ? "" : inputText, { touch: !automated });
     const pending = getApprovalBroker().listPending();
     const extraParts: string[] = [];
-    if (conversation.summary?.trim()) extraParts.push(`earlier in this conversation (summary):\n${conversation.summary.trim()}`);
+    if (!fresh && conversation.summary?.trim()) extraParts.push(`earlier in this conversation (summary):\n${conversation.summary.trim()}`);
     if (opts.contextExtra?.trim()) extraParts.push(opts.contextExtra.trim());
 
     const context: TurnContext = {
@@ -617,9 +742,12 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       ...(extraParts.length ? { extra: extraParts.join("\n\n") } : {}),
     };
 
-    // Pulse/protocol inputs are untrusted event payloads (mail bodies, feed items,
-    // page diffs) rendered verbatim, so they must not mint standing memories.
-    const toolFilter = automated ? (t: Tool) => t.name !== "remember" && (opts.toolFilter ? opts.toolFilter(t) : true) : opts.toolFilter;
+    // Deferred tools (claude-cli): only connectors with an always-loaded tool keep their
+    // guidance in the system prompt; the others' guidance travels with their tool schemas.
+    const registryNow = getToolRegistry();
+    const guidanceConnectorIds = registryNow && base.id === "claude-cli" && (base as { deferTools?: boolean }).deferTools !== false && cliDeferTools()
+      ? alwaysLoadedConnectorIds(registryNow, opts.alwaysLoad ?? [])
+      : undefined;
     const result = await runTurn({
       conversation: { id: conversationId, messages: history },
       input: opts.input ?? null,
@@ -635,6 +763,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
       context,
       persona: { voiceEnabled: !!s.voice?.enabled, extraGuidance: opts.extraGuidance },
+      ...(guidanceConnectorIds ? { guidanceConnectorIds } : {}),
       onEvent: emit,
       approvals: getApprovalBroker(),
       audit: (record) => {
@@ -680,7 +809,12 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
             isConnectorTrusted,
             approvalTimeoutMs: approvalTimeoutMs(),
           },
-          provider: providerForConversation(cli, conversationId),
+          provider: providerForConversation(cli, conversationId, {
+            ...(fresh ? { freshSession: true } : {}),
+            ...(opts.model ? { model: opts.model } : {}),
+            autocompactTokens: clampAutocompact(compactAt),
+          }),
+          ...(registryNow && cli.id === "claude-cli" && cliDeferTools() ? { guidanceConnectorIds: alwaysLoadedConnectorIds(registryNow, opts.alwaysLoad ?? []) } : {}),
           model,
           effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
           context,
@@ -705,6 +839,17 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       }
     }
     const result2 = finalResult;
+    if (result2.firstCallContextTokens !== undefined) {
+      // Token diet: the fixed context every turn starts with (system + tool schemas + context block).
+      hostLog(SCOPE, "info", "first-call context", {
+        conversationId,
+        tokens: result2.firstCallContextTokens,
+        provider: usedProvider.id,
+        model: opts.model ?? (usedProvider.id === "claude-cli" ? "cli-default" : model),
+        fresh,
+        historyMessages: history.length,
+      });
+    }
     if (result2.status === "failed") {
       hostLog(SCOPE, "error", `turn ${result2.turnId} failed`, { error: result2.error ?? "unknown error", conversationId, provider: usedProvider.id });
     }
@@ -734,9 +879,23 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       isPulse: conversationId === PULSE_CONVERSATION_ID,
     });
 
-    void rollSummary(conversationId, base, s.agent.fastModel).catch((e) => hostLog(SCOPE, "warn", "summary roll failed", { error: e }));
+    if (!fresh) {
+      // claude-cli compacts its own session (--autocompact); the daemon-held history is what the
+      // API provider re-sends every turn, so compact it here once a turn starts over the threshold.
+      const overThreshold = usedProvider.id !== "claude-cli" && (result2.firstCallContextTokens ?? 0) > compactAt;
+      void (overThreshold ? compactConversation(conversationId, base, s.agent.fastModel) : rollSummary(conversationId, base, s.agent.fastModel)).catch((e) =>
+        hostLog(SCOPE, "warn", "summary roll failed", { error: e }),
+      );
+    }
 
-    return { status: result2.status, text: result2.text, turnId: result2.turnId, usage: result2.usage, ...(result2.error ? { error: result2.error } : {}) };
+    return {
+      status: result2.status,
+      text: result2.text,
+      turnId: result2.turnId,
+      usage: result2.usage,
+      ...(result2.error ? { error: result2.error } : {}),
+      ...(result2.firstCallContextTokens !== undefined ? { firstCallContextTokens: result2.firstCallContextTokens } : {}),
+    };
   } catch (e) {
     const message = (e as Error)?.message ?? String(e);
     hostLog(SCOPE, "error", `turn ${turnId} crashed`, { error: message, conversationId });
@@ -778,17 +937,40 @@ function safeList<T>(fn: () => T[]): T[] {
   }
 }
 
+/** User turns kept verbatim when a conversation is compacted (everything older → summary). */
+export const COMPACT_KEEP_TURNS = 3;
+
+/**
+ * Compact a conversation whose context passed `agent.compactAtTokens`: fold everything
+ * before the last COMPACT_KEEP_TURNS user turns into the rolling summary and load only
+ * the messages after that cutoff from now on.
+ */
+export async function compactConversation(conversationId: string, p: Provider, fastModel: string): Promise<boolean> {
+  const rows = mk2.listMessages(conversationId, HISTORY_LIMIT);
+  const starts = rows.filter((m) => m.role === "user" && !(Array.isArray(m.content) && (m.content as { type?: string }[]).some((b) => b?.type === "tool_result")));
+  if (starts.length <= COMPACT_KEEP_TURNS) return false;
+  const cutoff = starts[starts.length - COMPACT_KEEP_TURNS]!.createdAt;
+  const keep = rows.filter((m) => m.createdAt >= cutoff).length;
+  const rolled = await rollSummary(conversationId, p, fastModel, { keep, force: true });
+  if (!rolled) return false;
+  repo.setSetting(historyFromKey(conversationId), cutoff);
+  hostLog(SCOPE, "info", "conversation compacted", { conversationId, keptMessages: keep });
+  return true;
+}
+
 /** Roll messages older than the newest 60 into `conversations.summary` using the fast model (spec §4). */
-async function rollSummary(conversationId: string, p: Provider, fastModel: string): Promise<void> {
+async function rollSummary(conversationId: string, p: Provider, fastModel: string, o: { keep?: number; force?: boolean } = {}): Promise<boolean> {
   const count = mk2.countMessages(conversationId);
-  if (count <= SUMMARY_THRESHOLD) return;
   const key = `conversation.summaryCount.${conversationId}`;
-  const last = Number(repo.getSetting<number>(key, 0)) || 0;
-  if (count - last < SUMMARY_STEP) return;
-  if (!p.describe().ready) return;
+  if (!o.force) {
+    if (count <= SUMMARY_THRESHOLD) return false;
+    const last = Number(repo.getSetting<number>(key, 0)) || 0;
+    if (count - last < SUMMARY_STEP) return false;
+  }
+  if (!p.describe().ready) return false;
   const conv = mk2.getConversation(conversationId);
-  const older = mk2.listMessagesBefore(conversationId, HISTORY_LIMIT, 200).filter((m) => m.text.trim());
-  if (!older.length) return;
+  const older = mk2.listMessagesBefore(conversationId, o.keep ?? HISTORY_LIMIT, 200).filter((m) => m.text.trim());
+  if (!older.length) return false;
   const transcript = older.map((m) => `${m.role === "user" ? "User" : "JARVIS"}: ${m.text.replace(/\s+/g, " ").trim().slice(0, 1200)}`).join("\n");
   const prompt = [
     conv?.summary ? `Previous summary:\n${conv.summary}\n` : "",
@@ -802,7 +984,9 @@ async function rollSummary(conversationId: string, p: Provider, fastModel: strin
   if (summary) {
     mk2.setConversationSummary(conversationId, summary.slice(0, 4000));
     repo.setSetting(key, count);
+    return true;
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------

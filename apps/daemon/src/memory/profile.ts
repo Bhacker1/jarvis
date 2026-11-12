@@ -25,6 +25,12 @@ import {
 
 export const PROFILE_REGEN_THRESHOLD = 5;
 export const PROFILE_MAX_AGE_MS = DAY_MS;
+/**
+ * Token diet: a model-written profile is regenerated automatically (extraction threshold,
+ * scheduled check, nightly, dreaming) at most once per this interval. Explicit requests
+ * (POST /profile/regenerate, update_profile_note) are not throttled.
+ */
+export const PROFILE_MIN_INTERVAL_MS = DAY_MS;
 /** Backoff after consecutive failed/empty regenerations: 1h, 4h, then 24h. */
 export const PROFILE_BACKOFF_MS = [60 * 60_000, 4 * 60 * 60_000, DAY_MS] as const;
 
@@ -170,7 +176,22 @@ export interface RegenerateOptions {
   allowFallback?: boolean;
   /** Explicit user action (`POST /profile/regenerate`): may replace a hand-written profile. */
   force?: boolean;
+  /** Explicit request (e.g. update_profile_note): bypasses the 24 h throttle, not the hand-written guard. */
+  explicit?: boolean;
   signal?: AbortSignal;
+  /** Clock (tests). */
+  now?: number;
+}
+
+/** Is the stored profile inside the automatic-regeneration throttle right now? */
+export function isProfileThrottled(now: number = Date.now()): boolean {
+  return profileThrottled({ generatedBy: getProfileGeneratedBy(), text: getProfileText(), updatedAt: getProfileUpdatedAt(), now });
+}
+
+/** True while an automatic regeneration must wait (model-written profile younger than 24 h). Pure. */
+export function profileThrottled(input: { generatedBy: string | null | undefined; text: string; updatedAt: number | null; now: number; minIntervalMs?: number }): boolean {
+  if (input.generatedBy !== "model" || !input.text.trim() || input.updatedAt === null) return false;
+  return input.now - input.updatedAt < (input.minIntervalMs ?? PROFILE_MIN_INTERVAL_MS);
 }
 
 /**
@@ -189,6 +210,11 @@ export async function regenerateProfile(opts: RegenerateOptions = {}): Promise<M
     hostLog("memory", "debug", "profile regeneration skipped: hand-written profile is kept", { reason: opts.reason });
     writeSetting(MEMORY_SETTING_KEYS.newSinceProfile, 0); // hand-written counts as fresh until the user regenerates
     recordProfileAttempt(true);
+    return getProfile();
+  }
+  if (!opts.force && !opts.explicit && profileThrottled({ generatedBy: getProfileGeneratedBy(), text: getProfileText(), updatedAt: getProfileUpdatedAt(), now: opts.now ?? Date.now() })) {
+    // The new-memory counter keeps accumulating; the next allowed run folds everything in.
+    hostLog("memory", "debug", "profile regeneration throttled (at most once per 24 h)", { reason: opts.reason, updatedAt: getProfileUpdatedAt() });
     return getProfile();
   }
   const memories = collectProfileMaterial();
@@ -265,12 +291,15 @@ export function profileIsDue(input: {
   maxAgeMs?: number;
   failures?: number;
   lastAttemptAt?: number | null;
+  /** Floor between automatic regenerations (default 24 h; 0 disables). */
+  minIntervalMs?: number;
 }): boolean {
   const threshold = input.threshold ?? PROFILE_REGEN_THRESHOLD;
   const maxAge = input.maxAgeMs ?? PROFILE_MAX_AGE_MS;
   const now = input.now ?? Date.now();
   const failures = input.failures ?? 0;
   if (failures > 0 && input.lastAttemptAt != null && now - input.lastAttemptAt < profileBackoffMs(failures)) return false;
+  if (input.updatedAt !== null && now - input.updatedAt < (input.minIntervalMs ?? PROFILE_MIN_INTERVAL_MS)) return false;
   if (input.newSinceProfile >= threshold) return true;
   if (input.newSinceProfile > 0 && (input.updatedAt === null || now - input.updatedAt > maxAge)) return true;
   return false;
@@ -307,6 +336,25 @@ export async function maybeRegenerateProfile(reason: string, opts: Omit<Regenera
     return false;
   } finally {
     regenInFlight = null;
+  }
+}
+
+/**
+ * Explicit regeneration (update_profile_note): not throttled; queued behind any run in
+ * flight so the new note is always folded in. Never throws; true when it ran.
+ */
+export async function regenerateProfileExplicit(reason: string, opts: Omit<RegenerateOptions, "reason" | "explicit"> = {}): Promise<boolean> {
+  const prev = regenInFlight ?? Promise.resolve(null as unknown as MemoryProfile);
+  const run = prev.catch(() => undefined).then(() => regenerateProfile({ ...opts, reason, explicit: true }));
+  regenInFlight = run;
+  try {
+    await run;
+    return true;
+  } catch (e) {
+    if (!(e instanceof MemoryProviderUnavailableError)) hostLog("memory", "warn", "profile regeneration failed", { reason, error: (e as Error)?.message ?? String(e) });
+    return false;
+  } finally {
+    if (regenInFlight === run) regenInFlight = null;
   }
 }
 

@@ -288,7 +288,7 @@ const updateTool: Tool<z.infer<typeof UpdateInput>> = {
     "Edit a protocol's name, goal, definition, trigger or policy. Definition and trigger replace the whole object. Changing the definition of an active/paused protocol puts it back in draft until the user re-approves it. Use set_protocol_status to activate/pause/archive.",
   inputSchema: UpdateInput,
   risk: "write",
-  async run(_ctx: ToolContext, input) {
+  async run(ctx: ToolContext, input) {
     const existing = mk2.getProtocol(input.id);
     if (!existing) return fail(`protocol ${input.id} not found`);
     try {
@@ -311,7 +311,7 @@ const updateTool: Tool<z.infer<typeof UpdateInput>> = {
       // has not seen. Re-activation goes through set_protocol_status (gated).
       let note = "";
       if (patch.definition && existing.status !== "draft") {
-        updated = mk2.setProtocolStatus(input.id, "draft") ?? updated;
+        updated = mk2.setProtocolStatus(input.id, "draft", `tool:update_protocol ${actorLabel(ctx.actor)} (definition changed)`) ?? updated;
         note = " (definition changed → back to draft; ask the user to re-approve before activating)";
         try {
           hub.global("protocol_status", { protocol: updated });
@@ -326,6 +326,22 @@ const updateTool: Tool<z.infer<typeof UpdateInput>> = {
   },
 };
 
+/** Who is acting, for the protocol status log ("agent:main", "pulse:…", "protocol:…", "user:web"). */
+export function actorLabel(actor: ToolContext["actor"]): string {
+  switch (actor.kind) {
+    case "agent":
+      return `agent:${actor.conversationId}`;
+    case "pulse":
+      return `pulse:${actor.pulseId.slice(0, 8)}`;
+    case "protocol":
+      return `protocol:${actor.protocolId.slice(0, 8)} run:${actor.runId.slice(0, 8)}`;
+    case "user":
+      return `user:${actor.via}`;
+    default:
+      return actor.kind;
+  }
+}
+
 const statusTool: Tool<z.infer<typeof SetStatusInput>> = {
   name: "set_protocol_status",
   description: "Change a protocol's status: active (approve a debrief / resume; it then runs on its trigger), paused, archived, or draft.",
@@ -333,7 +349,7 @@ const statusTool: Tool<z.infer<typeof SetStatusInput>> = {
   // Activating lets the protocol run unattended on its trigger (scripts = code
   // execution), so this is the user's approval step: gated like shell.
   risk: "shell",
-  async run(_ctx: ToolContext, input) {
+  async run(ctx: ToolContext, input) {
     const existing = mk2.getProtocol(input.id);
     if (!existing) return fail(`protocol ${input.id} not found`);
     if (input.status === "active") {
@@ -344,9 +360,9 @@ const statusTool: Tool<z.infer<typeof SetStatusInput>> = {
         return errorResult(e);
       }
     }
-    const updated = mk2.setProtocolStatus(input.id, input.status);
+    const updated = mk2.setProtocolStatus(input.id, input.status, `tool:set_protocol_status ${actorLabel(ctx.actor)}`);
     if (!updated) return fail(`protocol ${input.id} not found`);
-    hostLog(SCOPE, "info", `protocol "${updated.name}" → ${updated.status}`);
+    hostLog(SCOPE, "info", `protocol "${updated.name}" → ${updated.status}`, { via: actorLabel(ctx.actor) });
     try {
       hub.global("protocol_status", { protocol: updated });
     } catch {

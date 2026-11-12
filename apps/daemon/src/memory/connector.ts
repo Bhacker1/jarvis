@@ -7,7 +7,8 @@ import { MEMORY_KINDS, type Memory, type MemoryKind, type MemorySource } from "@
 import * as mk2 from "../db/repo-mk2";
 import { isFtsAvailable } from "../db/client";
 import { normaliseSubjectKey } from "./extract";
-import { appendProfileNote, bumpNewSinceProfile, getProfileUpdatedAt } from "./settings";
+import { appendProfileNote, bumpNewSinceProfile } from "./settings";
+import { regenerateProfileExplicit } from "./profile";
 
 const KIND_TUPLE = MEMORY_KINDS as [MemoryKind, ...MemoryKind[]];
 const kindSchema = z.enum(KIND_TUPLE);
@@ -160,7 +161,7 @@ export const memoryConnector: Connector = {
     defineTool({
       name: "update_profile_note",
       description:
-        "Append a standing note about the user to the profile notes (e.g. how to address them, standing instructions). Folded into the profile on its next regeneration.",
+        "Append a standing note about the user to the profile notes (e.g. how to address them, standing instructions). The profile is refreshed right away to include it.",
       inputSchema: z.object({
         note: z.string().min(1).max(500).describe("One sentence, third person."),
       }),
@@ -169,11 +170,10 @@ export const memoryConnector: Connector = {
         const notes = appendProfileNote(input.note);
         bumpNewSinceProfile(1);
         const count = notes.split("\n").filter((l) => l.trim()).length;
-        const updatedAt = getProfileUpdatedAt();
-        return textResult(
-          `Noted. ${count} profile note(s) on file; the profile ${updatedAt ? `(last regenerated ${new Date(updatedAt).toISOString()}) ` : ""}will fold this in on its next regeneration.`,
-          "profile note added",
-        );
+        // An explicit owner instruction is one of the two triggers that bypass the 24 h
+        // profile throttle (the other is POST /profile/regenerate). Background: never blocks.
+        void regenerateProfileExplicit("profile note");
+        return textResult(`Noted. ${count} profile note(s) on file; the profile is being refreshed to include it.`, "profile note added");
       },
     }),
   ],

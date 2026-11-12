@@ -3,12 +3,12 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { ToolCallRequest } from "@jarvis/shared";
-import type { Actor } from "@jarvis/core";
+import type { Actor, Tool } from "@jarvis/core";
 import * as repo from "../../db/repo";
 import * as mk2 from "../../db/repo-mk2";
 import { requireInternal } from "../../core/internal-token";
 import { systemActor, userActor } from "../../core/host";
-import { executeTool, getToolRegistry, listToolRows, toolRow } from "../../agent";
+import { executeTool, getToolRegistry, listBridgeToolRows, listToolRows, toolRow, turnScope } from "../../agent";
 import { redactToolCall } from "../../agent/redact";
 
 const r = new Hono();
@@ -23,7 +23,14 @@ async function jsonBody(c: Context): Promise<unknown> {
   }
 }
 
-r.get("/", (c) => c.json({ tools: listToolRows() }));
+// `?bridge=1` (the claude-cli MCP bridge): rows scoped to the turn running on the
+// X-Jarvis-Conversation conversation, with deferred-loading metadata (alwaysLoad, guidance).
+r.get("/", (c) => {
+  if (/^(1|true)$/i.test(c.req.query("bridge") ?? "")) {
+    return c.json({ tools: listBridgeToolRows(c.req.header("X-Jarvis-Conversation")?.trim() || null) });
+  }
+  return c.json({ tools: listToolRows() });
+});
 
 r.get("/calls", (c) => {
   const limit = Math.min(1000, Math.max(1, Number(c.req.query("limit") ?? 100) || 100));
@@ -36,7 +43,7 @@ r.get("/calls", (c) => {
 });
 
 /** Resolve who is calling: internal token → system/protocol; otherwise the same-origin UI. */
-function resolveActor(c: Context): { actor: Actor } | { error: string; status: 401 | 404 } {
+function resolveActor(c: Context): { actor: Actor; toolFilter?: (tool: Tool) => boolean } | { error: string; status: 401 | 404 } {
   const auth = requireInternal(c);
   if (!auth) {
     const hasToken = !!(c.req.header("X-Jarvis-Internal") || c.req.header("Authorization"));
@@ -47,7 +54,13 @@ function resolveActor(c: Context): { actor: Actor } | { error: string; status: 4
     // The MCP bridge (claude-cli provider) tags calls with the conversation it serves, so
     // approvals and tool results stream into that chat instead of vanishing as "system".
     const conv = c.req.header("X-Jarvis-Conversation")?.trim();
-    if (conv && mk2.getConversation(conv)) return { actor: { kind: "agent", conversationId: conv, turnId: `cli_${Date.now()}` } };
+    if (conv) {
+      // A turn running on that conversation: act as it (a pulse turn's stay_quiet / notify
+      // must land on that pulse) and only within its tool scope.
+      const scope = turnScope(conv);
+      if (scope) return { actor: scope.actor, ...(scope.toolFilter ? { toolFilter: scope.toolFilter } : {}) };
+      if (mk2.getConversation(conv)) return { actor: { kind: "agent", conversationId: conv, turnId: `cli_${Date.now()}` } };
+    }
     return { actor: systemActor };
   }
   const run = mk2.getProtocolRun(auth.runId);
@@ -69,6 +82,8 @@ r.post("/call", async (c) => {
   if (!registry) return c.json({ error: "tool registry not started" }, 503);
   const { name, input, channel } = parsed.data;
   if (!registry.has(name)) return c.json({ error: `unknown tool "${name}"` }, 404);
+  const tool = registry.get(name)!;
+  if (who.toolFilter && !who.toolFilter(tool)) return c.json({ error: `tool "${name}" is not available in this turn` }, 403);
 
   // Blocks while an approval is pending (bounded by approvals.timeoutMin inside the executor).
   const result = await executeTool(name, input ?? {}, who.actor, channel ?? "web", { signal: c.req.raw.signal });

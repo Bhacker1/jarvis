@@ -197,6 +197,7 @@ export function buildGuidance(g: GuidanceInput): string {
   lines.push(
     `8. Always finish by calling exactly one of \`notify\` or \`stay_quiet\`. Notification channels: ${g.channels.join(", ") || "web"}; the \`channel\` argument may narrow to one of them.`,
   );
+  lines.push("9. That call is the whole report. After it, end the turn: no summary, no explanation, no closing prose (nobody reads it).");
   lines.push(`Current time: ${formatHHMM(localParts(now, g.timezone).hour * 60 + localParts(now, g.timezone).minute)}.`);
   return lines.join("\n");
 }

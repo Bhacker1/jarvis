@@ -18,7 +18,8 @@ export {
   prepareMessages,
   toolResultBlock,
 } from "./anthropic";
-export { deriveConversationKey, parseCliLine, renderHistory, stopReasonFor, stripMcpPrefix, MCP_TOOL_PREFIX } from "./claude-cli";
+export { deriveConversationKey, parseCliLine, renderHistory, stopReasonFor, stripMcpPrefix, clampAutocompact, MCP_TOOL_PREFIX, TOOL_SEARCH_TOOL, CLI_ISOLATION_SETTINGS } from "./claude-cli";
+export type { CliStreamOptions } from "./claude-cli";
 export { SETUP_INSTRUCTIONS } from "./none";
 export { ProviderError, asProviderError, isProviderError } from "./errors";
 export type { ProviderErrorKind } from "./errors";
@@ -37,6 +38,8 @@ export interface SelectProviderOptions {
   mcpConfigPath?: string;
   /** Sandbox cwd for the CLI provider. */
   cliCwd?: string;
+  /** CLI provider: defer non-core MCP tools behind ToolSearch (default true). */
+  cliDeferTools?: boolean;
   /** Test seams. */
   env?: NodeJS.ProcessEnv;
   configDir?: string;
@@ -107,7 +110,7 @@ export function selectProviderWithReason(opts: SelectProviderOptions = {}): Prov
       env: opts.env,
       configDir: opts.configDir,
     });
-  const cli = () => new ClaudeCliProvider({ claudeBin, mcpConfigPath: opts.mcpConfigPath, cwd: opts.cliCwd, fileExists });
+  const cli = () => new ClaudeCliProvider({ claudeBin, mcpConfigPath: opts.mcpConfigPath, cwd: opts.cliCwd, fileExists, ...(opts.cliDeferTools !== undefined ? { deferTools: opts.cliDeferTools } : {}) });
 
   const preferred = opts.preferred ?? "auto";
   if (preferred === "claude-cli") {

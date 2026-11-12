@@ -56,3 +56,37 @@ describe("telegram.voiceReplies via /api/settings", () => {
     repo.setSetting("telegram.voiceReplies", "mirror");
   });
 });
+
+describe("token-diet settings via /api/settings", () => {
+  test("defaults: pulse.model is Sonnet-class, agent.coreTools is the ~25 core list, agent.compactAtTokens is 120k", async () => {
+    const { DEFAULT_PULSE_MODEL, findModel } = await import("@jarvis/shared");
+    const doc = (await (await app.request("/")).json()) as { pulse: { model: string }; agent: { coreTools: string[]; compactAtTokens: number } };
+    expect(doc.pulse.model).toBe(DEFAULT_PULSE_MODEL);
+    expect(findModel(doc.pulse.model)?.tier).toBe("balanced");
+    expect(doc.agent.compactAtTokens).toBe(120_000);
+    expect(doc.agent.coreTools.length).toBeGreaterThanOrEqual(20);
+    expect(doc.agent.coreTools.length).toBeLessThanOrEqual(30);
+    for (const t of ["remember", "recall", "knowledge_search", "notify", "text_contact", "read_recent_messages", "gmail_search", "run_protocol", "search_web"]) expect(doc.agent.coreTools).toContain(t);
+  });
+
+  test("PUT round-trips pulse.model (owner may pick Opus; null restores the default), coreTools and compactAtTokens", async () => {
+    const { DEFAULT_MODEL, DEFAULT_PULSE_MODEL } = await import("@jarvis/shared");
+    let res = await put({ pulse: { model: DEFAULT_MODEL }, agent: { coreTools: [" remember ", "recall", "recall", "*"], compactAtTokens: 150_000 } });
+    expect(res.status).toBe(200);
+    let doc = (await res.json()) as { pulse: { model: string }; agent: { coreTools: string[]; compactAtTokens: number }; changed: string[] };
+    expect(doc.pulse.model).toBe(DEFAULT_MODEL);
+    expect(doc.agent.coreTools).toEqual(["remember", "recall", "*"]);
+    expect(doc.agent.compactAtTokens).toBe(150_000);
+    expect(doc.changed).toEqual(expect.arrayContaining(["pulse.model", "agent.coreTools", "agent.compactAtTokens"]));
+    res = await put({ pulse: { model: null }, agent: { coreTools: [...settings.MK2_SETTING_DEFAULTS["agent.coreTools"]], compactAtTokens: 120_000 } });
+    doc = (await res.json()) as typeof doc;
+    expect(doc.pulse.model).toBe(DEFAULT_PULSE_MODEL);
+  });
+
+  test("bad values are rejected with their paths", async () => {
+    const res = await put({ agent: { coreTools: ["rm -rf"], compactAtTokens: 5_000 } });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { issues: { path: string }[] };
+    expect(body.issues.map((i) => i.path).sort()).toEqual(["agent.compactAtTokens", "agent.coreTools.0"]);
+  });
+});

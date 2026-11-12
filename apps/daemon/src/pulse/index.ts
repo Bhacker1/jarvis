@@ -35,4 +35,7 @@ export type { QuietConfig, QuietStatus } from "./quiet";
 export { renderEvents, deriveDecision, deriveText, buildGuidance, emptyFlags } from "./render";
 export type { PulseFlags } from "./render";
 export { Debouncer } from "./scheduler";
+export { admitEvent } from "./engine";
+export { wakeDecision, failureKey, normaliseErrorText, pruneFailureWakes, FAILURE_WAKE_WINDOW_MS, FAILURE_WAKES_SETTING } from "./wake";
+export type { WakeDecision } from "./wake";
 export type { SchedulerTimers } from "./scheduler";

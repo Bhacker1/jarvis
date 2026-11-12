@@ -11,6 +11,14 @@
 // Run: `bun run apps/daemon/src/mcp-bridge.ts` with env JARVIS_PORT and
 // JARVIS_INTERNAL_TOKEN (the daemon writes both into jarvis-mk2-mcp.json).
 //
+// Deferred loading (token diet): the daemon marks each row `alwaysLoad` (the
+// `agent.coreTools` setting). Those carry `_meta["anthropic/alwaysLoad"]`, so the
+// claude CLI puts their schemas in the first request; every other tool is
+// deferred behind the CLI's native ToolSearch and only its name is listed until
+// the model searches for it. A deferred tool's description carries its
+// connector's guidance (`guidance`), which therefore reaches the model exactly
+// when that tool is loaded instead of sitting in every system prompt.
+//
 // NEVER write to stdout except JSON-RPC: stdout is the MCP transport. All
 // diagnostics go to stderr.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -33,13 +41,25 @@ interface ToolRow {
   risk?: string;
   hidden?: boolean;
   inputSchema?: Record<string, unknown>;
+  /** Load up front (core tool) instead of deferring behind ToolSearch. */
+  alwaysLoad?: boolean;
+  /** Extra words ToolSearch matches on (connector name / id). */
+  searchHint?: string;
+  /** Connector guidance, attached to deferred tools only. */
+  guidance?: string;
 }
 
-interface McpToolSpec {
+export interface McpToolSpec {
   name: string;
   description: string;
   inputSchema: { type: "object"; properties?: Record<string, unknown>; required?: string[]; [k: string]: unknown };
+  _meta?: Record<string, unknown>;
 }
+
+/** Claude Code's per-tool MCP metadata keys (native deferred loading). */
+export const META_ALWAYS_LOAD = "anthropic/alwaysLoad";
+export const META_SEARCH_HINT = "anthropic/searchHint";
+const MAX_DESCRIPTION_CHARS = 6000;
 
 type McpContent =
   | { type: "text"; text: string }
@@ -69,19 +89,34 @@ let cache: { at: number; tools: McpToolSpec[] } | null = null;
 
 async function fetchTools(): Promise<McpToolSpec[]> {
   if (cache && Date.now() - cache.at < LIST_TTL_MS) return cache.tools;
-  const res = await fetch(`${BASE}/api/tools`, { headers: headers(), signal: AbortSignal.timeout(15_000) });
+  // `bridge=1`: rows scoped to the turn running on this conversation, with alwaysLoad/guidance.
+  const res = await fetch(`${BASE}/api/tools?bridge=1`, { headers: headers(), signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`GET /api/tools → ${res.status}`);
   const body = (await res.json()) as { tools?: ToolRow[] };
   const rows = Array.isArray(body.tools) ? body.tools : [];
-  const tools: McpToolSpec[] = rows
-    .filter((t) => t && typeof t.name === "string" && !t.hidden)
-    .map((t) => ({
-      name: t.name,
-      description: (t.description || t.name).slice(0, 4000) + (t.risk && t.risk !== "read" ? ` [risk: ${t.risk}]` : ""),
-      inputSchema: normaliseSchema(t.inputSchema),
-    }));
+  const tools = toMcpTools(rows);
   cache = { at: Date.now(), tools };
   return tools;
+}
+
+/** Daemon tool rows → MCP tool specs (pure; exported for tests). */
+export function toMcpTools(rows: readonly ToolRow[]): McpToolSpec[] {
+  return rows
+    .filter((t) => t && typeof t.name === "string" && !t.hidden)
+    .map((t) => {
+      const risk = t.risk && t.risk !== "read" ? ` [risk: ${t.risk}]` : "";
+      const guidance = !t.alwaysLoad && typeof t.guidance === "string" && t.guidance.trim() ? `\n\nConnector guidance: ${t.guidance.trim()}` : "";
+      const spec: McpToolSpec = {
+        name: t.name,
+        description: ((t.description || t.name) + risk + guidance).slice(0, MAX_DESCRIPTION_CHARS),
+        inputSchema: normaliseSchema(t.inputSchema),
+      };
+      const meta: Record<string, unknown> = {};
+      if (t.alwaysLoad) meta[META_ALWAYS_LOAD] = true;
+      if (typeof t.searchHint === "string" && t.searchHint.trim()) meta[META_SEARCH_HINT] = t.searchHint.trim().slice(0, 200);
+      if (Object.keys(meta).length) spec._meta = meta;
+      return spec;
+    });
 }
 
 function toMcpContent(content: unknown): McpContent[] {
@@ -165,7 +200,9 @@ async function main() {
   process.stdin.on("end", () => setTimeout(shutdown, 1500));
 }
 
-main().catch((e) => {
-  log("fatal:", (e as Error)?.stack ?? String(e));
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((e) => {
+    log("fatal:", (e as Error)?.stack ?? String(e));
+    process.exit(1);
+  });
+}

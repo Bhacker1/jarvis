@@ -402,6 +402,18 @@ function ensureMk2Schema() {
     );
     CREATE INDEX IF NOT EXISTS protocols_status_idx ON protocols(status);
 
+    -- Every protocol status change and who made it (tool + actor, or API + client), so a
+    -- protocol that "comes back on" by itself can always be traced.
+    CREATE TABLE IF NOT EXISTS protocol_status_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      protocol_id TEXT NOT NULL,
+      from_status TEXT,
+      to_status TEXT NOT NULL,
+      via TEXT NOT NULL,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS protocol_status_log_idx ON protocol_status_log(protocol_id, at);
+
     CREATE TABLE IF NOT EXISTS protocol_runs (
       id TEXT PRIMARY KEY,
       protocol_id TEXT NOT NULL,

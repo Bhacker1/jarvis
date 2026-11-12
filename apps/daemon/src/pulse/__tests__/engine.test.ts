@@ -1,6 +1,7 @@
 // Pulse turn end to end against an in-memory DB with a fake agent turn.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import { DEFAULT_PULSE_MODEL, findModel } from "@jarvis/shared";
 
 process.env.JARVIS_DB_PATH = ":memory:";
 process.env.JARVIS_DATA_DIR = `${process.env.TMPDIR || "/tmp"}/jarvis-test-pulse-${process.pid}`;
@@ -74,12 +75,13 @@ describe("runPulseTurn", () => {
     expect(await engine.runPulseTurn({ reason: "events" })).toBeNull();
   });
 
-  test("pulse model defaults to the fast model; an explicit pulse.model wins", () => {
-    expect(engine.pulseSettings().model).toBe("test-fast-model");
+  test("pulse model defaults to a Sonnet-class model (not the agent or fast model); an explicit pulse.model wins", () => {
+    expect(engine.pulseSettings().model).toBe(DEFAULT_PULSE_MODEL);
+    expect(findModel(DEFAULT_PULSE_MODEL)?.tier).toBe("balanced");
     repo.setSetting("pulse.model", "explicit-pulse-model");
     expect(engine.pulseSettings().model).toBe("explicit-pulse-model");
     repo.setSetting("pulse.model", null);
-    expect(engine.pulseSettings().model).toBe("test-fast-model");
+    expect(engine.pulseSettings().model).toBe(DEFAULT_PULSE_MODEL);
   });
 
   test("notify path: events handled, pulse row written, WS/bus notified", async () => {
@@ -95,7 +97,9 @@ describe("runPulseTurn", () => {
       expect(req.channel).toBe("pulse");
       expect(req.actor.kind).toBe("pulse");
       expect(req.maxIterations).toBe(8);
-      expect(req.model).toBe("test-fast-model"); // pulse.model unset → fast model
+      expect(req.model).toBe(DEFAULT_PULSE_MODEL); // pulse.model unset → Sonnet-class default
+      expect(req.freshSession).toBe(true); // no carry-over of earlier pulse turns
+      expect(req.alwaysLoad).toEqual(expect.arrayContaining(["stay_quiet", "notify"]));
       expect(req.contextExtra).toContain("gmail.new — Invoice from Acme");
       expect(req.extraGuidance).toContain("PULSE TURN");
       const ctx = host.makeToolContext(req.actor, "pulse");
@@ -114,7 +118,7 @@ describe("runPulseTurn", () => {
     expect(pulse!.decision).toBe("notify");
     expect(pulse!.text).toBe("Acme sent an invoice; standup in 20 minutes.");
     expect(pulse!.channel!.split(",").sort()).toEqual(["push", "web"]);
-    expect(pulse!.model).toBe("test-fast-model");
+    expect(pulse!.model).toBe(DEFAULT_PULSE_MODEL);
     expect(pulse!.events.map((e) => e.id).sort()).toEqual([e1.id, e2.id].sort());
     expect(mk2.countUnhandledEvents()).toBe(0);
     expect(mk2.getEvent(e1.id)!.handledAt).not.toBeNull();

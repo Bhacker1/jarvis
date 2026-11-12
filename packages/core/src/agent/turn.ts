@@ -87,6 +87,12 @@ export interface RunTurnOptions {
   systemBlocks?: string[];
   /** Used only when systemBlocks is omitted. */
   persona?: { voiceEnabled?: boolean; extraGuidance?: string };
+  /**
+   * Restrict the system prompt's connector guidance to these connectors (used when the
+   * provider defers the other connectors' tools: their guidance travels with the tool).
+   * Omitted = every connector that contributes a tool.
+   */
+  guidanceConnectorIds?: readonly string[];
   onEvent?: (event: TurnEvent) => void;
   approvals: ApprovalBroker;
   /** Audit sink for every tool call (persist into `tool_calls`). */
@@ -129,6 +135,8 @@ export interface RunTurnResult {
   toolCalls: ToolCallRecord[];
   error?: string;
   refusal?: { category?: string | null; explanation?: string | null };
+  /** Context size (input + cache tokens) of the turn's first model call, when known. */
+  firstCallContextTokens?: number;
 }
 
 interface ToolUseBlock {
@@ -156,7 +164,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
     opts.systemBlocks ??
     buildSystemBlocks({
       address: opts.context.userAddress,
-      toolGuidance: registry.guidance({ visibleOnly }),
+      toolGuidance: registry.guidance({ visibleOnly, ...(opts.guidanceConnectorIds ? { connectorIds: opts.guidanceConnectorIds } : {}) }),
       voiceEnabled: opts.persona?.voiceEnabled,
       extraGuidance: opts.persona?.extraGuidance,
     });
@@ -194,6 +202,7 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
   });
 
   let maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
+  let firstCallContextTokens: number | undefined;
   let retriedMaxTokens = false;
   let retriedProviderError = false;
   /** Set once anything user-visible (text, thinking, tool use) has been emitted this turn. */
@@ -208,7 +217,18 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
     if ((status === "succeeded" || status === "refused") && text) emit({ type: "assistant_message", text });
     if (extra.error) emit({ type: "error", message: extra.error });
     emit({ type: "turn_end", status });
-    return { status, turnId, text, textSegments, messagesToPersist, usage, iterations, toolCalls, ...extra };
+    return {
+      status,
+      turnId,
+      text,
+      textSegments,
+      messagesToPersist,
+      usage,
+      iterations,
+      toolCalls,
+      ...extra,
+      ...(firstCallContextTokens !== undefined ? { firstCallContextTokens } : {}),
+    };
   };
 
   emit({ type: "turn_start", turnId });
@@ -269,6 +289,12 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
       if (signal?.aborted) return finish("cancelled");
       if (!end) return finish("failed", { error: "Provider stream ended without a message_end event." });
 
+      if (firstCallContextTokens === undefined) {
+        // CLI providers run several calls per stream and report the first one; for a
+        // one-call-per-round provider the first round's usage IS the first call.
+        const first = end.firstCallContextTokens ?? end.usage.inputTokens + end.usage.cacheReadTokens + end.usage.cacheWriteTokens;
+        if (first > 0) firstCallContextTokens = first;
+      }
       usage.inputTokens += end.usage.inputTokens;
       usage.outputTokens += end.usage.outputTokens;
       usage.cacheReadTokens += end.usage.cacheReadTokens;

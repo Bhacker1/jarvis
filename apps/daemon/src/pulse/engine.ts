@@ -28,6 +28,8 @@ import {
   type PulseFlags,
 } from "./render";
 import { Debouncer } from "./scheduler";
+import { FAILURE_WAKES_SETTING, pruneFailureWakes, wakeDecision, type WakeDecision } from "./wake";
+import { PULSE_ALWAYS_LOAD } from "../agent/core-tools";
 
 const SCOPE = "pulse";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -46,7 +48,7 @@ export interface PulseSettings {
   quietEnd: string;
   quietUntil: number | null;
   channels: string[];
-  /** Model for pulse turns: `pulse.model` when set, else the fast model (agent.fastModel). */
+  /** Model for pulse turns: setting `pulse.model` (default: a Sonnet-class model). */
   model: string | null;
   agentModel: string;
   timezone: string;
@@ -73,7 +75,7 @@ export function pulseSettings(): PulseSettings {
     quietEnd: String(setting("pulse.quietEnd", d["pulse.quietEnd"])),
     quietUntil: typeof quietUntil === "number" && Number.isFinite(quietUntil) ? quietUntil : null,
     channels: Array.isArray(channels) && channels.length ? channels.map(String) : [...d["pulse.channels"]],
-    model: (setting<string | null>("pulse.model", null) || String(setting("agent.fastModel", d["agent.fastModel"])) || null) as string | null,
+    model: (setting<string | null>("pulse.model", null) || d["pulse.model"] || null) as string | null,
     agentModel: String(setting("agent.model", d["agent.model"])),
     timezone: String(setting("timezone", d.timezone)),
     briefingHour: Number(setting("briefingHour", 8)),
@@ -297,6 +299,10 @@ export interface PulseTurnRequest {
   contextExtra: string;
   maxIterations: number;
   model: string;
+  /** Each pulse stands alone: no earlier pulse turns, new CLI session. */
+  freshSession: true;
+  /** Tools whose schemas must be loaded up front (stay_quiet, notify, …). */
+  alwaysLoad: readonly string[];
 }
 
 /** The subset of the agent's result we rely on (everything optional). */
@@ -422,6 +428,8 @@ async function doRunPulseTurn(opts: RunPulseOptions): Promise<Pulse | null> {
         contextExtra: rendered,
         maxIterations: PULSE_MAX_ITERATIONS,
         model,
+        freshSession: true,
+        alwaysLoad: PULSE_ALWAYS_LOAD,
       });
       if (res && typeof res === "object") {
         assistantText = typeof res.text === "string" ? res.text : null;
@@ -664,6 +672,39 @@ export function listFollowups(): Followup[] {
 }
 
 // ---------------------------------------------------------------------------
+// wake policy (token diet)
+// ---------------------------------------------------------------------------
+
+function readFailureWakes(): Record<string, number> {
+  const v = setting<unknown>(FAILURE_WAKES_SETTING, {});
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, number>) : {};
+}
+
+/** Decide for one event and apply it: record a failure wake, or mark a non-waking event handled. */
+export function admitEvent(event: JarvisEvent, now: number = nowMs()): WakeDecision {
+  const wakes = readFailureWakes();
+  const d = wakeDecision(event, { now, lastWakeAt: (k) => (typeof wakes[k] === "number" ? wakes[k]! : null) });
+  if (d.wake) {
+    if (d.failureKey) {
+      try {
+        repo.setSetting(FAILURE_WAKES_SETTING, { ...pruneFailureWakes(wakes, now), [d.failureKey]: now });
+      } catch (e) {
+        hostLog(SCOPE, "warn", "could not persist failure wake", { error: e });
+      }
+    }
+    return d;
+  }
+  // Recorded only: it stays in the event log / Pulse feed but never reaches a pulse turn.
+  try {
+    mk2.markEventsHandled([event.id], now);
+  } catch (e) {
+    hostLog(SCOPE, "warn", "could not mark event handled", { error: e });
+  }
+  hostLog(SCOPE, "debug", `event recorded without waking the pulse: ${event.type}`, { reason: d.reason });
+  return d;
+}
+
+// ---------------------------------------------------------------------------
 // lifecycle
 // ---------------------------------------------------------------------------
 
@@ -716,6 +757,7 @@ export async function startPulse(): Promise<void> {
       /* ignore */
     }
     if (suppressScheduleOnce) return; // runHeartbeat runs the turn itself
+    if (!admitEvent(event).wake) return; // recorded in the feed only
     schedule(event.urgency);
   });
 
@@ -725,8 +767,10 @@ export async function startPulse(): Promise<void> {
   // Re-arm persisted follow-ups (overdue ones fire immediately).
   for (const f of readFollowups()) armFollowup(f);
 
-  // Anything left unhandled from before the restart gets one pulse soon.
+  // Anything left unhandled from before the restart gets one pulse soon — unless it is
+  // only noise that would not have woken a pulse on its own.
   try {
+    for (const e of mk2.listUnhandledEvents(500)) admitEvent(e);
     if (mk2.countUnhandledEvents() > 0) schedule();
   } catch {
     /* ignore */

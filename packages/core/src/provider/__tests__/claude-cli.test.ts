@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderStreamEvent, StoredMessage } from "../../types";
-import { ClaudeCliProvider, type CliProcess, DISALLOWED_TOOLS, deriveConversationKey, parseCliLine, renderHistory, type SpawnFn, stopReasonFor, stripMcpPrefix } from "../claude-cli";
+import { CLI_ISOLATION_SETTINGS, ClaudeCliProvider, type CliProcess, DISALLOWED_TOOLS, TOOL_SEARCH_TOOL, clampAutocompact, deriveConversationKey, parseCliLine, renderHistory, type SpawnFn, stopReasonFor, stripMcpPrefix } from "../claude-cli";
 
 const BIN = "/fake/claude";
 const exists = (p: string) => p === BIN;
@@ -28,11 +28,13 @@ function fakeProcess(lines: string[], opts: { exitCode?: number; stderr?: string
 
 function spawnRecorder(lines: string[], opts: { exitCode?: number; stderr?: string } = {}) {
   const calls: string[][] = [];
-  const spawn: SpawnFn = (cmd) => {
+  const envs: Record<string, string | undefined>[] = [];
+  const spawn: SpawnFn = (cmd, o) => {
     calls.push(cmd);
+    envs.push(o.env ?? {});
     return fakeProcess(lines, opts);
   };
-  return { spawn, calls };
+  return { spawn, calls, envs };
 }
 
 const user = (text: string, createdAt = 1): StoredMessage => ({ role: "user", content: [{ type: "text", text }], text, createdAt });
@@ -132,7 +134,8 @@ describe("ClaudeCliProvider.stream", () => {
     expect(argv).toContain("--verbose");
     expect(argv).toContain("--strict-mcp-config");
     expect(argv[argv.indexOf("--permission-mode") + 1]).toBe("bypassPermissions");
-    expect(argv[argv.indexOf("--tools") + 1]).toBe(""); // no Claude Code built-ins: only the MCP bridge
+    // No Claude Code built-ins except ToolSearch, which defers the bridge's non-core tools.
+    expect(argv[argv.indexOf("--tools") + 1]).toBe(TOOL_SEARCH_TOOL);
     expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe(DISALLOWED_TOOLS);
     expect(DISALLOWED_TOOLS.split(" ")).toEqual(expect.arrayContaining(["Bash", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Task"]));
     expect(argv[argv.indexOf("--system-prompt") + 1]).toBe("Persona\n\nGuidance");
@@ -251,5 +254,92 @@ describe("ClaudeCliProvider.complete", () => {
     const bad = spawnRecorder([], { exitCode: 2, stderr: "boom" });
     const p2 = new ClaudeCliProvider({ claudeBin: BIN, spawn: bad.spawn, fileExists: exists });
     await expect(p2.complete({ prompt: "x" })).rejects.toMatchObject({ kind: "cli", message: expect.stringContaining("boom") });
+  });
+});
+
+describe("ClaudeCliProvider token diet", () => {
+  const ok = [
+    JSON.stringify({ type: "system", subtype: "init", session_id: "sess-T" }),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "ToolSearch", input: { query: "crypto" } }], usage: { input_tokens: 3, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 2_400, output_tokens: 9 } } }),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Done." }], usage: { input_tokens: 4, cache_read_input_tokens: 22_500, cache_creation_input_tokens: 300, output_tokens: 5 } } }),
+    JSON.stringify({ type: "result", subtype: "success", result: "Done.", session_id: "sess-T", usage: { input_tokens: 7, output_tokens: 14, cache_read_input_tokens: 42_500, cache_creation_input_tokens: 2_700 } }),
+  ];
+
+  test("defers tools via ToolSearch, isolates the owner's Claude Code config, reports the first call's context", async () => {
+    const { spawn, calls, envs } = spawnRecorder(ok);
+    const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists, mcpConfigPath: "/tmp/mcp.json" });
+    const events = await collect(p.stream({ model: "m", system: ["S"], messages: [user("hi")], tools: [] }));
+    const argv = calls[0]!;
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("ToolSearch");
+    expect(argv[argv.indexOf("--settings") + 1]).toBe(CLI_ISOLATION_SETTINGS);
+    expect(JSON.parse(CLI_ISOLATION_SETTINGS)).toEqual({ disableAllHooks: true });
+    expect(argv).not.toContain("--model"); // the CLI default (owner's settings) unless a turn overrides it
+    expect(argv).not.toContain("--autocompact");
+    expect(envs[0]!.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
+    expect(envs[0]!.ENABLE_TOOL_SEARCH).toBe("true");
+    const end = events.at(-1)!;
+    expect(end.type === "message_end" && end.firstCallContextTokens).toBe(22_403);
+    expect(parseCliLine(ok[1]!)).toMatchObject({ kind: "assistant", usage: { inputTokens: 3, cacheReadTokens: 20_000, cacheWriteTokens: 2_400, outputTokens: 9 } });
+  });
+
+  test("deferTools:false keeps every schema up front (no built-ins at all); isolation can be turned off", async () => {
+    const { spawn, calls, envs } = spawnRecorder(ok);
+    const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists, mcpConfigPath: "/tmp/mcp.json", deferTools: false, isolateUserConfig: false });
+    await collect(p.stream({ model: "m", system: ["S"], messages: [user("hi")], tools: [] }));
+    const argv = calls[0]!;
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    expect(argv).not.toContain("--settings");
+    expect(envs[0]!.ENABLE_TOOL_SEARCH).toBe(process.env.ENABLE_TOOL_SEARCH);
+  });
+
+  test("an explicit env value is never overridden", async () => {
+    const prev = process.env.ENABLE_TOOL_SEARCH;
+    process.env.ENABLE_TOOL_SEARCH = "false";
+    try {
+      const { spawn, envs } = spawnRecorder(ok);
+      const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists, mcpConfigPath: "/tmp/mcp.json" });
+      await collect(p.stream({ model: "m", system: ["S"], messages: [user("hi")], tools: [] }));
+      expect(envs[0]!.ENABLE_TOOL_SEARCH).toBe("false");
+    } finally {
+      if (prev === undefined) delete process.env.ENABLE_TOOL_SEARCH;
+      else process.env.ENABLE_TOOL_SEARCH = prev;
+    }
+  });
+
+  test("per-turn model and autocompact threshold (clamped to the CLI's 100k–1M window)", async () => {
+    const { spawn, calls } = spawnRecorder(ok);
+    const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists, mcpConfigPath: "/tmp/mcp.json" });
+    await collect(p.stream({ model: "m", system: ["S"], messages: [user("hi")], tools: [] }, { model: "claude-sonnet-5-5", autocompactTokens: 120_000 }));
+    const argv = calls[0]!;
+    expect(argv[argv.indexOf("--model") + 1]).toBe("claude-sonnet-5-5");
+    expect(argv[argv.indexOf("--autocompact") + 1]).toBe("120000");
+    expect(clampAutocompact(50_000)).toBe(100_000);
+    expect(clampAutocompact(5_000_000)).toBe(1_000_000);
+    expect(clampAutocompact(0)).toBeUndefined();
+    expect(clampAutocompact(undefined)).toBeUndefined();
+  });
+
+  test("freshSession never resumes and never replays earlier turns, even with a stored session", async () => {
+    const { spawn, calls } = spawnRecorder(ok);
+    const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists, mcpConfigPath: "/tmp/mcp.json" });
+    p.setSessionId("pulse", "old-pulse-session");
+    const history = [user("Pulse check 1", 1), assistant("quiet", 2), user("Pulse check 2", 3)];
+    await collect(p.stream({ model: "m", system: ["S"], messages: history, tools: [] }, { conversationKey: "pulse", freshSession: true }));
+    expect(calls[0]).not.toContain("--resume");
+    expect(calls[0]![calls[0]!.indexOf("-p") + 1]).toBe("Pulse check 2");
+    // A normal turn on the same key still resumes the session the fresh turn recorded.
+    await collect(p.stream({ model: "m", system: ["S"], messages: history, tools: [] }, { conversationKey: "pulse" }));
+    expect(calls[1]![calls[1]!.indexOf("--resume") + 1]).toBe("sess-T");
+  });
+
+  test("complete() is tool-less and isolated", async () => {
+    const { spawn, calls, envs } = spawnRecorder([JSON.stringify({ type: "result", result: "ok" })]);
+    const p = new ClaudeCliProvider({ claudeBin: BIN, spawn, fileExists: exists, mcpConfigPath: "/tmp/mcp.json" });
+    await p.complete({ prompt: "x" });
+    const argv = calls[0]!;
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    expect(argv[argv.indexOf("--settings") + 1]).toBe(CLI_ISOLATION_SETTINGS);
+    expect(argv).not.toContain("--mcp-config");
+    expect(envs[0]!.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
   });
 });

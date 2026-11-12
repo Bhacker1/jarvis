@@ -106,8 +106,10 @@ describe("imessage channel: polling, raw hook, high-water mark", () => {
     expect(raws.find((m) => m.text === "my own reply")!.raw.isFromMe).toBe(true);
     expect(raws.find((m) => m.text === "Your code is 123456")!.raw.handleNorm).toBe("262966");
     expect(s.settings.get("channels.imessage.lastRowId")).toBe(9);
-    // Unknown 1:1 senders get a pending pairing (not a text); group members never do.
-    expect(Object.keys(s.settings.get("channels.imessage.pending") as object).sort()).toEqual(["+15550005678", "262966"]);
+    // Non-allowlisted senders are the ProxyResponder's (raw hook): no pairing request,
+    // no code, no event — pairing an iMessage handle is an explicit owner action only.
+    expect(s.settings.get("channels.imessage.pending") ?? {}).toEqual({});
+    expect(s.events.filter((e) => e.type === "channel.pairing_requested")).toEqual([]);
     expect(s.sent).toEqual([]);
   });
 
@@ -154,5 +156,34 @@ describe("imessage channel: polling, raw hook, high-water mark", () => {
     expect(await restarted.poll()).toEqual([]);
     expect(s.got.length).toBe(1);
     expect(s.settings.get("channels.imessage.lastRowId")).toBe(2); // mark caught up
+  });
+});
+
+describe("imessage channel: no pairing from inbound texts", () => {
+  test("a constant texter who is not allowlisted never raises a pairing request; the raw hook still sees every text", async () => {
+    const raws: string[] = [];
+    const s = setup({ hook: (m) => void raws.push(m.text) });
+    // Many ordinary texts from someone the owner never paired (e.g. a partner who texts all day).
+    s.fx.exec(`INSERT INTO message (ROWID, date, is_from_me, handle_id, text, service) VALUES
+      (2, 2, 0, 2, 'Oh I just got out of shower', 'iMessage'),
+      (3, 3, 0, 2, 'I fell asleep before you I think', 'iMessage'),
+      (4, 4, 0, 2, 'No we didn’t', 'iMessage');
+      INSERT INTO chat_message_join VALUES (2,2),(2,3),(2,4);`);
+    const delivered = await s.ch.poll();
+    expect(delivered).toEqual([]); // never reaches the agent
+    expect(raws).toEqual(["Oh I just got out of shower", "I fell asleep before you I think", "No we didn’t"]);
+    expect(s.settings.get("channels.imessage.pending") ?? {}).toEqual({});
+    expect(s.events).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+
+  test("an owner-allowlisted handle (explicit owner action) is still dispatched", async () => {
+    const s = setup();
+    addToAllowlist(s.connectorCtx, "imessage", "+15550005678");
+    s.fx.exec(`INSERT INTO message (ROWID, date, is_from_me, handle_id, text, service) VALUES (2, 2, 0, 2, 'status?', 'iMessage');
+      INSERT INTO chat_message_join VALUES (2,2);`);
+    const delivered = await s.ch.poll();
+    expect(delivered.map((m) => m.text)).toEqual(["status?"]);
+    expect(s.events).toEqual([]);
   });
 });

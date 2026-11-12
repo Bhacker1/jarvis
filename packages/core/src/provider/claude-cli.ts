@@ -19,6 +19,24 @@ export const MCP_TOOL_PREFIX = "mcp__jarvis__";
  */
 export const DISALLOWED_TOOLS =
   "Bash Edit Write MultiEdit NotebookEdit Read Glob Grep LS WebFetch WebSearch Task Agent TodoWrite Skill BashOutput KillShell";
+/**
+ * The one built-in kept when tools are deferred: Claude Code's native tool search.
+ * MCP tools without `_meta["anthropic/alwaysLoad"]` are announced by name only and
+ * their schemas load on demand through it (the bridge marks the core set alwaysLoad).
+ */
+export const TOOL_SEARCH_TOOL = "ToolSearch";
+/** Settings layered over the user's own (`--settings`): their hooks/plugins never fire inside JARVIS turns. */
+export const CLI_ISOLATION_SETTINGS = JSON.stringify({ disableAllHooks: true });
+/** `--autocompact` accepts 100k–1M tokens. */
+export const AUTOCOMPACT_MIN = 100_000;
+export const AUTOCOMPACT_MAX = 1_000_000;
+
+/** Clamp a compaction threshold into the CLI's accepted window (undefined when unset/invalid). */
+export function clampAutocompact(tokens: number | undefined | null): number | undefined {
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(AUTOCOMPACT_MAX, Math.max(AUTOCOMPACT_MIN, Math.round(n)));
+}
 /** Idle timeout: the CLI is killed only after this long with NO stream-json output.
  *  Tool calls bridged back to the daemon can legitimately block for the whole
  *  approval window (approvals.timeoutMin), so this must be generous. */
@@ -70,6 +88,29 @@ export interface ClaudeCliProviderOptions {
   spawn?: SpawnFn;
   /** Override binary existence check (tests). */
   fileExists?: (p: string) => boolean;
+  /**
+   * Defer MCP tool schemas behind the CLI's native ToolSearch (default true when an
+   * MCP config is set). Only tools the bridge marks alwaysLoad are sent up front.
+   */
+  deferTools?: boolean;
+  /**
+   * Keep the owner's personal Claude Code context out of JARVIS turns (default true):
+   * no auto-memory MEMORY.md, no plugin/settings hooks (e.g. SessionStart output).
+   * Model/effort settings are still inherited.
+   */
+  isolateUserConfig?: boolean;
+}
+
+/** Per-turn knobs the agent host passes alongside a stream request. */
+export interface CliStreamOptions {
+  /** Key for the CLI session map (the conversation id). */
+  conversationKey?: string;
+  /** Start a new CLI session: never `--resume`, never replay history (pulse turns). */
+  freshSession?: boolean;
+  /** `--model` for this turn only (e.g. the pulse model). Default: the provider's model / CLI default. */
+  model?: string;
+  /** `--autocompact` threshold in tokens (clamped to 100k–1M). */
+  autocompactTokens?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -82,6 +123,8 @@ export type CliLine =
       text: string;
       blocks: Array<{ type: "text"; text: string }>;
       toolUses: Array<{ id: string; name: string; input: unknown }>;
+      /** Usage of the API call that produced this message (input + cache = its context size). */
+      usage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
     }
   | { kind: "user" }
   | {
@@ -127,7 +170,12 @@ export function parseCliLine(line: string): CliLine | null {
           toolUses.push({ id: typeof b.id === "string" ? b.id : `cli_${toolUses.length}`, name: stripMcpPrefix(b.name), input: b.input ?? {} });
         }
       }
-      return { kind: "assistant", text: blocks.map((b) => b.text).join(""), blocks, toolUses };
+      const mu = message.usage as Record<string, unknown> | undefined;
+      const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+      const usage = mu && typeof mu === "object"
+        ? { inputTokens: n(mu.input_tokens), outputTokens: n(mu.output_tokens), cacheReadTokens: n(mu.cache_read_input_tokens), cacheWriteTokens: n(mu.cache_creation_input_tokens) }
+        : undefined;
+      return { kind: "assistant", text: blocks.map((b) => b.text).join(""), blocks, toolUses, ...(usage ? { usage } : {}) };
     }
     case "user":
       return { kind: "user" };
@@ -250,6 +298,8 @@ export class ClaudeCliProvider implements Provider {
   private readonly spawnFn: SpawnFn;
   private readonly fileExists: (p: string) => boolean;
   private readonly sessions = new Map<string, string>();
+  readonly deferTools: boolean;
+  readonly isolateUserConfig: boolean;
 
   constructor(opts: ClaudeCliProviderOptions = {}) {
     this.claudeBin = opts.claudeBin || DEFAULT_CLAUDE_BIN;
@@ -259,6 +309,16 @@ export class ClaudeCliProvider implements Provider {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.spawnFn = opts.spawn ?? bunSpawn;
     this.fileExists = opts.fileExists ?? ((p) => fs.existsSync(p));
+    this.deferTools = opts.deferTools ?? true;
+    this.isolateUserConfig = opts.isolateUserConfig ?? true;
+  }
+
+  /** Env for every CLI child: isolation + native tool search, never overriding an explicit value. */
+  private childEnv(extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+    const env: Record<string, string | undefined> = { ...process.env, ...extra };
+    if (this.isolateUserConfig && env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === undefined) env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+    if (this.deferTools && this.mcpConfigPath && env.ENABLE_TOOL_SEARCH === undefined) env.ENABLE_TOOL_SEARCH = "true";
+    return env;
   }
 
   /** CLI session id remembered for a conversation key (enables `--resume`). */
@@ -294,7 +354,10 @@ export class ClaudeCliProvider implements Provider {
   }
 
   /** Build the argv for one turn (exported via method for tests). */
-  buildStreamArgs(prompt: string, system: string[], resumeId?: string): string[] {
+  buildStreamArgs(prompt: string, system: string[], resumeId?: string, extra: Pick<CliStreamOptions, "model" | "autocompactTokens"> = {}): string[] {
+    // With the MCP bridge, ToolSearch is the only built-in: it is what lets the CLI defer the
+    // bridge's non-core tools (it refuses to defer when no search tool is available).
+    const builtins = this.deferTools && this.mcpConfigPath ? TOOL_SEARCH_TOOL : "";
     const args = [
       this.claudeBin,
       "-p",
@@ -306,44 +369,48 @@ export class ClaudeCliProvider implements Provider {
       "bypassPermissions",
       "--strict-mcp-config",
       "--tools",
-      "",
+      builtins,
       "--disallowedTools",
       DISALLOWED_TOOLS,
     ];
+    if (this.isolateUserConfig) args.push("--settings", CLI_ISOLATION_SETTINGS);
     // Replace (not append to) Claude Code's coding-agent prompt so it does not compete with the persona.
     const sys = system.map((s) => s.trim()).filter(Boolean).join("\n\n");
     if (sys) args.push("--system-prompt", sys);
     if (this.mcpConfigPath) args.push("--mcp-config", this.mcpConfigPath);
-    if (this.model) args.push("--model", this.model);
+    const model = extra.model || this.model;
+    if (model) args.push("--model", model);
+    const compactAt = clampAutocompact(extra.autocompactTokens);
+    if (compactAt) args.push("--autocompact", String(compactAt));
     if (resumeId) args.push("--resume", resumeId);
     return args;
   }
 
-  async *stream(req: ProviderTurnRequest, opts: { conversationKey?: string } = {}): AsyncIterable<ProviderStreamEvent> {
+  async *stream(req: ProviderTurnRequest, opts: CliStreamOptions = {}): AsyncIterable<ProviderStreamEvent> {
     if (!this.binaryAvailable()) {
       throw new ProviderError({ kind: "config", message: this.describe().detail ?? "claude binary not found" });
     }
     const key = opts.conversationKey ?? deriveConversationKey(req.messages);
-    const resumeId = this.sessions.get(key);
+    // A fresh session never resumes and never replays earlier turns (pulse turns).
+    const resumeId = opts.freshSession ? undefined : this.sessions.get(key);
 
     // Prompt = the latest user message (with its <context> block). Without a session to
     // resume, prepend the earlier history so the CLI is not amnesiac.
     const last = req.messages[req.messages.length - 1];
     if (!last) throw new ProviderError({ kind: "api", message: "cannot start a turn with no messages" });
     let prompt = flattenText(last.content, { stripContext: false, toolUse: true, toolResults: true }) || "(empty message)";
-    if (!resumeId && req.messages.length > 1) {
+    if (!resumeId && !opts.freshSession && req.messages.length > 1) {
       const history = renderHistory(req.messages.slice(0, -1));
       if (history) prompt = `Earlier in this conversation:\n\n${history}\n\n---\nLatest message:\n${prompt}`;
     }
     prompt = truncate(prompt, MAX_PROMPT_CHARS);
 
-    const args = this.buildStreamArgs(prompt, req.system, resumeId);
+    const args = this.buildStreamArgs(prompt, req.system, resumeId, { model: opts.model, autocompactTokens: opts.autocompactTokens });
     let proc: CliProcess;
     try {
       proc = this.spawnFn(args, {
         cwd: this.cwd,
-        env: {
-          ...process.env,
+        env: this.childEnv({
           // The MCP bridge (spawned by claude) inherits this and tags its tool calls with the
           // conversation, so approvals/tool results reach the right chat stream.
           JARVIS_CONVERSATION_ID: key,
@@ -351,7 +418,7 @@ export class ClaudeCliProvider implements Provider {
           // approval window, so it must exceed approvals.timeoutMin (default 30 min).
           MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT ?? String(this.timeoutMs),
           MCP_TIMEOUT: process.env.MCP_TIMEOUT ?? "60000",
-        },
+        }),
       });
     } catch (e) {
       throw new ProviderError({ kind: "cli", message: `failed to start claude: ${(e as Error).message}`, cause: e });
@@ -371,6 +438,8 @@ export class ClaudeCliProvider implements Provider {
     const blocks: Array<{ type: "text"; text: string }> = [];
     let sawText = false;
     let result: Extract<CliLine, { kind: "result" }> | null = null;
+    /** Context size of the turn's first API call (input + cache read + cache write). */
+    let firstCallContextTokens: number | undefined;
 
     try {
       for await (const raw of readLines(proc.stdout)) {
@@ -383,6 +452,11 @@ export class ClaudeCliProvider implements Provider {
             if (line.sessionId) this.sessions.set(key, line.sessionId);
             break;
           case "assistant":
+            if (firstCallContextTokens === undefined && line.usage) {
+              const u = line.usage;
+              const total = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+              if (total > 0) firstCallContextTokens = total;
+            }
             for (const b of line.blocks) {
               blocks.push(b);
               sawText = true;
@@ -424,6 +498,7 @@ export class ClaudeCliProvider implements Provider {
         // Only text is persisted: tool calls ran inside the CLI and have no results to replay.
         content: blocks.length ? blocks : [{ type: "text", text: "(no response)" }],
         usage: result?.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        ...(firstCallContextTokens !== undefined ? { firstCallContextTokens } : {}),
       };
       if (failed) {
         end.error =
@@ -488,16 +563,20 @@ export class ClaudeCliProvider implements Provider {
       "--permission-mode",
       "bypassPermissions",
       "--strict-mcp-config",
+      // One-shot and tool-less: no built-in schemas in the request either.
+      "--tools",
+      "",
       "--disallowedTools",
       DISALLOWED_TOOLS,
     ];
+    if (this.isolateUserConfig) args.push("--settings", CLI_ISOLATION_SETTINGS);
     if (opts.system?.trim()) args.push("--system-prompt", opts.system);
     const model = opts.model ?? this.model;
     if (model) args.push("--model", model);
 
     let proc: CliProcess;
     try {
-      proc = this.spawnFn(args, { cwd: this.cwd, env: process.env });
+      proc = this.spawnFn(args, { cwd: this.cwd, env: this.childEnv() });
     } catch (e) {
       throw new ProviderError({ kind: "cli", message: `failed to start claude: ${(e as Error).message}`, cause: e });
     }
