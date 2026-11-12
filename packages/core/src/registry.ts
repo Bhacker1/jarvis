@@ -309,12 +309,13 @@ export class ToolRegistry {
    * at least one visible tool, sorted by connector id. Stable text — the
    * persona layer puts it in a cached system block.
    */
-  guidance(opts: { visibleOnly?: boolean } = {}): string {
+  guidance(opts: { visibleOnly?: boolean; connectorIds?: Iterable<string> } = {}): string {
     const visibleOnly = opts.visibleOnly ?? true;
+    const only = opts.connectorIds ? new Set(opts.connectorIds) : null;
     const active = new Set<string>();
     for (const t of this.tools.values()) {
       if (visibleOnly && t.hidden) continue;
-      if (t.connectorId) active.add(t.connectorId);
+      if (t.connectorId && (!only || only.has(t.connectorId))) active.add(t.connectorId);
     }
     const sections: string[] = [];
     for (const id of [...active].sort()) {
@@ -325,6 +326,17 @@ export class ToolRegistry {
       sections.push(`## ${meta!.name} (${id})\nTools: ${toolNames.join(", ")}\n${text}`);
     }
     return sections.join("\n\n");
+  }
+
+  /** A connector's own guidance text (trimmed), or undefined when it has none. */
+  connectorGuidance(connectorId: string): string | undefined {
+    const text = this.connectors.get(connectorId)?.guidance?.trim();
+    return text ? text : undefined;
+  }
+
+  /** A connector's display name, or undefined when it never registered. */
+  connectorName(connectorId: string): string | undefined {
+    return this.connectors.get(connectorId)?.name;
   }
 
   /** Remove everything (tests / hot reload). */

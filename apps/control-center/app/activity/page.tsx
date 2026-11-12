@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Zap, Moon, Settings2, RefreshCw, Bell, Sunrise, Plus } from "lucide-react";
-import { MODEL_CATALOG, type Pulse, type JarvisEvent, type PulseSourceStatus, type PulseFeed, type SystemInfo, type Protocol, type Job, type Task } from "@jarvis/shared";
+import { DEFAULT_PULSE_MODEL, MODEL_CATALOG, findModel, type Pulse, type JarvisEvent, type PulseSourceStatus, type PulseFeed, type SystemInfo, type Protocol, type Job, type Task } from "@jarvis/shared";
 import { api, type PulseSettings } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
 import { PageTitle, Button, Input, Select, Label, Empty, Textarea } from "@/components/ui";
@@ -423,11 +423,11 @@ function PulseSettingsDrawer({ open, onClose, onSaved }: { open: boolean; onClos
           <div>
             <Label>Model for pulse turns</Label>
             <Select value={s.model ?? ""} onChange={(e) => setS({ ...s, model: e.target.value || null })}>
-              <option value="">Fast model (agent.fastModel)</option>
+              <option value="">Default ({findModel(DEFAULT_PULSE_MODEL)?.label ?? DEFAULT_PULSE_MODEL})</option>
               {MODEL_CATALOG.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.id}
-                  {m.tier === "fast" ? " (fast, cheap)" : ""}
+                  {m.tier === "fast" ? " (fast, cheap)" : m.id === DEFAULT_PULSE_MODEL ? " (default)" : ""}
                 </option>
               ))}
             </Select>

@@ -4,7 +4,8 @@
 // shell allowlist, approvals timeout, timezone. Flat dotted keys in `settings`.
 import { Hono } from "hono";
 import { z } from "zod";
-import { DEFAULT_FAST_MODEL, DEFAULT_MODEL } from "@jarvis/shared";
+import { DEFAULT_FAST_MODEL, DEFAULT_MODEL, DEFAULT_PULSE_MODEL } from "@jarvis/shared";
+import { DEFAULT_CORE_TOOLS } from "../../agent/core-tools";
 import { DEFAULT_CONCURRENCY } from "../../config";
 import * as repo from "../../db/repo";
 import { getSecret, setSecret } from "../../secrets";
@@ -34,6 +35,10 @@ export const MK2_SETTING_DEFAULTS = {
   "agent.fastModel": DEFAULT_FAST_MODEL as string,
   "agent.effort": "medium" as "low" | "medium" | "high" | "xhigh" | "max",
   "agent.maxIterations": 40,
+  /** Tools whose schemas load up front (claude-cli); every other tool is found on demand via ToolSearch. ["*"] = load all. */
+  "agent.coreTools": [...DEFAULT_CORE_TOOLS] as string[],
+  /** Compact/summarise a conversation once its context passes this many tokens. */
+  "agent.compactAtTokens": 120_000,
   "persona.address": "sir",
   "voice.enabled": false,
   "voice.engine": "kokoro" as "kokoro" | "say",
@@ -49,7 +54,8 @@ export const MK2_SETTING_DEFAULTS = {
   "pulse.quietStart": "23:00",
   "pulse.quietEnd": "07:30",
   "pulse.channels": ["web", "macos-notify", "push"] as string[],
-  "pulse.model": null as string | null,
+  /** Pulse turns: a cheaper Sonnet-class model by default (owner may choose Opus). null → default. */
+  "pulse.model": DEFAULT_PULSE_MODEL as string | null,
   "shell.allow": ["^(ls|cat|git status|git log|pwd|whoami|date|df|du|uptime)\\b"] as string[],
   "approvals.timeoutMin": 30,
   // Calls (MK2-API "Calls"). Only the free `pwa` backend is implemented; the
@@ -121,6 +127,10 @@ export const SettingsUpdate = z
         fastModel: modelString.optional(),
         effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
         maxIterations: z.number().int().min(1).max(200).optional(),
+        /** Tool names loaded up front ("*" = all, i.e. no deferral). */
+        coreTools: z.array(z.string().trim().min(1).max(100).regex(/^(\*|[a-z0-9_.:-]+)$/i, "tool name or *")).max(200).optional(),
+        /** Context size (tokens) at which a conversation is compacted. */
+        compactAtTokens: z.number().int().min(20_000).max(1_000_000).optional(),
       })
       .optional(),
     persona: z.object({ address: z.string().max(40).optional() }).optional(),
@@ -224,6 +234,8 @@ export function readSettings() {
       fastModel: get("agent.fastModel"),
       effort: get("agent.effort"),
       maxIterations: get("agent.maxIterations"),
+      coreTools: get("agent.coreTools"),
+      compactAtTokens: get("agent.compactAtTokens"),
     },
     persona: { address: get("persona.address") },
     voice: {
@@ -312,6 +324,8 @@ export function applySettings(u: SettingsUpdate): string[] {
     if (u.agent.fastModel !== undefined) set("agent.fastModel", u.agent.fastModel);
     if (u.agent.effort !== undefined) set("agent.effort", u.agent.effort);
     if (u.agent.maxIterations !== undefined) set("agent.maxIterations", u.agent.maxIterations);
+    if (u.agent.coreTools !== undefined) set("agent.coreTools", Array.from(new Set(u.agent.coreTools.map((n) => n.trim()).filter(Boolean))));
+    if (u.agent.compactAtTokens !== undefined) set("agent.compactAtTokens", u.agent.compactAtTokens);
   }
   if (u.persona?.address !== undefined) set("persona.address", u.persona.address.trim());
   if (u.voice) {

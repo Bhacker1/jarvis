@@ -204,7 +204,7 @@ r.get("/:id", (c) => {
   const protocol = mk2.getProtocol(id);
   if (!protocol) return c.json({ error: "protocol not found" }, 404);
   const limit = intParam(c.req.query("limit"), 20, 200);
-  return c.json({ protocol: withRunning(protocol), runs: mk2.listProtocolRuns({ protocolId: id, limit }) });
+  return c.json({ protocol: withRunning(protocol), runs: mk2.listProtocolRuns({ protocolId: id, limit }), statusHistory: mk2.listProtocolStatusChanges(id) });
 });
 
 // PATCH /:id {name?, goal?, definition?, trigger?, policy?} → Protocol
@@ -281,9 +281,11 @@ r.post("/:id/status", async (c) => {
       return errorResponse(c, e) ?? c.json({ error: (e as Error).message }, 400);
     }
   }
-  const updated = mk2.setProtocolStatus(id, status);
+  // Record the client so a status that changes "by itself" can be traced (Control Center vs curl vs app).
+  const client = (c.req.header("User-Agent") ?? "unknown client").replace(/\s+/g, " ").slice(0, 120);
+  const updated = mk2.setProtocolStatus(id, status, `api (${client})`);
   if (!updated) return c.json({ error: "protocol not found" }, 404);
-  hostLog(SCOPE, "info", `protocol "${updated.name}" → ${updated.status} (api)`);
+  hostLog(SCOPE, "info", `protocol "${updated.name}" → ${updated.status} (api)`, { client });
   hub.global("protocol_status", { protocol: updated });
   return c.json(withRunning(updated));
 });

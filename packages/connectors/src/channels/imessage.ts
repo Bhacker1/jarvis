@@ -1,6 +1,8 @@
 // imessage Channel — outbound via AppleScript (Messages.app); inbound by polling a
 // temp copy of ~/Library/Messages/chat.db every 10 s (needs Full Disk Access).
-// Pairing: an unknown handle gets a code back over iMessage.
+// Pairing: never from inbound texts. Non-allowlisted senders are contacts, answered (or
+// ignored) by the daemon's ProxyResponder through the raw hook; a handle only becomes
+// paired through an explicit owner action (Connectors → Channels → allowlist).
 import { Database } from "bun:sqlite";
 import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorRequirement, ConnectorStatus, InboundMessage } from "@jarvis/core";
 import { buildInboundSql, CHAT_DB_PATH, chatDbAccess, chatDbColumns, chatDbSignature, inboundKind, MAX_ROWID_SQL, rowToInbound, snapshotChatDb, snapshotReader, type IMessageRaw, type InboundRow } from "../_util/comms-chatdb";
@@ -9,7 +11,7 @@ import { isChatGuid, normalizeHandle } from "../_util/imessage-handle";
 import { sendIMessage, type IMessageServicePref, type SendIMessageResult } from "../_util/imessage-send";
 import { appInstalled } from "../_util/sys-osa";
 import { ChannelBase } from "./_base";
-import { getAllowlist, getNames, isAllowed, ownerRequirement, requestPairing, sameSender } from "./pairing";
+import { getAllowlist, getNames, isAllowed, ownerRequirement, sameSender } from "./pairing";
 
 export const IMESSAGE_POLL_MS = 10_000;
 export const IMESSAGE_LAST_ROWID_KEY = "channels.imessage.lastRowId";
@@ -250,12 +252,11 @@ export class IMessageChannel extends ChannelBase implements Channel {
       this.dispatch(inbound);
       return true;
     }
-    if (inbound.raw.isGroup) return true; // never pair from group chats
-    // SAFETY: iMessage senders are real people texting the owner, not bot users.
-    // NEVER auto-reply to an unknown sender (a pairing text to a friend/customer
-    // would be alarming). Record the pairing request so the owner can confirm it
-    // in Connectors → Channels; the code is shown there, not sent back.
-    requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });
+    // Everyone else is a contact, not a would-be commander: the raw hook above (the
+    // daemon's ProxyResponder) already handled the text. No pairing request, no code,
+    // no `channel.pairing_requested` event — friends and family text constantly, and a
+    // pairing prompt for each would only be noise (and wake the Pulse). Pairing an
+    // iMessage handle is an explicit owner action in Connectors → Channels.
     return true;
   }
 

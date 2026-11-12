@@ -9,7 +9,7 @@ import { PULSE_CONVERSATION_ID, type Memory } from "@jarvis/shared";
 import { hostLog } from "../core/host";
 import * as mk2 from "../db/repo-mk2";
 import { applyCandidates, extractFromTurn, parseExtractorOutput, type TurnPayload } from "../memory/extract";
-import { regenerateProfile } from "../memory/profile";
+import { isProfileThrottled, regenerateProfile } from "../memory/profile";
 import { isProviderReady, readyProvider } from "../memory/provider";
 import { getFastModel } from "../memory/settings";
 import { snippet } from "./chunk";
@@ -306,12 +306,17 @@ async function dream(opts: DreamOptions): Promise<mk2.DreamRunRow> {
     notes.push(`briefs: ${(e as Error)?.message ?? String(e)}`);
   }
 
-  // 6. Profile refresh (a hand-written profile is left alone by regenerateProfile).
-  try {
-    await regenerateProfile({ reason: opts.reason ?? "dream", provider: provider ?? null, allowFallback: false, signal: opts.signal });
-    stats.profileRefreshed = true;
-  } catch (e) {
-    notes.push(`profile: ${(e as Error)?.message ?? String(e)}`);
+  // 6. Profile refresh (a hand-written profile is left alone by regenerateProfile; a
+  // model-written one is refreshed automatically at most once per 24 h).
+  if (isProfileThrottled()) {
+    notes.push("profile: not refreshed (regenerated less than 24 h ago)");
+  } else {
+    try {
+      await regenerateProfile({ reason: opts.reason ?? "dream", provider: provider ?? null, allowFallback: false, signal: opts.signal });
+      stats.profileRefreshed = true;
+    } catch (e) {
+      notes.push(`profile: ${(e as Error)?.message ?? String(e)}`);
+    }
   }
 
   stats.durationMs = Date.now() - t0;

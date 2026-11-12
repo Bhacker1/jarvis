@@ -10,6 +10,7 @@ export * from "./approvals";
 export { buildSystemBlocks, personaBlock, operatingBlock, renderContextBlock } from "./persona";
 export type { PersonaOptions } from "./persona";
 export * from "./agent/turn";
+export * from "./agent/history";
 export * from "./provider/mock";
 export * from "./util/template";
 export * from "./util/cron";

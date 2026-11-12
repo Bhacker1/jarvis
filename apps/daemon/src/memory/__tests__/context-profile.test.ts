@@ -98,12 +98,16 @@ describe("profile", () => {
     expect(provider.calls.length).toBe(0);
   });
 
-  test("profileIsDue: counter ≥5, or any new facts with a stale/missing profile", () => {
+  test("profileIsDue: counter ≥5, or any new facts with a stale/missing profile — but at most once per 24 h", () => {
     const now = 1_000_000_000_000;
-    expect(profile.profileIsDue({ newSinceProfile: 5, updatedAt: now, now })).toBe(true);
-    expect(profile.profileIsDue({ newSinceProfile: 4, updatedAt: now, now })).toBe(false);
+    const H = 3600_000;
+    expect(profile.profileIsDue({ newSinceProfile: 5, updatedAt: now - 25 * H, now })).toBe(true);
+    expect(profile.profileIsDue({ newSinceProfile: 5, updatedAt: now - 7 * 60_000, now })).toBe(false); // 24 h floor
+    expect(profile.profileIsDue({ newSinceProfile: 50, updatedAt: now - 23 * H, now })).toBe(false);
+    expect(profile.profileIsDue({ newSinceProfile: 5, updatedAt: now, now, minIntervalMs: 0 })).toBe(true); // floor off
+    expect(profile.profileIsDue({ newSinceProfile: 4, updatedAt: now - 25 * H, now, maxAgeMs: 30 * H })).toBe(false);
     expect(profile.profileIsDue({ newSinceProfile: 1, updatedAt: null, now })).toBe(true);
-    expect(profile.profileIsDue({ newSinceProfile: 1, updatedAt: now - 25 * 3600_000, now })).toBe(true);
+    expect(profile.profileIsDue({ newSinceProfile: 1, updatedAt: now - 25 * H, now })).toBe(true);
     expect(profile.profileIsDue({ newSinceProfile: 0, updatedAt: null, now })).toBe(false);
   });
 
@@ -113,6 +117,10 @@ describe("profile", () => {
     settings.setProfile("fresh", "model");
     expect(await profile.maybeRegenerateProfile("t", { provider })).toBe(false);
     settings.bumpNewSinceProfile(5);
+    expect(await profile.maybeRegenerateProfile("t", { provider })).toBe(false); // regenerated < 24 h ago
+    expect(provider.calls.length).toBe(0);
+    settings.setProfile("fresh", "model", Date.now() - 25 * 3600_000);
+    settings.bumpNewSinceProfile(5); // setProfile reset the counter
     expect(await profile.maybeRegenerateProfile("t", { provider })).toBe(true);
     expect(provider.calls.length).toBe(1);
     expect(settings.getNewSinceProfile()).toBe(0);
@@ -196,7 +204,7 @@ describe("review fixes: profile protection + backoff", () => {
 
   test("failed or empty model output backs off instead of retrying every tick", async () => {
     mk2.insertMemory({ kind: "fact", subject: "Home", content: "Lives in Old Saybrook, CT.", source: "user" });
-    settings.setProfile("**Who**\n- old.", "model", Date.now());
+    settings.setProfile("**Who**\n- old.", "model", Date.now() - 25 * 3600_000);
     settings.bumpNewSinceProfile(6);
     const empty = new FakeProvider({ completions: [{ text: "" }] });
     expect(await profile.maybeRegenerateProfile("t1", { provider: empty })).toBe(true);
@@ -213,12 +221,45 @@ describe("review fixes: profile protection + backoff", () => {
     expect(throwing.calls.length).toBe(1); // held back by the 24h backoff
 
     const now = Date.now();
-    expect(profile.profileIsDue({ newSinceProfile: 9, updatedAt: now, now, failures: 3, lastAttemptAt: now - profile.PROFILE_BACKOFF_MS[2] + 1 })).toBe(false);
-    expect(profile.profileIsDue({ newSinceProfile: 9, updatedAt: now, now, failures: 3, lastAttemptAt: now - profile.PROFILE_BACKOFF_MS[2] - 1 })).toBe(true);
+    const stale = now - 25 * 3600_000;
+    expect(profile.profileIsDue({ newSinceProfile: 9, updatedAt: stale, now, failures: 3, lastAttemptAt: now - profile.PROFILE_BACKOFF_MS[2] + 1 })).toBe(false);
+    expect(profile.profileIsDue({ newSinceProfile: 9, updatedAt: stale, now, failures: 3, lastAttemptAt: now - profile.PROFILE_BACKOFF_MS[2] - 1 })).toBe(true);
 
     const good = new FakeProvider({ completions: [{ text: "**Who**\n- fresh." }] });
     settings.recordProfileAttempt(false, 0);
     expect(await profile.maybeRegenerateProfile("t5", { provider: good })).toBe(true);
     expect(settings.getProfileFailures()).toBe(0);
+  });
+});
+
+describe("24 h regeneration throttle (token diet)", () => {
+  test("today's pattern — two automatic regenerations 7 minutes apart — now makes one model call; explicit requests still run", async () => {
+    resetDb();
+    mk2.insertMemory({ kind: "fact", subject: "Home", content: "Lives in Old Saybrook, CT.", source: "user" });
+    const provider = new FakeProvider({ completions: [{ text: "**Who**\n- first." }, { text: "**Who**\n- explicit." }, { text: "**Who**\n- forced." }] });
+    const t0 = Date.now();
+    settings.setProfile("**Who**\n- yesterday.", "model", t0 - 25 * 3600_000);
+    settings.bumpNewSinceProfile(5);
+    expect(await profile.maybeRegenerateProfile("extraction (+5)", { provider })).toBe(true); // 12:51
+    expect(provider.calls.length).toBe(1);
+    settings.bumpNewSinceProfile(6);
+    expect(await profile.maybeRegenerateProfile("extraction (+6)", { provider })).toBe(false); // 12:58
+    await profile.regenerateProfile({ reason: "dream", provider, now: t0 + 7 * 60_000 }); // dreaming / nightly
+    expect(provider.calls.length).toBe(1);
+    expect(settings.getNewSinceProfile()).toBe(6); // nothing lost: folded in on the next allowed run
+
+    expect(await profile.regenerateProfileExplicit("profile note", { provider })).toBe(true); // update_profile_note
+    expect(provider.calls.length).toBe(2);
+    const forced = await profile.regenerateProfile({ reason: "manual", provider, force: true }); // POST /profile/regenerate
+    expect(provider.calls.length).toBe(3);
+    expect(forced.profile).toContain("forced");
+  });
+
+  test("the throttle only guards model-written profiles (a fallback digest may be upgraded at once)", () => {
+    const now = 1_000_000_000_000;
+    expect(profile.profileThrottled({ generatedBy: "model", text: "x", updatedAt: now - 60_000, now })).toBe(true);
+    expect(profile.profileThrottled({ generatedBy: "model", text: "x", updatedAt: now - 25 * 3600_000, now })).toBe(false);
+    expect(profile.profileThrottled({ generatedBy: "fallback", text: "x", updatedAt: now - 60_000, now })).toBe(false);
+    expect(profile.profileThrottled({ generatedBy: "model", text: "", updatedAt: now - 60_000, now })).toBe(false);
   });
 });

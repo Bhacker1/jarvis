@@ -22,8 +22,10 @@ export const MODEL_CATALOG: readonly ModelInfo[] = [
 
 /** Main agent model (settings `agent.model`). */
 export const DEFAULT_MODEL = "claude-opus-5-5";
-/** Utility model (settings `agent.fastModel`, pulse, acks, reports). */
+/** Utility model (settings `agent.fastModel`, acks, reports, memory). */
 export const DEFAULT_FAST_MODEL = "claude-haiku-4-5";
+/** Pulse turns (settings `pulse.model`): a cheaper Sonnet-class model; the owner may pick Opus. */
+export const DEFAULT_PULSE_MODEL = "claude-sonnet-5-5";
 
 /** Catalog entry for an id, or undefined for ids not in the catalog. */
 export function findModel(id: string): ModelInfo | undefined {

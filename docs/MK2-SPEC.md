@@ -78,6 +78,15 @@ toggle. MCP tools default `ask` until the server is marked trusted.
   Tools reach it through the **MCP bridge** (`apps/daemon/src/mcp-bridge.ts`, stdio MCP server that
   lists every registry tool and proxies `call` to `POST /api/tools/call` with `X-Jarvis-Internal`
   token). Approval gating happens inside that endpoint (blocks until resolved or times out).
+  Token diet: only the core tools (setting `agent.coreTools`, ~25; `["*"]` = all) carry
+  `_meta["anthropic/alwaysLoad"]`; the CLI runs with `--tools ToolSearch` so every other tool is
+  deferred behind its native tool search and carries its connector's guidance in its description
+  (the system prompt keeps guidance for core connectors only). The bridge lists tools scoped to the
+  turn running on its conversation (`GET /api/tools?bridge=1`; e.g. pulse turns get `stay_quiet`)
+  and bridged calls act as that turn's actor. The CLI also gets `--settings {"disableAllHooks":true}`,
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (the owner's personal Claude Code memory/hooks stay out of
+  JARVIS turns) and `--autocompact <agent.compactAtTokens>` (default 120k); `complete()` is
+  tool-less (`--tools ""`). The first call's context (input + cache tokens) is logged per turn.
 - `mock.ts`: scripted provider for deterministic tests of the loop/approvals.
 - `index.ts`: `selectProvider(settings)` → anthropic if a key/profile is available, else cli if the
   binary exists, else a `NoProvider` that explains setup. `/api/system` reports `provider`.
@@ -130,9 +139,14 @@ editor. Context injection: profile summary (≤1200 chars) + top 8 FTS hits for 
   job finished (Claude Code), protocol run finished/failed, reminders due, RSS new items (feeds in
   settings), watchers (web-change/price alerts created by the `watch` tool), system (battery <15%,
   disk <10 GB, memory pressure), health anomaly on ingest, channel-pairing requests.
+- Wake policy (`pulse/wake.ts`): every event is stored and shown in the feed, but only some may
+  trigger a model call on their own — successful (`protocol.finished`, low urgency) runs and iMessage
+  `channel.pairing_requested` never do; an identical `protocol.failed` (same protocol + error text)
+  wakes at most once per 6 h (`pulse.failureWakes`).
 - `engine.ts`: coalesces events for `pulse.debounceSec` (default 20), then runs a **pulse turn**: a
-  normal `runTurn` on the fast-or-main model (setting `pulse.model`, default main) in a dedicated
-  `pulse` conversation with the events as the user message and a small tool set: `notify(channel?,
+  normal `runTurn` on `pulse.model` (default a Sonnet-class model; the owner may pick Opus) in a
+  fresh session of the `pulse` conversation (no earlier pulse turns are carried over) with the
+  events as the user message and a small tool set (`stay_quiet`/`notify` always loaded): `notify(channel?,
   urgency, text)`, `run_protocol`, `create_task`, `schedule_followup`, `stay_quiet(reason)` + all
   read tools. Hard rules in the prompt: respect quiet hours (`pulse.quietStart/quietEnd`), do not
   repeat what was already notified (engine dedupes by event fingerprint for 24 h), prefer one

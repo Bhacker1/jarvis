@@ -1199,10 +1199,34 @@ export function listActiveProtocols(): Protocol[] {
   return listProtocols({ status: "active" });
 }
 
+export interface ProtocolStatusChange {
+  protocolId: string;
+  from: ProtocolStatus | null;
+  to: ProtocolStatus;
+  /** Who changed it: "tool:set_protocol_status agent:main", "api (Mozilla/5.0 …)", … */
+  via: string;
+  at: number;
+}
+
+/** Status changes of a protocol, newest first. */
+export function listProtocolStatusChanges(protocolId: string, limit = 20): ProtocolStatusChange[] {
+  const rows = sqlite
+    .query("SELECT protocol_id, from_status, to_status, via, at FROM protocol_status_log WHERE protocol_id = ? ORDER BY at DESC, id DESC LIMIT ?")
+    .all(protocolId, limit) as { protocol_id: string; from_status: string | null; to_status: string; via: string; at: number }[];
+  return rows.map((r) => ({ protocolId: r.protocol_id, from: (r.from_status ?? null) as ProtocolStatus | null, to: r.to_status as ProtocolStatus, via: r.via, at: r.at }));
+}
+
+/**
+ * Change fields of a protocol. A status change is only made when `patch.status` is given,
+ * and is logged with `via` (who asked) in protocol_status_log. Nothing else in the daemon
+ * writes protocols.status, so a paused protocol stays paused until someone sets it.
+ */
 export function updateProtocol(
   id: string,
   patch: Partial<Pick<Protocol, "name" | "goal" | "definition" | "trigger" | "policy" | "status" | "report">>,
+  via = "unspecified",
 ): Protocol | null {
+  const before = patch.status !== undefined ? getProtocol(id) : null;
   const set: Partial<ProtocolRow> = { updatedAt: now() };
   if (patch.report !== undefined) sqlite.query("UPDATE protocols SET report = ? WHERE id = ?").run(patch.report ? 1 : 0, id);
   if (patch.name !== undefined) set.name = patch.name.trim();
@@ -1215,11 +1239,17 @@ export function updateProtocol(
   if (patch.policy !== undefined) set.policy = patch.policy;
   if (patch.status !== undefined) set.status = patch.status;
   db.update(protocols).set(set).where(eq(protocols.id, id)).run();
+  if (before && patch.status !== undefined && before.status !== patch.status) {
+    sqlite
+      .query("INSERT INTO protocol_status_log (protocol_id, from_status, to_status, via, at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, before.status, patch.status, String(via || "unspecified").slice(0, 300), now());
+  }
   return getProtocol(id);
 }
 
-export function setProtocolStatus(id: string, status: ProtocolStatus): Protocol | null {
-  return updateProtocol(id, { status });
+/** The only way a protocol's status changes. `via` is recorded (tool + actor / API + client). */
+export function setProtocolStatus(id: string, status: ProtocolStatus, via = "unspecified"): Protocol | null {
+  return updateProtocol(id, { status }, via);
 }
 
 export function deleteProtocol(id: string): boolean {
@@ -1227,6 +1257,7 @@ export function deleteProtocol(id: string): boolean {
   db.transaction((tx) => {
     tx.delete(protocolRuns).where(eq(protocolRuns.protocolId, id)).run();
     changed = changesOf(tx.delete(protocols).where(eq(protocols.id, id)).run());
+    sqlite.query("DELETE FROM protocol_status_log WHERE protocol_id = ?").run(id);
   });
   return changed > 0;
 }

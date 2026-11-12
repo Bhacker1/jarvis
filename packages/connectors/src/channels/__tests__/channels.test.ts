@@ -190,7 +190,7 @@ describe("imessage", () => {
     expect(normalizeHandle("Tony@Stark.com")).toBe("tony@stark.com");
     expect(() => normalizeHandle("nope")).toThrow();
   });
-  test("poll on a fixture chat.db copy delivers only allowlisted senders and issues codes otherwise", async () => {
+  test("poll on a fixture chat.db copy delivers only allowlisted senders; strangers raise no pairing request", async () => {
     const { Database } = await import("bun:sqlite");
     const { mkdtempSync, writeFileSync } = await import("node:fs");
     const { join } = await import("node:path");
@@ -228,11 +228,9 @@ describe("imessage", () => {
     expect(delivered.map((m) => m.text)).toEqual(["paired sender"]);
     expect(got.length).toBe(1);
     expect(settings.get("channels.imessage.lastRowId")).toBe(4);
-    // The stranger got a pairing request recorded for the owner to confirm in the UI —
-    // and was NOT texted back (real people must never receive pairing codes).
-    const pending = settings.get("channels.imessage.pending") as Record<string, { code: string }>;
-    expect(Object.keys(pending)).toEqual(["+15550002"]);
-    expect(pending["+15550002"]!.code).toMatch(/^\d{6}$/);
+    // The stranger is a contact for the ProxyResponder, not a pairing candidate: no request,
+    // no code (iMessage pairing is an explicit owner action) — and NOT texted back.
+    expect(settings.get("channels.imessage.pending") ?? {}).toEqual({});
     expect(sent).toEqual([]);
     expect(logs.some((l) => l.level === "error")).toBe(false);
     // Allowlisting the stranger makes the next message flow through.

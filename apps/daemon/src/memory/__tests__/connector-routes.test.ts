@@ -92,6 +92,7 @@ describe("memory connector", () => {
   });
 
   test("update_profile_note appends dated lines to profile.notes and caps them", async () => {
+    providerMod.setProviderForTests(new FakeProvider({ completions: [{ text: "**Who**\n- a." }, { text: "**Who**\n- b." }] }));
     const t = tools();
     await t.update_profile_note!.run(toolCtx(), { note: "Prefers brevity before noon." });
     await t.update_profile_note!.run(toolCtx(), { note: "Call him Beni, not sir, on Slack." });
@@ -101,6 +102,19 @@ describe("memory connector", () => {
     for (let i = 0; i < 40; i++) settings.appendProfileNote("x".repeat(200));
     expect(settings.getProfileNotes().length).toBeLessThanOrEqual(settings.PROFILE_NOTES_MAX_CHARS);
     expect(settings.getProfileNotes()).not.toContain("brevity");
+  });
+
+  test("update_profile_note refreshes the profile right away, even when it was regenerated minutes ago (explicit trigger)", async () => {
+    const fake = new FakeProvider({ completions: [{ text: "**Who**\n- Prefers brevity before noon." }] });
+    providerMod.setProviderForTests(fake);
+    settings.setProfile("**Who**\n- regenerated 5 minutes ago.", "model", Date.now() - 5 * 60_000);
+    const res = await tools().update_profile_note!.run(toolCtx(), { note: "Prefers brevity before noon." });
+    expect(JSON.stringify(res.content)).toContain("being refreshed");
+    for (let i = 0; i < 50 && fake.calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 50 && !settings.getProfileText().includes("brevity"); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(fake.calls.length).toBe(1);
+    expect(fake.calls[0]!.prompt).toContain("Prefers brevity before noon.");
+    expect(settings.getProfileText()).toContain("Prefers brevity before noon.");
   });
 });
 

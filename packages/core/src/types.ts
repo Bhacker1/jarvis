@@ -351,6 +351,12 @@ export type ProviderStreamEvent =
       refusal?: { category?: string | null; explanation?: string | null };
       /** Set with stopReason "error"/"max_turns": why the provider could not finish the turn. */
       error?: string;
+      /**
+       * Context size (input + cache read + cache write tokens) of the FIRST model call of
+       * this stream. Providers that run several calls internally (claude-cli) report it so
+       * hosts can log the fixed per-turn context.
+       */
+      firstCallContextTokens?: number;
     };
 
 export interface Provider {
