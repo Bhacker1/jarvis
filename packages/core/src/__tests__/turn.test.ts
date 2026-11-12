@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod/v4";
 import { runTurn, type HostToolContext, type RunTurnOptions } from "../agent/turn";
 import { InMemoryApprovalBroker } from "../approvals";
+import { ProviderError } from "../provider/errors";
 import { MockProvider } from "../provider/mock";
 import { ToolRegistry } from "../registry";
-import type { Tool, ToolCallRecord, TurnContext, TurnEvent } from "../types";
+import type { ProviderStreamEvent, ProviderTurnRequest, Tool, ToolCallRecord, TurnContext, TurnEvent } from "../types";
 
 // ---------------------------------------------------------------------------
 // fixtures
@@ -585,6 +586,57 @@ describe("runTurn", () => {
     const r2 = await runTurn(h2.opts);
     expect(r2.status).toBe("cancelled");
     expect(h2.events.at(-1)).toEqual({ type: "turn_end", status: "cancelled" });
+  });
+
+  test("retryable provider error before any output → retried once, then succeeds", async () => {
+    const transient = new ProviderError({ kind: "rate_limit", message: "429 overloaded", retryable: true, status: 429 });
+    const provider = new MockProvider({ script: [{ throwError: transient }, { text: "Recovered, sir." }] });
+    const h = harness(provider, { providerRetryDelayMs: 0 });
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("succeeded");
+    expect(res.text).toBe("Recovered, sir.");
+    expect(provider.requests).toHaveLength(2);
+    expect(provider.requests[1]!.messages).toEqual(provider.requests[0]!.messages);
+    expect(types(h.events).filter((t) => t === "error")).toHaveLength(0);
+    expect(res.messagesToPersist.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+
+  test("retryable provider error is retried only once per turn", async () => {
+    const transient = () => new ProviderError({ kind: "api", message: "529 overloaded", retryable: true, status: 529 });
+    const provider = new MockProvider({ script: [{ throwError: transient() }, { throwError: transient() }, { text: "never" }] });
+    const h = harness(provider, { providerRetryDelayMs: 0 });
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("failed");
+    expect(res.error).toContain("529 overloaded");
+    expect(provider.requests).toHaveLength(2);
+  });
+
+  test("non-retryable provider error is not retried", async () => {
+    const provider = new MockProvider({ script: [{ throwError: new ProviderError({ kind: "auth", message: "401 invalid x-api-key" }) }, { text: "never" }] });
+    const h = harness(provider, { providerRetryDelayMs: 0 });
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("failed");
+    expect(provider.requests).toHaveLength(1);
+  });
+
+  test("retryable provider error after output was emitted → not retried", async () => {
+    class MidStreamFailure extends MockProvider {
+      attempts = 0;
+      override async *stream(req: ProviderTurnRequest): AsyncGenerator<ProviderStreamEvent> {
+        this.attempts++;
+        if (this.attempts === 1) {
+          yield { type: "text_delta", text: "Partial ans" };
+          throw new ProviderError({ kind: "connection", message: "socket hang up", retryable: true });
+        }
+        yield* super.stream(req);
+      }
+    }
+    const provider = new MidStreamFailure({ script: [{ text: "never" }] });
+    const h = harness(provider, { providerRetryDelayMs: 0 });
+    const res = await runTurn(h.opts);
+    expect(res.status).toBe("failed");
+    expect(res.error).toContain("socket hang up");
+    expect(provider.attempts).toBe(1);
   });
 
   test("cancellation while waiting for an approval → cancelled, tool not run", async () => {

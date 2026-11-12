@@ -8,6 +8,8 @@
 //        - end_turn → done; pause_turn → continue; max_tokens → retry once
 //          with doubled budget (cap 64k); refusal → surface, run nothing;
 //          error/max_turns (CLI provider) → failed
+//        - a thrown ProviderError with retryable=true is retried once per turn,
+//          but only while nothing has been emitted to the user yet
 //        - any terminal path that persists tool_use blocks also persists a
 //          matching tool_result message so the transcript stays replayable
 //     3. every tool call is audited via opts.audit
@@ -33,12 +35,15 @@ import { effectDescription, resolveDecision } from "../policy";
 import { buildSystemBlocks, renderContextBlock } from "../persona";
 import { ToolRegistry } from "../registry";
 import { prefixedId, shortId } from "../util/ids";
+import { isProviderError } from "../provider/errors";
 
 export const DEFAULT_MAX_ITERATIONS = 40;
 /** Thinking counts against max_tokens on current models, so match the provider's 16k default. */
 export const DEFAULT_MAX_TOKENS = 16_000;
 export const MAX_TOKENS_CAP = 64_000;
 export const DEFAULT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
+/** Pause before the single retry of a retryable provider error. */
+export const DEFAULT_PROVIDER_RETRY_DELAY_MS = 1_000;
 /** Text content handed back to the model is clipped beyond this many chars. */
 export const DEFAULT_MAX_TOOL_RESULT_CHARS = 30_000;
 
@@ -98,6 +103,8 @@ export interface RunTurnOptions {
   serverTools?: ("web_search" | "web_fetch")[];
   signal?: AbortSignal;
   now?: () => number;
+  /** Delay before retrying a retryable provider error. Default 1s (tests pass 0). */
+  providerRetryDelayMs?: number;
 }
 
 export interface TurnUsage {
@@ -188,6 +195,9 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
 
   let maxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   let retriedMaxTokens = false;
+  let retriedProviderError = false;
+  /** Set once anything user-visible (text, thinking, tool use) has been emitted this turn. */
+  let emittedOutput = false;
   let iterations = 0;
 
   const finish = (
@@ -226,13 +236,16 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
           switch (ev.type) {
             case "text_delta":
               roundText += ev.text;
+              emittedOutput = true;
               emit({ type: "text_delta", text: ev.text });
               break;
             case "thinking_delta":
+              emittedOutput = true;
               emit({ type: "thinking", text: ev.text });
               break;
             case "tool_use":
               toolUses.push({ id: ev.id, name: ev.name, input: ev.input });
+              emittedOutput = true;
               emit({ type: "tool_use_start", toolUseId: ev.id, name: ev.name, input: ev.input });
               break;
             case "message_end":
@@ -242,6 +255,14 @@ export async function runTurn(opts: RunTurnOptions): Promise<RunTurnResult> {
         }
       } catch (err) {
         if (signal?.aborted || isAbortError(err)) return finish("cancelled");
+        // Transient failure (429 / 5xx / connection) before the user saw anything:
+        // re-send the same request once. Nothing was appended, so history is unchanged.
+        if (!retriedProviderError && !emittedOutput && isProviderError(err) && err.retryable) {
+          retriedProviderError = true;
+          await sleep(opts.providerRetryDelayMs ?? DEFAULT_PROVIDER_RETRY_DELAY_MS, signal);
+          if (signal?.aborted) return finish("cancelled");
+          continue;
+        }
         return finish("failed", { error: `Provider error: ${errorMessage(err)}` });
       }
 
@@ -595,6 +616,19 @@ function finalText(segments: string[]): string {
   if (!segments.length) return "";
   const last = segments[segments.length - 1]!.trim();
   return last || segments.join("\n\n").trim();
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(done, ms);
+    function done() {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+    signal?.addEventListener("abort", done, { once: true });
+  });
 }
 
 function isAbortError(err: unknown): boolean {

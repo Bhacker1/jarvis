@@ -13,6 +13,8 @@
     "daemon:dev": "bun --watch run apps/daemon/src/index.ts",
     "ui:build": "pnpm --filter @jarvis/control-center build",
     "desktop": "pnpm --filter @jarvis/desktop dev",
-    "start": "pnpm ui:build && pnpm daemon"
+    "start": "pnpm ui:build && pnpm daemon",
+    "typecheck": "pnpm -r --workspace-concurrency=1 run typecheck",
+    "test": "pnpm -r --workspace-concurrency=1 run test"
   }
 }

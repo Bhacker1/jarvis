@@ -17,3 +17,4 @@ export * from "./presence";
 
 export const JARVIS_DEFAULT_PORT = 4321;
 export * from "./nodes";
+export * from "./models";

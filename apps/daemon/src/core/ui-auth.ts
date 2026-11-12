@@ -25,13 +25,18 @@
 //      (they carry their own signatures); every other path is 403, even with a valid
 //      cookie. `funnelIngressGuard` is the app-wide middleware (static UI included);
 //      `checkUiAuth` applies the same rule so /api and /ws are covered regardless.
+//   Tailnet user allowlist (optional) — when JARVIS_ALLOWED_TAILNET_USERS is set, a
+//      request carrying a `Tailscale-User-Login` not in that list gets 403 and is never
+//      handed the UI cookie. Requests without the header (loopback/LAN) are unaffected.
+//   Protocol-run tokens are scoped: they may POST /api/tools/call while their run is
+//      "running", plus read-only GETs under /api/*; anything else is 403.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { DATA_DIR, HOST } from "../config";
-import { requireInternal } from "./internal-token";
+import { requireInternal, type InternalAuth } from "./internal-token";
 
 export const UI_COOKIE = "jarvis_ui";
 /** Set by `tailscale serve` on tailnet-originated requests; absent on Funnel requests. */
@@ -145,6 +150,26 @@ export const funnelIngressGuard: MiddlewareHandler = async (c, next) => {
   await next();
 };
 
+/**
+ * Optional tailnet identity allowlist (`JARVIS_ALLOWED_TAILNET_USERS`, comma-separated
+ * Tailscale logins, case-insensitive). Unset/empty → every login is allowed. A request
+ * without `Tailscale-User-Login` (loopback, LAN, Funnel — the latter is gated above)
+ * is not judged here.
+ */
+export function isTailnetUserAllowed(login: string | undefined | null): boolean {
+  const allowed = list(process.env.JARVIS_ALLOWED_TAILNET_USERS);
+  if (!allowed.length) return true;
+  const l = (login ?? "").trim().toLowerCase();
+  if (!l) return true;
+  return allowed.includes(l);
+}
+
+/** Tailnet allowlist decision for one request (used by the static UI handler and checkUiAuth). */
+export function checkTailnetUser(c: Context): { ok: true } | { ok: false; status: 403; error: string } {
+  if (isTailnetUserAllowed(c.req.header(TAILSCALE_USER_HEADER.toLowerCase()))) return { ok: true };
+  return { ok: false, status: 403, error: "tailnet user not allowed" };
+}
+
 /** Is this hostname one the daemon may legitimately be addressed as? */
 export function isAllowedHost(hostHeader: string | undefined | null): boolean {
   if (!hostHeader) return false;
@@ -185,6 +210,44 @@ export function isAllowedOrigin(
   return false;
 }
 
+// --- protocol-run token scope ---------------------------------------------------
+
+/** The only mutating route a protocol-run token may call. */
+export const PROTOCOL_TOOL_CALL_PATH = "/api/tools/call";
+
+/** Returns the run's status ("running", "succeeded", …) or null when unknown. */
+export type ProtocolRunStatusLookup = (runId: string) => string | null | undefined;
+let protocolRunStatus: ProtocolRunStatusLookup | null = null;
+
+/**
+ * Wire the protocol-run status lookup (server/app.ts registers the DB-backed one).
+ * Without a lookup, protocol tokens cannot call tools at all (fail closed).
+ */
+export function setProtocolRunStatusLookup(fn: ProtocolRunStatusLookup | null): void {
+  protocolRunStatus = fn;
+}
+
+/**
+ * Scope check for a protocol-run token: read-only GET/HEAD under /api/*, and
+ * `POST /api/tools/call` while the run is in flight. Everything else (approval
+ * resolution, tool policy changes, settings, /ws, …) is refused with 403.
+ */
+export function checkProtocolScope(method: string, pathname: string, runId: string): { ok: true } | { ok: false; status: 403; error: string } {
+  const m = method.toUpperCase();
+  if ((m === "GET" || m === "HEAD") && pathname.startsWith("/api/")) return { ok: true };
+  if (m === "POST" && pathname === PROTOCOL_TOOL_CALL_PATH) {
+    let status: string | null | undefined = null;
+    try {
+      status = protocolRunStatus ? protocolRunStatus(runId) : null;
+    } catch {
+      status = null;
+    }
+    if (status === "running") return { ok: true };
+    return { ok: false, status: 403, error: `protocol run ${runId} is ${status ?? "unknown"}, not running` };
+  }
+  return { ok: false, status: 403, error: "protocol run tokens may only call POST /api/tools/call and read-only GET routes" };
+}
+
 export type UiAuthResult = { ok: true; via: "internal" | "ui-token" | "allowlisted-origin" } | { ok: false; status: 401 | 403; error: string };
 
 /** Pure decision for one request (exported for tests). */
@@ -201,7 +264,15 @@ export function checkUiAuth(c: Context): UiAuthResult {
     return { ok: false, status: 403, error: "cross-site request refused" };
   }
 
-  if (requireInternal(c)) return { ok: true, via: "internal" };
+  const tailnet = checkTailnetUser(c);
+  if (!tailnet.ok) return tailnet;
+
+  const internal: InternalAuth | null = requireInternal(c);
+  if (internal?.kind === "protocol") {
+    const scope = checkProtocolScope(c.req.method, c.req.path, internal.runId);
+    if (!scope.ok) return scope;
+  }
+  if (internal) return { ok: true, via: "internal" };
   if (origin && isAllowlistedOrigin(origin)) return { ok: true, via: "allowlisted-origin" };
 
   const presented = c.req.header(UI_HEADER) ?? c.req.header(UI_HEADER.toLowerCase()) ?? getCookie(c, UI_COOKIE);

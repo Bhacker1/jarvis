@@ -9,6 +9,7 @@ import {
   calendarListEvents,
 } from "../../integrations/google";
 import { uuid } from "../../util/ids";
+import * as connectors from "../../connectors";
 
 // CSRF state for the OAuth round-trip (small in-memory set).
 const pendingStates = new Set<string>();
@@ -32,6 +33,8 @@ googleApi.post("/config", async (c) => {
 
 googleApi.post("/disconnect", (c) => {
   disconnectGoogle();
+  // Re-status + broadcast so the Connectors page and event sources see the change.
+  connectors.noteOauthCompleted("google").catch(() => {});
   return c.json(googleStatus());
 });
 
@@ -83,6 +86,7 @@ googleOauth.get("/callback", async (c) => {
   pendingStates.delete(state);
   try {
     await exchangeCode(code);
+    connectors.noteOauthCompleted("google").catch(() => {});
     return page("✅ Google connected", "You can close this tab. Redirecting…");
   } catch (e) {
     return page("Connection failed", (e as Error).message);

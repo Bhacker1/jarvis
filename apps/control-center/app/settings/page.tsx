@@ -1,28 +1,68 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bell, Smartphone, Cpu, ShieldCheck, Copy, Mail, Sun, Check } from "lucide-react";
-import type { SystemInfo, GoogleStatus } from "@jarvis/shared";
+import { Check } from "lucide-react";
+import { MODEL_CATALOG, type SystemInfo, type GoogleStatus } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { enablePush } from "@/lib/push";
-import { Card, PageTitle, Button, Input, Select, Label, Badge } from "@/components/ui";
+import { Button, Field, Input, Select, Label, Tag, cn } from "@/components/primitives";
+import { SectionTitle, CopyButton } from "@/components/mk2";
 import { gb } from "@/lib/format";
 import { Mk2SettingsSections } from "@/components/Mk2Settings";
+import { SystemHeader, SystemPanel, SYSTEM_PENDING_TAB, type SystemTab } from "@/app/system/SystemTabs";
 
 const MODELS = [
   { value: "", label: "Default (inherit)" },
-  { value: "claude-opus-4-8", label: "Opus 4.8" },
-  { value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
-  { value: "claude-haiku-4-5-20251001", label: "Haiku 4.5" },
+  ...MODEL_CATALOG.map((m) => ({ value: m.id, label: m.label })),
 ];
 
+/** /settings/ hosts two SYSTEM tabs: SETTINGS (this file) and AGENT (#agent, Mk2Settings). */
 export default function SettingsPage() {
+  const [tab, setTab] = useState<"settings" | "agent">("settings");
+
+  useEffect(() => {
+    const sync = () => {
+      let pending: string | null = null;
+      try {
+        pending = sessionStorage.getItem(SYSTEM_PENDING_TAB);
+      } catch {
+        /* storage unavailable */
+      }
+      setTab(window.location.hash === "#agent" || pending === "agent" ? "agent" : "settings");
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  function selectLocal(t: SystemTab): boolean {
+    if (t === "connectors") return false;
+    setTab(t);
+    const url = window.location.pathname + window.location.search + (t === "agent" ? "#agent" : "");
+    window.history.replaceState(window.history.state, "", url);
+    return true;
+  }
+
+  return (
+    <div className="mx-auto min-w-0 max-w-6xl">
+      <SystemHeader tab={tab} onLocalChange={selectLocal} />
+      {/* Both panels stay mounted so unsaved edits survive a tab switch. */}
+      <SystemPanel tab="settings" hidden={tab !== "settings"} className="max-w-3xl">
+        <GeneralSettings />
+      </SystemPanel>
+      <SystemPanel tab="agent" hidden={tab !== "agent"} className="max-w-3xl">
+        <Mk2SettingsSections />
+      </SystemPanel>
+    </div>
+  );
+}
+
+function GeneralSettings() {
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [concurrency, setConcurrency] = useState(2);
   const [briefingHour, setBriefingHour] = useState(8);
   const [defaultModel, setDefaultModel] = useState("");
   const [defaultPermissionMode, setDefaultPermissionMode] = useState("bypassPermissions");
   const [pushMsg, setPushMsg] = useState("");
-  const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
   const [clientId, setClientId] = useState("");
@@ -69,212 +109,182 @@ export default function SettingsPage() {
   }
 
   const tsUrl = sys?.tailscaleUrl;
+  const pushFailed = pushMsg.startsWith("⚠️");
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <PageTitle title="Settings" subtitle="Provider, persona, pulse, safety — plus system, notifications and remote access." />
+    <div className="flex min-w-0 flex-col gap-8">
+      {/* System */}
+      <section className="min-w-0">
+        <SectionTitle>System</SectionTitle>
+        <dl className="min-w-0">
+          <KV k="Claude Code" v={sys ? sys.claudeOk ? <Tag>ready</Tag> : <Tag tone="fail">not found</Tag> : "…"} />
+          <KV k="Auth source" v={sys?.apiKeySource === "none" || !sys?.apiKeySource ? "subscription login" : sys.apiKeySource} />
+          <KV k="Available memory" v={`${gb(sys?.freeMemBytes)} / ${gb(sys?.totalMemBytes)} GB`} mono />
+          <KV k="Running / queued" v={`${sys?.runningJobs ?? 0} / ${sys?.queuedJobs ?? 0}`} mono />
+          <KV k="Data dir" v={sys?.dataDir ?? ""} mono />
+          <KV k="Version" v={sys?.version ?? ""} mono />
+        </dl>
+      </section>
 
-      <div className="flex flex-col gap-5">
-        {/* Mark II */}
-        <Mk2SettingsSections />
-
-        {/* System */}
-        <Card>
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <ShieldCheck size={16} className="text-emerald-300" /> System
-          </h2>
-          <dl className="grid grid-cols-2 gap-y-2 text-sm">
-            <Row k="Claude Code" v={sys?.claudeOk ? "✓ ready" : "✗ not found"} />
-            <Row k="Auth source" v={sys?.apiKeySource === "none" || !sys?.apiKeySource ? "subscription login" : sys.apiKeySource} />
-            <Row k="Available memory" v={`${gb(sys?.freeMemBytes)} / ${gb(sys?.totalMemBytes)} GB`} />
-            <Row k="Running / queued" v={`${sys?.runningJobs ?? 0} / ${sys?.queuedJobs ?? 0}`} />
-            <Row k="Data dir" v={sys?.dataDir ?? ""} mono />
-            <Row k="Version" v={sys?.version ?? ""} />
-          </dl>
-        </Card>
-
-        {/* Concurrency */}
-        <Card>
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <Cpu size={16} className="text-indigo-300" /> Job concurrency
-          </h2>
-          <p className="mb-3 text-xs text-zinc-400">
-            Max Claude Code jobs running at once. Kept low for your 16GB Mac — the queue also pauses automatically when
-            memory is tight.
-          </p>
-          <div className="flex items-end gap-3">
-            <div className="w-28">
-              <Label>Concurrent jobs</Label>
-              <Input
-                type="number"
-                min={1}
-                max={8}
-                value={concurrency}
-                onChange={(e) => setConcurrency(Number(e.target.value))}
-              />
-            </div>
-            <div className="w-32">
-              <Label>Briefing hour</Label>
-              <Input
-                type="number"
-                min={0}
-                max={23}
-                value={briefingHour}
-                onChange={(e) => setBriefingHour(Number(e.target.value))}
-              />
-            </div>
-            <Button onClick={save}>{saved ? "Saved ✓" : "Save"}</Button>
-          </div>
-          <div className="mt-3 flex items-end gap-3">
-            <div className="flex-1">
-              <Label>Default model (new jobs)</Label>
-              <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+      {/* Jobs */}
+      <section className="min-w-0">
+        <SectionTitle>Jobs</SectionTitle>
+        <p className="mb-3 text-[13px] text-fg-2">
+          Max Claude Code jobs running at once. Kept low for your 16GB Mac — the queue also pauses automatically when memory is tight.
+        </p>
+        <div className="grid min-w-0 grid-cols-2 gap-3 sm:max-w-sm">
+          <Field label="Concurrent jobs">
+            {(p) => <Input {...p} type="number" min={1} max={8} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />}
+          </Field>
+          <Field label="Briefing hour">
+            {(p) => <Input {...p} type="number" min={0} max={23} value={briefingHour} onChange={(e) => setBriefingHour(Number(e.target.value))} />}
+          </Field>
+        </div>
+        <div className="mt-3 grid min-w-0 gap-3 sm:grid-cols-2">
+          <Field label="Default model (new jobs)">
+            {(p) => (
+              <Select {...p} value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
                 {MODELS.map((m) => (
                   <option key={m.value} value={m.value}>
                     {m.label}
                   </option>
                 ))}
               </Select>
-            </div>
-            <div className="flex-1">
-              <Label>Default permissions</Label>
-              <Select value={defaultPermissionMode} onChange={(e) => setDefaultPermissionMode(e.target.value)}>
+            )}
+          </Field>
+          <Field label="Default permissions">
+            {(p) => (
+              <Select {...p} value={defaultPermissionMode} onChange={(e) => setDefaultPermissionMode(e.target.value)}>
                 <option value="bypassPermissions">Autonomous</option>
                 <option value="acceptEdits">Accept edits</option>
                 <option value="plan">Plan only</option>
                 <option value="default">Ask</option>
               </Select>
-            </div>
-          </div>
-          <p className="mt-2 text-xs text-zinc-500">
-            <Sun size={12} className="mr-1 inline" /> A daily briefing pushes at {briefingHour}:00. New Claude Code jobs
-            default to the model + permissions above.
+            )}
+          </Field>
+        </div>
+        <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 text-[11px] text-fg-3">
+            A daily briefing pushes at {briefingHour}:00. New Claude Code jobs default to the model + permissions above.
           </p>
-        </Card>
+          <Button variant="primary" onClick={save} icon={saved ? <Check size={16} strokeWidth={1.5} aria-hidden /> : undefined}>
+            {saved ? "Saved" : "Save"}
+          </Button>
+        </div>
+      </section>
 
-        {/* Google (business module) */}
-        <Card>
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <Mail size={16} className="text-rose-300" /> Google (Gmail + Calendar)
-          </h2>
-          {google?.connected ? (
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-zinc-200">
-                Connected{google.email ? ` as ${google.email}` : ""} <Badge className="ml-1 text-emerald-300">●</Badge>
-              </span>
-              <Button variant="ghost" size="sm" onClick={disconnectGoogle}>
-                Disconnect
-              </Button>
-            </div>
-          ) : google?.configured ? (
-            <div>
-              <p className="mb-3 text-xs text-zinc-400">
-                Client configured. Authorize JARVIS to draft emails and read your calendar:
-              </p>
-              <a href="/oauth/google/start" target="_blank" rel="noreferrer">
-                <Button>Connect Google</Button>
-              </a>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <p className="text-xs text-zinc-400">
-                Create a Google Cloud OAuth client (Desktop app), enable the Gmail + Calendar APIs, and add this
-                redirect URI:
-              </p>
-              <code className="mono rounded-lg bg-black/30 px-3 py-2 text-xs text-emerald-300">
-                http://127.0.0.1:4321/oauth/google/callback
-              </code>
-              <Label>Client ID</Label>
-              <Input value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="…apps.googleusercontent.com" />
-              <Label>Client secret</Label>
-              <Input value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder="GOCSPX-…" />
-              <Button onClick={saveGoogleConfig}>Save Google client</Button>
-            </div>
-          )}
-        </Card>
-
-        {/* Notifications */}
-        <Card>
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <Bell size={16} className="text-amber-300" /> Notifications
-          </h2>
-          <p className="mb-3 text-xs text-zinc-400">
-            Get a push when a job finishes or needs you — even with the app closed.
-          </p>
-          <div className="flex items-center gap-3">
-            <Button variant="ghost" onClick={doEnablePush}>
-              Enable notifications
+      {/* Google (business module) */}
+      <section className="min-w-0">
+        <SectionTitle action={google?.connected ? <Tag>connected</Tag> : google?.configured ? <Tag tone="strong">not authorized</Tag> : undefined}>
+          Google (Gmail + Calendar)
+        </SectionTitle>
+        {google?.connected ? (
+          <div className="flex min-w-0 items-center justify-between gap-3">
+            <span className="min-w-0 truncate text-[13px] text-fg">Connected{google.email ? ` as ${google.email}` : ""}</span>
+            <Button variant="secondary" size="sm" onClick={disconnectGoogle}>
+              Disconnect
             </Button>
-            <Button
-              variant="ghost"
-              onClick={() =>
-                api
-                  .testPush()
-                  .then(() => setPushMsg("Test sent ✓"))
-                  .catch((e) => setPushMsg(`⚠️ ${(e as Error).message}`))
-              }
+          </div>
+        ) : google?.configured ? (
+          <div className="flex min-w-0 flex-col items-start gap-3">
+            <p className="text-[13px] text-fg-2">Client configured. Authorize JARVIS to draft emails and read your calendar:</p>
+            <a
+              href="/oauth/google/start"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 shrink-0 items-center whitespace-nowrap border border-signal bg-signal px-3 text-[13px] font-medium text-on-signal transition-state hover:opacity-90"
             >
-              Send test
-            </Button>
-            {pushMsg && <span className="text-xs text-zinc-400">{pushMsg}</span>}
+              Connect Google
+            </a>
           </div>
-        </Card>
+        ) : (
+          <div className="flex min-w-0 flex-col gap-3">
+            <p className="text-[13px] text-fg-2">
+              Create a Google Cloud OAuth client (Desktop app), enable the Gmail + Calendar APIs, and add this redirect URI:
+            </p>
+            <code className="mono block break-all border border-rule bg-bg-1 px-3 py-2 text-[11px] text-fg">http://127.0.0.1:4321/oauth/google/callback</code>
+            <Field label="Client ID">
+              {(p) => <Input {...p} value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="…apps.googleusercontent.com" />}
+            </Field>
+            <Field label="Client secret">
+              {(p) => <Input {...p} value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} placeholder="GOCSPX-…" />}
+            </Field>
+            <Button variant="primary" onClick={saveGoogleConfig} className="self-start">
+              Save Google client
+            </Button>
+          </div>
+        )}
+      </section>
 
-        {/* Remote access */}
-        <Card>
-          <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
-            <Smartphone size={16} className="text-violet-300" /> iPhone & remote access
-          </h2>
-          {tsUrl ? (
-            <div className="mb-3">
-              <Label>Your JARVIS URL (Tailscale)</Label>
-              <div className="flex items-center gap-2">
-                <code className="mono flex-1 truncate rounded-lg bg-black/30 px-3 py-2 text-xs text-emerald-300">
-                  {tsUrl}
-                </code>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    navigator.clipboard
-                      ?.writeText(tsUrl)
-                      .then(() => {
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 1500);
-                      })
-                      .catch(() => {})
-                  }
-                >
-                  {copied ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="mb-3 rounded-lg bg-black/30 p-3 text-xs text-zinc-400">
-              Tailscale Serve isn&apos;t exposing the daemon yet. In Terminal, run:
-              <pre className="mono mt-2 rounded bg-black/40 px-3 py-2 text-zinc-300">sudo tailscale serve --bg 4321</pre>
-              (Enable HTTPS/MagicDNS once in the Tailscale admin console first.)
-            </div>
+      {/* Notifications */}
+      <section className="min-w-0">
+        <SectionTitle>Notifications</SectionTitle>
+        <p className="mb-3 text-[13px] text-fg-2">Get a push when a job finishes or needs you — even with the app closed.</p>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Button variant="secondary" onClick={doEnablePush}>
+            Enable notifications
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() =>
+              api
+                .testPush()
+                .then(() => setPushMsg("Test sent ✓"))
+                .catch((e) => setPushMsg(`⚠️ ${(e as Error).message}`))
+            }
+          >
+            Send test
+          </Button>
+          {pushMsg && (
+            <span role="status" className={cn("min-w-0 text-[13px]", pushFailed ? "border border-signal px-2 py-1 text-fg" : "text-fg-2")}>
+              {pushFailed && <span className="label mr-2 text-signal">[FAILED]</span>}
+              {pushFailed ? pushMsg.replace(/^⚠️\s*/, "") : pushMsg}
+            </span>
           )}
-          <ol className="ml-4 list-decimal space-y-1 text-xs text-zinc-400">
-            <li>Install the Tailscale app on your iPhone and sign into the same account.</li>
-            <li>Open your JARVIS URL in Safari.</li>
-            <li>
-              Share → <Badge>Add to Home Screen</Badge> — launch it, then tap{" "}
-              <em>Enable notifications</em> above.
-            </li>
-          </ol>
-        </Card>
-      </div>
+        </div>
+      </section>
+
+      {/* Remote access */}
+      <section className="min-w-0">
+        <SectionTitle>iPhone &amp; remote access</SectionTitle>
+        {tsUrl ? (
+          <div className="mb-3 min-w-0">
+            <Label as="div" className="mb-1">
+              Your JARVIS URL (Tailscale)
+            </Label>
+            <div className="flex min-w-0 items-center gap-2">
+              <code className="mono min-w-0 flex-1 truncate border border-rule bg-bg-1 px-3 py-2 text-[11px] text-fg" title={tsUrl}>
+                {tsUrl}
+              </code>
+              <CopyButton text={tsUrl} label="Copy URL" />
+            </div>
+          </div>
+        ) : (
+          <div className="mb-3 min-w-0 border-l-2 border-fg bg-bg-1 px-3 py-2 text-[13px] text-fg-2">
+            Tailscale Serve isn&apos;t exposing the daemon yet. In Terminal, run:
+            <pre className="mono mt-2 overflow-x-auto bg-bg px-3 py-2 text-[11px] text-fg">sudo tailscale serve --bg 4321</pre>
+            (Enable HTTPS/MagicDNS once in the Tailscale admin console first.)
+          </div>
+        )}
+        <ol className="ml-4 list-decimal space-y-1 text-[13px] text-fg-2">
+          <li>Install the Tailscale app on your iPhone and sign into the same account.</li>
+          <li>Open your JARVIS URL in Safari.</li>
+          <li>
+            Share → <Tag>Add to Home Screen</Tag> — launch it, then tap <em>Enable notifications</em> above.
+          </li>
+        </ol>
+      </section>
     </div>
   );
 }
 
-function Row({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+function KV({ k, v, mono }: { k: string; v: React.ReactNode; mono?: boolean }) {
   return (
-    <>
-      <dt className="text-zinc-500">{k}</dt>
-      <dd className={`text-right text-zinc-200 ${mono ? "mono text-xs" : ""}`}>{v}</dd>
-    </>
+    <div className="flex min-h-8 min-w-0 items-center justify-between gap-4 border-b border-rule">
+      <dt className="label shrink-0 text-fg-3">{k}</dt>
+      <dd className={cn("min-w-0 truncate text-right text-fg", mono ? "mono text-[11px]" : "text-[13px]")} title={typeof v === "string" ? v : undefined}>
+        {v}
+      </dd>
+    </div>
   );
 }

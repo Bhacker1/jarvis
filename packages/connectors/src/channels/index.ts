@@ -21,6 +21,16 @@ export { DiscordChannel, normalizeDiscordMessage, discordSenderId } from "./disc
 export type { DiscordMessageLike } from "./discord";
 export { SlackChannel, normalizeSlackEvent, parseSlackThreadKey, slackChannelRequirements } from "./slack";
 export type { SlackEventLike } from "./slack";
-export { IMessageChannel, buildIMessageSendScript, normalizeHandle, imessageRequirements, IMESSAGE_POLL_MS, IMESSAGE_LAST_ROWID_KEY } from "./imessage";
+export { IMessageChannel, imessageRequirements, memorySeenStore, IMESSAGE_POLL_MS, IMESSAGE_LAST_ROWID_KEY, IMESSAGE_INBOUND_KEY, IMESSAGE_POLL_BATCH, IMESSAGE_HOOK_MAX_ATTEMPTS } from "./imessage";
+export type { IMessageChannelOptions, IMessageRawInboundHook, IMessageSeenStore, IMessageSendFn } from "./imessage";
+// iMessage transport (shared by the channel, the send_imessage tool and the daemon).
+export { normalizeHandle, tryNormalizeHandle, isShortCode, handleKey, handleKind, sameHandle, isChatGuid } from "../_util/imessage-handle";
+export type { HandleKind } from "../_util/imessage-handle";
+export { sendIMessage, confirmSent, buildIMessageSendScript, buildSentRowsSql, MESSAGES_RUNNING_SCRIPT } from "../_util/imessage-send";
+export type { SendIMessageOptions, SendIMessageResult, IMessageService, IMessageServicePref, IMessageSendStatus, OsaRunner, ConfirmResult } from "../_util/imessage-send";
+export { readThread, findThreadChats, isGroupStyle } from "../_util/imessage-thread";
+export type { ThreadMessage, ReadThreadOptions } from "../_util/imessage-thread";
+export { snapshotReader, inboundKind, CHAT_STYLE_GROUP, CHAT_DB_PATH } from "../_util/comms-chatdb";
+export type { ChatDbReader, IMessageRaw, InboundKind } from "../_util/comms-chatdb";
 export { SmsChannel, SMS_MAX_LEN } from "./sms";
 export { MacosNotifyChannel, notificationParts, buildNotificationScript, speakableText } from "./macos-notify";

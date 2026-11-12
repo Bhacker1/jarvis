@@ -20,10 +20,10 @@ function renderBlock(b: Block, key: number): React.ReactNode {
     case "heading": {
       const cls =
         b.level <= 1
-          ? "text-lg font-semibold text-white"
+          ? "text-lg font-semibold text-fg"
           : b.level === 2
-            ? "text-base font-semibold text-white"
-            : "text-sm font-semibold text-zinc-100";
+            ? "text-base font-semibold text-fg"
+            : "text-sm font-semibold text-fg";
       const Tag = (`h${Math.min(6, b.level + 2)}` as unknown) as "h3";
       return (
         <Tag key={key} className={cn("mt-3 mb-1 first:mt-0", cls)}>
@@ -35,9 +35,9 @@ function renderBlock(b: Block, key: number): React.ReactNode {
       return (
         <pre
           key={key}
-          className="mono my-2 max-w-full overflow-x-auto rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-[12px] leading-relaxed text-zinc-200"
+          className="mono my-2 max-w-full overflow-x-auto border border-rule bg-bg px-3 py-2 text-[13px] leading-relaxed text-fg"
         >
-          {b.lang && <span className="mb-1 block text-[10px] uppercase tracking-wider text-zinc-500">{b.lang}</span>}
+          {b.lang && <span className="mb-1 block label text-fg-3">{b.lang}</span>}
           <code>{b.text}</code>
         </pre>
       );
@@ -59,12 +59,12 @@ function renderBlock(b: Block, key: number): React.ReactNode {
     }
     case "quote":
       return (
-        <blockquote key={key} className="my-2 border-l-2 border-indigo-400/50 pl-3 text-zinc-300">
+        <blockquote key={key} className="my-2 border-l-2 border-rule-strong pl-3 text-fg-2">
           {b.children.map((c, i) => renderBlock(c, i))}
         </blockquote>
       );
     case "hr":
-      return <hr key={key} className="my-3 border-white/10" />;
+      return <hr key={key} className="my-3 border-rule" />;
     default:
       return null;
   }
@@ -79,13 +79,13 @@ export function renderInline(nodes: Inline[]): React.ReactNode {
         return <br key={i} />;
       case "code":
         return (
-          <code key={i} className="mono rounded bg-white/10 px-1 py-0.5 text-[0.85em] text-indigo-100">
+          <code key={i} className="mono bg-bg-1 px-1 py-0.5 text-[0.85em] text-fg">
             {n.text}
           </code>
         );
       case "strong":
         return (
-          <strong key={i} className="font-semibold text-white">
+          <strong key={i} className="font-semibold text-fg">
             {renderInline(n.children)}
           </strong>
         );
@@ -93,7 +93,7 @@ export function renderInline(nodes: Inline[]): React.ReactNode {
         return <em key={i}>{renderInline(n.children)}</em>;
       case "del":
         return (
-          <del key={i} className="text-zinc-400">
+          <del key={i} className="text-fg-2">
             {renderInline(n.children)}
           </del>
         );
@@ -105,7 +105,7 @@ export function renderInline(nodes: Inline[]): React.ReactNode {
             href={n.href}
             target={external ? "_blank" : undefined}
             rel={external ? "noreferrer noopener" : undefined}
-            className="text-indigo-300 underline decoration-indigo-400/40 underline-offset-2 hover:text-indigo-200"
+            className="text-fg underline underline-offset-2 hover:text-fg"
           >
             {renderInline(n.children)}
           </a>

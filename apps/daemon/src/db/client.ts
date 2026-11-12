@@ -186,6 +186,92 @@ export function ensureSchema() {
   `);
   ensureMk2Schema();
   ensureMk2Columns();
+  ensureIMessageSchema();
+}
+
+/**
+ * iMessage flagship tables (apps/daemon/src/imessage/store.ts owns the repo
+ * functions). Raw DDL like the Mark II tables; idempotent on every boot.
+ *   imessage_contacts — per-person policy, keyed by the normalised handle
+ *   imessage_log      — every drafted / sent / ignored message (rate limits read it)
+ *   imessage_seen     — chat.db ROWIDs already handled (exactly-once over restarts)
+ *   imessage_model_calls — one row per responder model call (hourly caps)
+ */
+export function ensureIMessageSchema() {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS imessage_contacts (
+      handle_norm TEXT PRIMARY KEY,
+      display_name TEXT,
+      contact_ref TEXT,
+      policy TEXT NOT NULL DEFAULT 'ignore' CHECK (policy IN ('auto','draft','ignore')),
+      voice TEXT NOT NULL DEFAULT 'owner' CHECK (voice IN ('owner','jarvis')),
+      allow_group INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,
+      style_overrides TEXT,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS imessage_log (
+      id TEXT PRIMARY KEY,
+      direction TEXT NOT NULL CHECK (direction IN ('in','out')),
+      handle_norm TEXT NOT NULL,
+      chat_guid TEXT,
+      text TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('drafted','pending','sent','failed','delivered','denied','cancelled','ignored','sending','unconfirmed')),
+      voice TEXT,
+      approval_id TEXT,
+      chat_rowid INTEGER,
+      reason TEXT,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS imessage_log_handle_at_idx ON imessage_log(handle_norm, at);
+    CREATE INDEX IF NOT EXISTS imessage_log_at_idx ON imessage_log(at);
+    CREATE INDEX IF NOT EXISTS imessage_log_approval_idx ON imessage_log(approval_id);
+
+    CREATE TABLE IF NOT EXISTS imessage_model_calls (
+      at INTEGER NOT NULL,
+      handle_norm TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS imessage_model_calls_at_idx ON imessage_model_calls(at);
+
+    CREATE TABLE IF NOT EXISTS imessage_seen (
+      rowid INTEGER PRIMARY KEY,
+      seen_at INTEGER NOT NULL
+    );
+  `);
+  // Added after the first release: when a pending auto-send fires (epoch ms).
+  const logCols = sqlite.query("PRAGMA table_info(imessage_log)").all() as { name: string }[];
+  if (!logCols.some((c) => c.name === "due_at")) sqlite.exec("ALTER TABLE imessage_log ADD COLUMN due_at INTEGER");
+  // Added later: statuses 'sending' / 'unconfirmed' (crash-safe sends). SQLite cannot
+  // alter a CHECK constraint, so an older table is rebuilt once.
+  const ddl = (sqlite.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'imessage_log'").get() as { sql?: string } | null)?.sql ?? "";
+  if (ddl && !ddl.includes("'unconfirmed'")) {
+    sqlite.exec(`
+      BEGIN;
+      ALTER TABLE imessage_log RENAME TO imessage_log_old;
+      CREATE TABLE imessage_log (
+        id TEXT PRIMARY KEY,
+        direction TEXT NOT NULL CHECK (direction IN ('in','out')),
+        handle_norm TEXT NOT NULL,
+        chat_guid TEXT,
+        text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL CHECK (status IN ('drafted','pending','sent','failed','delivered','denied','cancelled','ignored','sending','unconfirmed')),
+        voice TEXT,
+        approval_id TEXT,
+        chat_rowid INTEGER,
+        reason TEXT,
+        at INTEGER NOT NULL,
+        due_at INTEGER
+      );
+      INSERT INTO imessage_log (id, direction, handle_norm, chat_guid, text, status, voice, approval_id, chat_rowid, reason, at, due_at)
+        SELECT id, direction, handle_norm, chat_guid, text, status, voice, approval_id, chat_rowid, reason, at, due_at FROM imessage_log_old;
+      DROP TABLE imessage_log_old;
+      CREATE INDEX IF NOT EXISTS imessage_log_handle_at_idx ON imessage_log(handle_norm, at);
+      CREATE INDEX IF NOT EXISTS imessage_log_at_idx ON imessage_log(at);
+      CREATE INDEX IF NOT EXISTS imessage_log_approval_idx ON imessage_log(approval_id);
+      COMMIT;
+    `);
+  }
 }
 
 /**

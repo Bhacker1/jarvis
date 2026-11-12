@@ -2,6 +2,7 @@
 // plus the two agent keys it reads. Every read is guarded so a corrupt or
 // legacy value of the wrong type falls back instead of throwing.
 import {
+  DEFAULT_FAST_MODEL,
   MEMORY_LAST_EXTRACTED_SETTING,
   MEMORY_NEW_SINCE_PROFILE_SETTING,
   MEMORY_PROFILE_GENERATED_BY_SETTING,
@@ -12,9 +13,8 @@ import {
 import * as repo from "../db/repo";
 import { hostLog } from "../core/host";
 
-/** Mirrors MK2_SETTING_DEFAULTS["agent.fastModel"] without importing the settings route
- *  (that module pulls in the secrets store, which writes a key file at import time). */
-export const DEFAULT_FAST_MODEL = "claude-haiku-4-5";
+/** Same value as MK2_SETTING_DEFAULTS["agent.fastModel"]; both come from @jarvis/shared models.ts. */
+export { DEFAULT_FAST_MODEL };
 /** Hard cap on the appended profile notes (oldest lines are dropped first). */
 export const PROFILE_NOTES_MAX_CHARS = 4000;
 

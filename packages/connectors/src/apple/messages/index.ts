@@ -6,7 +6,8 @@ import { join } from "node:path";
 import type { Connector, ConnectorStatus, SelfTestResult } from "@jarvis/core";
 import { runCmd, which } from "../../_util/sys-exec";
 import { buildRecentMessagesSql, normaliseMessageRow, renderMessages, type MessageRow } from "../../_util/sys-messages-db";
-import { asString, runOsa } from "../../_util/sys-osa";
+import { sendIMessage } from "../../_util/imessage-send";
+import { tryNormalizeHandle } from "../../_util/imessage-handle";
 import { appleAppStatus, automationRequirement, IS_MAC } from "../../_util/sys-apple";
 import { defineTool, errorResult, jsonResult, textResult } from "../../_util/sys-result";
 
@@ -66,36 +67,6 @@ export async function queryChatDb(sql: string, opts: { dbPath?: string; timeoutM
   }
 }
 
-export function buildSendScript(to: string, text: string, service: "auto" | "iMessage" | "SMS"): string {
-  const svc = service === "SMS" ? `first service whose service type = SMS` : service === "iMessage" ? `first service whose service type = iMessage` : null;
-  if (svc) {
-    return `tell application "Messages"
-  set theService to ${svc}
-  set theBuddy to participant ${asString(to)} of theService
-  send ${asString(text)} to theBuddy
-  return "sent"
-end tell`;
-  }
-  // auto: prefer iMessage, fall back to SMS if the participant cannot be resolved.
-  return `tell application "Messages"
-  try
-    set theService to first service whose service type = iMessage
-    set theBuddy to participant ${asString(to)} of theService
-    send ${asString(text)} to theBuddy
-    return "sent via iMessage"
-  on error errMsg number errNum
-    try
-      set theService to first service whose service type = SMS
-      set theBuddy to participant ${asString(to)} of theService
-      send ${asString(text)} to theBuddy
-      return "sent via SMS"
-    on error errMsg2 number errNum2
-      error "iMessage: " & errMsg & " / SMS: " & errMsg2 number errNum
-    end try
-  end try
-end tell`;
-}
-
 export const messagesConnector: Connector = {
   id: "messages",
   name: "Messages",
@@ -139,11 +110,17 @@ export const messagesConnector: Connector = {
       async run(ctx, input) {
         const to = input.to.trim();
         if (!/^(\+?[\d\s().-]{7,20}|[^\s@]+@[^\s@]+\.[^\s@]+)$/.test(to)) return errorResult(`"${to}" is not a phone number or email address. Resolve the contact first with contacts_search.`);
-        const normalised = to.includes("@") ? to : to.replace(/[\s().-]/g, "");
+        const normalised = tryNormalizeHandle(to);
+        if (!normalised) return errorResult(`"${to}" is not a phone number or email address. Resolve the contact first with contacts_search.`);
+        // Global iMessage kill switch (imessage.enabled, default off): nothing leaves via Messages while it is off.
+        if (ctx.getSetting<unknown>("imessage.enabled", false) !== true) return errorResult("iMessage is turned off (kill switch imessage.enabled = false). Ask the owner to enable it in Control Center → Messages.");
         ctx.log("info", "send_imessage", { to: normalised.replace(/.(?=.{4})/g, "•"), chars: input.text.length });
-        const r = await runOsa(buildSendScript(normalised, input.text, input.service), { app: "Messages", timeoutMs: 30_000, signal: ctx.signal });
+        const service = input.service === "SMS" ? "sms" : input.service === "iMessage" ? "imessage" : "auto";
+        const r = await sendIMessage(normalised, input.text, { service, signal: ctx.signal, dbPath: CHAT_DB });
         if (!r.ok) return errorResult(`Could not send to ${normalised}: ${r.error}`);
-        return textResult(`Message to ${normalised} ${r.output || "sent"}.`, `iMessage → ${normalised}`);
+        const how = r.service === "sms" ? "SMS" : "iMessage";
+        const state = r.status === "delivered" ? "delivered" : r.status === "sent" ? "sent (delivery not yet reported)" : "handed to Messages (could not confirm in chat.db)";
+        return textResult(`Message to ${normalised} ${state} via ${how}${r.retriedViaSms ? " after iMessage failed" : ""}.`, `${how} → ${normalised}`);
       },
     }),
     defineTool({

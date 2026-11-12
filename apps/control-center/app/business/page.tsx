@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Plus, Mail, Trash2, Pencil, Check, X, Sparkles } from "lucide-react";
+import { Plus, Mail, Trash2, Pencil, Check, X } from "lucide-react";
 import { DEAL_STAGES, type Contact, type Deal, type DealStage, type GoogleStatus } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { Card, PageTitle, Button, Input, Textarea, Select, Label, Empty } from "@/components/ui";
+import { PageTitle, Empty } from "@/components/ui";
+import { Button, Field, Input, Textarea, Select, Label } from "@/components/primitives";
 
 const STAGE_LABEL: Record<DealStage, string> = {
   lead: "Lead",
@@ -12,6 +13,26 @@ const STAGE_LABEL: Record<DealStage, string> = {
   won: "Won",
   lost: "Lost",
 };
+
+function FailBox({ children }: { children: React.ReactNode }) {
+  return (
+    <div role="alert" className="flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
+      <span className="label shrink-0 text-signal">[FAILED]</span>
+      <span className="min-w-0 break-words">{children}</span>
+    </div>
+  );
+}
+
+function SectionHead({ id, children, action }: { id: string; children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-rule pb-2">
+      <Label as="h2" id={id} className="flex items-center gap-2 text-fg-2">
+        {children}
+      </Label>
+      {action}
+    </div>
+  );
+}
 
 export default function BusinessPage() {
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -26,10 +47,10 @@ export default function BusinessPage() {
   useEffect(() => load(), []);
 
   return (
-    <div className="mx-auto max-w-5xl">
+    <div className="mx-auto max-w-5xl min-w-0">
       <PageTitle title="Business" subtitle="CRM, pipeline, and client outreach." />
       <Pipeline deals={deals} onChange={load} />
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <div className="mt-10 grid min-w-0 gap-10 lg:grid-cols-2">
         <Contacts contacts={contacts} onChange={load} />
         <EmailComposer google={google} contacts={contacts} />
       </div>
@@ -57,45 +78,87 @@ function Pipeline({ deals, onChange }: { deals: Deal[]; onChange: () => void }) 
     }
   }
 
+  const ordered = DEAL_STAGES.flatMap((stage) => deals.filter((d) => d.stage === stage));
+
   return (
-    <Card>
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">Pipeline</h2>
-        <div className="flex gap-2">
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New deal…" className="h-8 w-44" />
-          <Button size="sm" onClick={add} disabled={busy}>
-            <Plus size={14} />
-          </Button>
+    <section aria-labelledby="pipeline-heading" className="min-w-0">
+      <SectionHead
+        id="pipeline-heading"
+        action={
+          <form
+            className="flex min-w-0 gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              add();
+            }}
+          >
+            <label htmlFor="new-deal" className="sr-only">
+              New deal title
+            </label>
+            <Input id="new-deal" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New deal…" className="w-44" />
+            <Button
+              type="submit"
+              variant="primary"
+              iconOnly
+              aria-label="Add deal"
+              disabled={busy}
+              icon={<Plus size={16} strokeWidth={1.5} aria-hidden />}
+            />
+          </form>
+        }
+      >
+        Pipeline
+      </SectionHead>
+      {err && (
+        <div className="mb-3">
+          <FailBox>{err}</FailBox>
         </div>
-      </div>
-      {err && <div className="mb-2 rounded-lg bg-red-500/10 px-3 py-1.5 text-xs text-red-300">{err}</div>}
-      <div className="flex gap-3 overflow-x-auto pb-2">
-        {DEAL_STAGES.map((stage) => {
-          const items = deals.filter((d) => d.stage === stage);
-          return (
-            <div key={stage} className="min-w-[150px] flex-1">
-              <div className="mb-2 flex items-center justify-between text-xs text-zinc-400">
-                <span>{STAGE_LABEL[stage]}</span>
-                <span className="text-zinc-600">{items.length}</span>
-              </div>
-              <div className="flex flex-col gap-2">
-                {items.map((d) => (
-                  <div key={d.id} className="rounded-xl border border-white/10 bg-black/20 p-2.5">
-                    <div className="flex items-start justify-between gap-1">
-                      <div className="text-sm text-zinc-100">{d.title}</div>
-                      <button
-                        onClick={() => api.deleteDeal(d.id).then(onChange).catch(() => {})}
-                        className="shrink-0 text-zinc-600 hover:text-red-400"
-                        title="Delete deal"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                    {d.contactName && <div className="text-[11px] text-zinc-500">{d.contactName}</div>}
+      )}
+
+      {/* stage counts */}
+      <dl className="mb-4 grid min-w-0 grid-cols-5 border border-rule">
+        {DEAL_STAGES.map((stage) => (
+          <div key={stage} className="min-w-0 border-r border-rule px-3 py-2 last:border-r-0">
+            <dt className="label truncate text-fg-3">{STAGE_LABEL[stage]}</dt>
+            <dd className="mono text-[20px] leading-[1.35] text-fg">{deals.filter((d) => d.stage === stage).length}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {ordered.length === 0 ? (
+        <Empty>No deals yet.</Empty>
+      ) : (
+        <div className="min-w-0 overflow-x-auto">
+          <table className="w-full min-w-[520px] table-fixed border-collapse text-[13px]">
+            <colgroup>
+              <col />
+              <col style={{ width: "28%" }} />
+              <col style={{ width: "140px" }} />
+              <col style={{ width: "40px" }} />
+            </colgroup>
+            <thead>
+              <tr className="border-b border-rule-strong">
+                <th scope="col" className="label h-8 px-3 text-left font-normal text-fg-3">Deal</th>
+                <th scope="col" className="label h-8 px-3 text-left font-normal text-fg-3">Contact</th>
+                <th scope="col" className="label h-8 px-3 text-left font-normal text-fg-3">Stage</th>
+                <th scope="col" className="label h-8 px-1 text-left font-normal text-fg-3">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {ordered.map((d) => (
+                <tr key={d.id} className="h-10 border-b border-rule transition-state hover:bg-bg-1">
+                  <td className="truncate px-3 text-fg" title={d.title}>
+                    {d.title}
+                  </td>
+                  <td className="truncate px-3 text-fg-2">{d.contactName ?? "—"}</td>
+                  <td className="px-3">
                     <Select
+                      aria-label={`Stage for ${d.title}`}
                       value={d.stage}
                       onChange={(e) => api.updateDeal(d.id, { stage: e.target.value }).then(onChange).catch(() => {})}
-                      className="mt-2 h-7 py-0 text-xs"
+                      className="h-7"
                     >
                       {DEAL_STAGES.map((s) => (
                         <option key={s} value={s}>
@@ -103,14 +166,25 @@ function Pipeline({ deals, onChange }: { deals: Deal[]; onChange: () => void }) 
                         </option>
                       ))}
                     </Select>
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </Card>
+                  </td>
+                  <td className="px-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      aria-label={`Delete deal ${d.title}`}
+                      title="Delete deal"
+                      icon={<Trash2 size={14} strokeWidth={1.5} aria-hidden />}
+                      onClick={() => api.deleteDeal(d.id).then(onChange).catch(() => {})}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -135,29 +209,35 @@ function Contacts({ contacts, onChange }: { contacts: Contact[]; onChange: () =>
   }
 
   return (
-    <Card>
-      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">Contacts</h2>
-      <div className="mb-2 grid grid-cols-3 gap-2">
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" />
-        <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" />
-        <div className="flex gap-2">
-          <Input value={company} onChange={(e) => setCompany(e.target.value)} placeholder="Company" />
-          <Button size="sm" onClick={add}>
-            <Plus size={14} />
-          </Button>
+    <section aria-labelledby="contacts-heading" className="min-w-0">
+      <SectionHead id="contacts-heading">Contacts</SectionHead>
+      <form
+        className="mb-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]"
+        onSubmit={(e) => {
+          e.preventDefault();
+          add();
+        }}
+      >
+        <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" />
+        <Input aria-label="Email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" />
+        <Input aria-label="Company" value={company} onChange={(e) => setCompany(e.target.value)} placeholder="Company" />
+        <Button type="submit" variant="secondary" iconOnly aria-label="Add contact" icon={<Plus size={16} strokeWidth={1.5} aria-hidden />} />
+      </form>
+      {err && (
+        <div className="mb-3">
+          <FailBox>{err}</FailBox>
         </div>
-      </div>
-      {err && <div className="mb-2 rounded-lg bg-red-500/10 px-3 py-1.5 text-xs text-red-300">{err}</div>}
+      )}
       {contacts.length === 0 ? (
         <Empty>No contacts yet.</Empty>
       ) : (
-        <div className="flex flex-col gap-1.5">
+        <ul className="min-w-0 border-t border-rule">
           {contacts.map((c) => (
             <ContactRow key={c.id} c={c} onChange={onChange} />
           ))}
-        </div>
+        </ul>
       )}
-    </Card>
+    </section>
   );
 }
 
@@ -175,42 +255,56 @@ function ContactRow({ c, onChange }: { c: Contact; onChange: () => void }) {
 
   if (editing) {
     return (
-      <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-black/30 p-2">
-        <Input value={name} onChange={(e) => setName(e.target.value)} className="h-7 py-0 text-xs" />
-        <Input value={email} onChange={(e) => setEmail(e.target.value)} className="h-7 py-0 text-xs" />
+      <li className="grid min-w-0 grid-cols-1 gap-1.5 border-b border-rule bg-bg-1 px-3 py-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+        <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} className="h-7" />
+        <Input aria-label="Email" value={email} onChange={(e) => setEmail(e.target.value)} className="h-7" />
+        <Input aria-label="Company" value={company} onChange={(e) => setCompany(e.target.value)} className="h-7" />
         <div className="flex gap-1">
-          <Input value={company} onChange={(e) => setCompany(e.target.value)} className="h-7 py-0 text-xs" />
-          <button onClick={save} className="text-emerald-400 hover:text-emerald-300" title="Save">
-            <Check size={15} />
-          </button>
-          <button onClick={() => setEditing(false)} className="text-zinc-500 hover:text-zinc-300" title="Cancel">
-            <X size={15} />
-          </button>
+          <Button variant="primary" size="sm" iconOnly aria-label="Save contact" title="Save" onClick={save} icon={<Check size={14} strokeWidth={1.5} aria-hidden />} />
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            aria-label="Cancel editing"
+            title="Cancel"
+            onClick={() => setEditing(false)}
+            icon={<X size={14} strokeWidth={1.5} aria-hidden />}
+          />
         </div>
-      </div>
+      </li>
     );
   }
 
   return (
-    <div className="flex items-center justify-between rounded-lg bg-black/20 px-3 py-2 text-sm">
-      <div className="min-w-0 truncate">
-        <span className="text-zinc-100">{c.name}</span>
-        {c.company && <span className="ml-2 text-xs text-zinc-500">{c.company}</span>}
-        {c.email && <span className="ml-2 text-xs text-zinc-600">{c.email}</span>}
+    <li className="flex min-h-10 min-w-0 items-center justify-between gap-3 border-b border-rule px-3 py-1.5 transition-state hover:bg-bg-1">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px] text-fg">
+          {c.name}
+          {c.company && <span className="ml-2 text-fg-2">{c.company}</span>}
+        </div>
+        {c.email && <div className="mono truncate text-[11px] text-fg-3">{c.email}</div>}
       </div>
-      <div className="flex shrink-0 gap-2">
-        <button onClick={() => setEditing(true)} className="text-zinc-600 hover:text-zinc-300" title="Edit">
-          <Pencil size={14} />
-        </button>
-        <button
-          onClick={() => api.deleteContact(c.id).then(onChange).catch(() => {})}
-          className="text-zinc-600 hover:text-red-400"
+      <div className="flex shrink-0 gap-1">
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`Edit ${c.name}`}
+          title="Edit"
+          onClick={() => setEditing(true)}
+          icon={<Pencil size={14} strokeWidth={1.5} aria-hidden />}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`Delete ${c.name}`}
           title="Delete"
-        >
-          <Trash2 size={14} />
-        </button>
+          onClick={() => api.deleteContact(c.id).then(onChange).catch(() => {})}
+          icon={<Trash2 size={14} strokeWidth={1.5} aria-hidden />}
+        />
       </div>
-    </div>
+    </li>
   );
 }
 
@@ -218,53 +312,72 @@ function EmailComposer({ google, contacts }: { google: GoogleStatus | null; cont
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
-  const [msg, setMsg] = useState("");
+  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function draft() {
     setBusy(true);
-    setMsg("");
+    setMsg(null);
     try {
       const r = await api.draftEmail(to, subject, body);
-      setMsg(`✅ Draft created in Gmail (id ${r.draftId.slice(0, 10)}…). Review & send from Gmail.`);
+      setMsg({ ok: true, text: `Draft created in Gmail (id ${r.draftId.slice(0, 10)}…). Review & send from Gmail.` });
     } catch (e) {
-      setMsg(`⚠️ ${(e as Error).message}`);
+      setMsg({ ok: false, text: (e as Error).message });
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Card>
-      <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-        <Mail size={15} /> Draft email
-      </h2>
+    <section aria-labelledby="email-heading" className="min-w-0">
+      <SectionHead id="email-heading">
+        <Mail size={14} strokeWidth={1.5} aria-hidden /> Draft email
+      </SectionHead>
       {!google?.connected && (
-        <div className="mb-3 flex items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-          <Sparkles size={13} /> Connect Google in Settings to create Gmail drafts.
+        <div className="mb-3 border-l-2 border-signal bg-bg-1 px-3 py-2 text-[13px] text-fg">
+          <span className="label mr-2 text-signal">[NEEDS SETUP]</span>
+          Connect Google in Settings to create Gmail drafts.
         </div>
       )}
-      <div className="flex flex-col gap-2">
-        <div>
-          <Label>To</Label>
-          <Input value={to} onChange={(e) => setTo(e.target.value)} placeholder="client@example.com" list="contacts" />
-          <datalist id="contacts">
-            {contacts
-              .filter((c) => c.email)
-              .map((c) => (
-                <option key={c.id} value={c.email!}>
-                  {c.name}
-                </option>
-              ))}
-          </datalist>
-        </div>
-        <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" />
-        <Textarea rows={4} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message…" />
-        <Button onClick={draft} disabled={busy || !to || !subject || !body}>
+      <form
+        className="flex min-w-0 flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          draft();
+        }}
+      >
+        <Field label="To">
+          {(f) => (
+            <>
+              <Input {...f} value={to} onChange={(e) => setTo(e.target.value)} placeholder="client@example.com" list="contacts" />
+              <datalist id="contacts">
+                {contacts
+                  .filter((c) => c.email)
+                  .map((c) => (
+                    <option key={c.id} value={c.email!}>
+                      {c.name}
+                    </option>
+                  ))}
+              </datalist>
+            </>
+          )}
+        </Field>
+        <Field label="Subject">{(f) => <Input {...f} value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" />}</Field>
+        <Field label="Message">
+          {(f) => <Textarea {...f} rows={4} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message…" />}
+        </Field>
+        <Button type="submit" variant="primary" disabled={busy || !to || !subject || !body}>
           Create draft
         </Button>
-        {msg && <div className="text-xs text-zinc-400">{msg}</div>}
-      </div>
-    </Card>
+        {msg &&
+          (msg.ok ? (
+            <div role="status" className="mono text-[11px] text-fg-2">
+              <span className="text-fg">[OK]</span> {msg.text}
+            </div>
+          ) : (
+            <FailBox>{msg.text}</FailBox>
+          ))}
+      </form>
+    </section>
   );
 }

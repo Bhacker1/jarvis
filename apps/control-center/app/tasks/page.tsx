@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { Plus, Check, Trash2, Pencil } from "lucide-react";
 import type { Task } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { Card, PageTitle, Button, Input, Empty } from "@/components/ui";
+import { PageTitle, Empty } from "@/components/ui";
+import { Button, Input, Label, Row, cn } from "@/components/primitives";
 
 export default function TasksPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -45,35 +46,43 @@ export default function TasksPage() {
   const done = tasks.filter((t) => t.status === "done");
 
   return (
-    <div className="mx-auto max-w-2xl">
+    <div className="mx-auto max-w-2xl min-w-0">
       <PageTitle title="Tasks" subtitle="Your daily command list. JARVIS can add tasks from chat and jobs." />
 
-      <form onSubmit={add} className="mb-2 flex gap-2">
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Add a task…" />
-        <Button type="submit">
-          <Plus size={16} />
-        </Button>
+      <form onSubmit={add} className="mb-4 flex min-w-0 gap-2">
+        <label htmlFor="new-task" className="sr-only">
+          New task
+        </label>
+        <Input id="new-task" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Add a task…" />
+        <Button type="submit" variant="primary" iconOnly aria-label="Add task" icon={<Plus size={16} strokeWidth={1.5} aria-hidden />} />
       </form>
-      {err && <div className="mb-4 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
+      {err && (
+        <div role="alert" className="mb-4 flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
+          <span className="label shrink-0 text-signal">[FAILED]</span>
+          <span className="min-w-0 break-words">{err}</span>
+        </div>
+      )}
 
       {open.length === 0 && done.length === 0 && <Empty>No tasks yet.</Empty>}
 
-      <div className="flex flex-col gap-2">
-        {open.map((t) => (
-          <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} onDelete={() => remove(t)} onRename={(v) => rename(t, v)} />
-        ))}
-      </div>
+      {open.length > 0 && (
+        <ul className="border-t border-rule">
+          {open.map((t) => (
+            <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} onDelete={() => remove(t)} onRename={(v) => rename(t, v)} />
+          ))}
+        </ul>
+      )}
 
       {done.length > 0 && (
         <>
-          <div className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-zinc-500">
-            Done ({done.length})
-          </div>
-          <div className="flex flex-col gap-2 opacity-60">
+          <Label as="h2" className="mb-2 mt-8 text-fg-3">
+            Done <span className="num">({done.length})</span>
+          </Label>
+          <ul className="border-t border-rule">
             {done.map((t) => (
               <TaskRow key={t.id} t={t} onToggle={() => toggle(t)} onDelete={() => remove(t)} onRename={(v) => rename(t, v)} />
             ))}
-          </div>
+          </ul>
         </>
       )}
     </div>
@@ -96,19 +105,25 @@ function TaskRow({
   const [draft, setDraft] = useState(t.title);
 
   return (
-    <Card className="flex items-center gap-3 p-3.5">
+    <Row as="li" className="gap-3">
       <button
+        type="button"
+        role="checkbox"
+        aria-checked={done}
+        aria-label={done ? `Mark "${t.title}" as not done` : `Mark "${t.title}" as done`}
         onClick={onToggle}
-        className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border transition ${
-          done ? "border-emerald-400 bg-emerald-500/80" : "border-white/20 hover:border-white/40"
-        }`}
+        className={cn(
+          "grid h-4 w-4 shrink-0 place-items-center border transition-state",
+          done ? "border-fg bg-fg text-bg" : "border-rule-strong hover:border-fg-3",
+        )}
       >
-        {done && <Check size={13} className="text-white" />}
+        {done && <Check size={12} strokeWidth={2} aria-hidden />}
       </button>
 
       {editing ? (
         <Input
           autoFocus
+          aria-label="Task title"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => {
@@ -125,27 +140,37 @@ function TaskRow({
               setDraft(t.title);
             }
           }}
-          className="h-7 py-0 text-sm"
+          className="h-7 flex-1"
         />
       ) : (
-        <span className={`flex-1 text-sm ${done ? "text-zinc-500 line-through" : "text-zinc-100"}`}>{t.title}</span>
+        <span className={cn("min-w-0 flex-1 break-words py-2 text-[13px]", done ? "text-fg-3 line-through" : "text-fg")}>
+          {t.title}
+        </span>
       )}
 
       {!editing && (
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
+          iconOnly
+          aria-label={`Edit "${t.title}"`}
+          title="Edit"
+          icon={<Pencil size={14} strokeWidth={1.5} aria-hidden />}
           onClick={() => {
             setDraft(t.title);
             setEditing(true);
           }}
-          className="text-zinc-600 hover:text-zinc-300"
-          title="Edit"
-        >
-          <Pencil size={14} />
-        </button>
+        />
       )}
-      <button onClick={onDelete} className="text-zinc-600 hover:text-red-400" title="Delete">
-        <Trash2 size={14} />
-      </button>
-    </Card>
+      <Button
+        variant="ghost"
+        size="sm"
+        iconOnly
+        aria-label={`Delete "${t.title}"`}
+        title="Delete"
+        icon={<Trash2 size={14} strokeWidth={1.5} aria-hidden />}
+        onClick={onDelete}
+      />
+    </Row>
   );
 }

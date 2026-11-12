@@ -1,10 +1,11 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Upload, Sparkles, HeartPulse, Activity } from "lucide-react";
+import { Upload, Sparkles } from "lucide-react";
 import { HEALTH_CHANNEL, type HealthSummary, type HealthSeries } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useChannelEvents } from "@/lib/ws";
-import { Card, PageTitle, Button, Empty, Spinner } from "@/components/ui";
+import { PageTitle, Empty } from "@/components/ui";
+import { Button, Label, Spinner } from "@/components/primitives";
 
 export default function HealthPage() {
   const [summary, setSummary] = useState<HealthSummary | null>(null);
@@ -12,6 +13,7 @@ export default function HealthPage() {
   const [uploading, setUploading] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [insights, setInsights] = useState("");
+  const [insightsErr, setInsightsErr] = useState<string | null>(null);
   const [loadingInsights, setLoadingInsights] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const handled = useRef(0);
@@ -59,11 +61,12 @@ export default function HealthPage() {
   async function getInsights() {
     setLoadingInsights(true);
     setInsights("");
+    setInsightsErr(null);
     try {
       const r = await api.healthInsights();
       setInsights(r.text);
     } catch (e) {
-      setInsights(`⚠️ ${(e as Error).message}`);
+      setInsightsErr((e as Error).message);
     } finally {
       setLoadingInsights(false);
     }
@@ -72,7 +75,7 @@ export default function HealthPage() {
   const hasData = summary?.hasData;
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="mx-auto max-w-4xl min-w-0">
       <PageTitle
         title="Health & Sleep"
         subtitle={
@@ -83,100 +86,130 @@ export default function HealthPage() {
       />
 
       {/* Upload */}
-      <Card className="mb-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm text-zinc-300">
-            <div className="font-medium text-white">Import Apple Health</div>
-            <div className="text-xs text-zinc-500">
-              iPhone → Health app → your profile → Export All Health Data → drop the <code>export.zip</code> here.
-            </div>
+      <section aria-labelledby="health-import" className="mb-8 border-y border-rule py-3">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <Label as="h2" id="health-import" className="text-fg">
+              Import Apple Health
+            </Label>
+            <p className="mt-1 text-[13px] text-fg-2">
+              iPhone → Health app → your profile → Export All Health Data → drop the <code className="mono text-fg">export.zip</code> here.
+            </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
             {uploading && (
-              <span className="flex items-center gap-2 text-xs text-zinc-400">
-                <Spinner /> parsing… {progress.toLocaleString()} records
+              <span role="status" className="label flex items-center gap-2 text-signal">
+                <Spinner label="Parsing" /> PARSING <span className="num">{progress.toLocaleString()}</span> RECORDS
               </span>
             )}
-            {uploadErr && !uploading && <span className="text-xs text-red-300">{uploadErr}</span>}
-            <input ref={fileRef} type="file" accept=".zip" hidden onChange={onFile} />
-            <Button onClick={() => fileRef.current?.click()} disabled={uploading}>
-              <Upload size={15} className="mr-1.5 inline" /> Upload export.zip
+            <label htmlFor="health-file" className="sr-only">
+              Apple Health export.zip
+            </label>
+            <input id="health-file" ref={fileRef} type="file" accept=".zip" hidden onChange={onFile} />
+            <Button
+              variant="primary"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              icon={<Upload size={16} strokeWidth={1.5} aria-hidden />}
+            >
+              Upload export.zip
             </Button>
           </div>
         </div>
-      </Card>
+        {uploadErr && !uploading && (
+          <div role="alert" className="mt-3 flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
+            <span className="label shrink-0 text-signal">[FAILED]</span>
+            <span className="min-w-0 break-words">{uploadErr}</span>
+          </div>
+        )}
+      </section>
 
       {!hasData ? (
         <Empty>No health data yet. Upload your Apple Health export to see trends.</Empty>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2">
-            {summary!.series.map((s) => (
-              <MetricCard key={s.metric} s={s} />
-            ))}
-          </div>
+          <section aria-label="Metrics" className="min-w-0 overflow-x-auto">
+            <table className="w-full min-w-[560px] border-collapse text-[13px]">
+              <thead>
+                <tr className="border-b border-rule-strong">
+                  <th scope="col" className="label h-8 px-3 text-left font-normal text-fg-3">Metric</th>
+                  <th scope="col" className="label h-8 px-3 text-right font-normal text-fg-3">Latest</th>
+                  <th scope="col" className="label h-8 px-3 text-right font-normal text-fg-3">30d avg</th>
+                  <th scope="col" className="label h-8 px-3 text-right font-normal text-fg-3">Days</th>
+                  <th scope="col" className="label h-8 px-3 text-right font-normal text-fg-3">Trend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary!.series.map((s) => (
+                  <MetricRow key={s.metric} s={s} />
+                ))}
+              </tbody>
+            </table>
+          </section>
 
-          <Card className="mt-6">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Sparkles size={16} className="text-indigo-300" /> AI recommendations
-              </h2>
-              <Button variant="ghost" size="sm" onClick={getInsights} disabled={loadingInsights}>
-                {loadingInsights ? <Spinner /> : "Generate"}
+          <section aria-labelledby="health-ai" className="mt-8">
+            <div className="mb-3 flex min-w-0 items-center justify-between gap-3 border-b border-rule pb-2">
+              <Label as="h2" id="health-ai" className="flex items-center gap-2 text-fg-2">
+                <Sparkles size={16} strokeWidth={1.5} aria-hidden /> AI recommendations
+              </Label>
+              <Button variant="secondary" size="sm" onClick={getInsights} disabled={loadingInsights}>
+                {loadingInsights ? <Spinner label="Generating" /> : "Generate"}
               </Button>
             </div>
-            {insights ? (
-              <div className="whitespace-pre-wrap text-sm text-zinc-200">{insights}</div>
+            {insightsErr ? (
+              <div role="alert" className="flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
+                <span className="label shrink-0 text-signal">[FAILED]</span>
+                <span className="min-w-0 break-words">{insightsErr}</span>
+              </div>
+            ) : insights ? (
+              <div className="whitespace-pre-wrap break-words text-[15px] leading-[1.5] text-fg">{insights}</div>
             ) : (
-              <p className="text-sm text-zinc-500">
+              <p className="text-[13px] text-fg-3">
                 Generate personalized recommendations from your last 30 days — or just ask JARVIS in chat.
               </p>
             )}
-          </Card>
+          </section>
         </>
       )}
     </div>
   );
 }
 
-function MetricCard({ s }: { s: HealthSeries }) {
+function MetricRow({ s }: { s: HealthSeries }) {
   const fmt = (v: number | null | undefined) =>
     v == null ? "—" : s.metric === "HKQuantityTypeIdentifierStepCount" ? Math.round(v).toLocaleString() : v.toFixed(1);
-  const icon = /HeartRate|HRV|SDNN/.test(s.metric) ? HeartPulse : Activity;
-  const Icon = icon;
   return (
-    <Card>
-      <div className="mb-2 flex items-center justify-between">
-        <span className="flex items-center gap-2 text-sm text-zinc-300">
-          <Icon size={15} className="text-rose-300" /> {s.label}
-        </span>
-        <span className="text-xs text-zinc-500">{s.unit}</span>
-      </div>
-      <div className="flex items-end justify-between">
-        <div>
-          <div className="text-2xl font-semibold text-white">{fmt(s.latest)}</div>
-          <div className="text-xs text-zinc-500">avg {fmt(s.average)} · {s.points.length}d</div>
-        </div>
-        <Sparkline points={s.points.map((p) => p.value)} />
-      </div>
-    </Card>
+    <tr className="border-b border-rule">
+      <th scope="row" className="min-w-0 px-3 py-2 text-left font-normal">
+        <div className="truncate text-fg">{s.label}</div>
+        <div className="label text-fg-3">{s.unit}</div>
+      </th>
+      <td className="mono px-3 py-2 text-right text-[15px] text-fg">{fmt(s.latest)}</td>
+      <td className="mono px-3 py-2 text-right text-fg-2">{fmt(s.average)}</td>
+      <td className="mono px-3 py-2 text-right text-fg-2">{s.points.length}</td>
+      <td className="px-3 py-2 text-right">
+        <Sparkline points={s.points.map((p) => p.value)} label={`${s.label} trend, ${s.points.length} days`} />
+      </td>
+    </tr>
   );
 }
 
-function Sparkline({ points }: { points: number[] }) {
-  if (points.length < 2) return <div className="h-10 w-32" />;
+/** fg-3 line; the latest value is the single signal-highlighted point. */
+function Sparkline({ points, label }: { points: number[]; label: string }) {
+  if (points.length < 2) return <div className="ml-auto h-8 w-32" aria-hidden />;
   const w = 128;
-  const h = 40;
+  const h = 32;
   const min = Math.min(...points);
   const max = Math.max(...points);
   const range = max - min || 1;
   const step = w / (points.length - 1);
-  const d = points
-    .map((v, i) => `${i === 0 ? "M" : "L"} ${(i * step).toFixed(1)} ${(h - ((v - min) / range) * h).toFixed(1)}`)
-    .join(" ");
+  const y = (v: number) => h - ((v - min) / range) * h;
+  const d = points.map((v, i) => `${i === 0 ? "M" : "L"} ${(i * step).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
+  const last = points[points.length - 1];
   return (
-    <svg width={w} height={h} className="overflow-visible">
-      <path d={d} fill="none" stroke="#818cf8" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+    <svg width={w} height={h} role="img" aria-label={label} className="ml-auto inline-block overflow-visible align-middle">
+      <path d={d} fill="none" stroke="var(--fg-3)" strokeWidth={1.5} strokeLinejoin="miter" strokeLinecap="square" />
+      <rect x={w - 2.5} y={y(last) - 2.5} width={5} height={5} fill="var(--signal)" />
     </svg>
   );
 }

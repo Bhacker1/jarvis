@@ -138,3 +138,94 @@ describe("ui-auth: Funnel ingress guard", () => {
     expect(r.ok).toBe(false);
   });
 });
+
+// --- protocol-run token scope -----------------------------------------------------------
+import { sign } from "../internal-token";
+import { checkProtocolScope, isTailnetUserAllowed, setProtocolRunStatusLookup } from "../ui-auth";
+
+describe("ui-auth: protocol-run tokens are scoped", () => {
+  const scoped = new Hono();
+  scoped.use("/api/*", uiAuth);
+  scoped.use("/ws", uiAuth);
+  scoped.post("/api/tools/call", (c) => c.json({ ok: true }));
+  scoped.put("/api/tools/:name/policy", (c) => c.json({ ok: true }));
+  scoped.post("/api/approvals/:id/resolve", (c) => c.json({ ok: true }));
+  scoped.put("/api/settings", (c) => c.json({ ok: true }));
+  scoped.get("/api/approvals", (c) => c.json({ ok: true }));
+  scoped.get("/ws", (c) => c.text("ws"));
+  const statuses = new Map<string, string>([["run-live", "running"], ["run-done", "succeeded"]]);
+  setProtocolRunStatusLookup((id) => statuses.get(id) ?? null);
+  const call = (path: string, method: string, headers: Record<string, string>) =>
+    scoped.request(path, { method, headers: { host: "127.0.0.1:4321", "content-type": "application/json", ...headers }, ...(method === "GET" ? {} : { body: "{}" }) });
+  const run = (id: string) => ({ [INTERNAL_HEADER]: sign(id) });
+
+  test("run token: 403 on approval resolve, tool policy change and settings", async () => {
+    expect((await call("/api/approvals/AB12/resolve", "POST", run("run-live"))).status).toBe(403);
+    expect((await call("/api/tools/run_command/policy", "PUT", run("run-live"))).status).toBe(403);
+    expect((await call("/api/settings", "PUT", run("run-live"))).status).toBe(403);
+    expect((await call("/ws", "GET", run("run-live"))).status).toBe(403);
+  });
+
+  test("run token: tools/call only while running; read-only GETs allowed", async () => {
+    expect((await call("/api/tools/call", "POST", run("run-live"))).status).toBe(200);
+    expect((await call("/api/approvals", "GET", run("run-live"))).status).toBe(200);
+    statuses.set("run-live", "succeeded");
+    try {
+      expect((await call("/api/tools/call", "POST", run("run-live"))).status).toBe(403);
+    } finally {
+      statuses.set("run-live", "running");
+    }
+    expect((await call("/api/tools/call", "POST", run("run-done"))).status).toBe(403);
+    expect((await call("/api/tools/call", "POST", run("run-unknown"))).status).toBe(403);
+  });
+
+  test("no lookup registered → tools/call fails closed", () => {
+    setProtocolRunStatusLookup(null);
+    try {
+      expect(checkProtocolScope("POST", "/api/tools/call", "run-live").ok).toBe(false);
+      expect(checkProtocolScope("GET", "/api/tools", "run-live").ok).toBe(true);
+    } finally {
+      setProtocolRunStatusLookup((id) => statuses.get(id) ?? null);
+    }
+  });
+
+  test("boot token and UI cookie are unaffected", async () => {
+    const cookie = `${UI_COOKIE}=${getUiToken()}`;
+    const owners: Record<string, string>[] = [{ [INTERNAL_HEADER]: getInternalToken() }, { cookie, origin: "http://127.0.0.1:4321" }];
+    for (const h of owners) {
+      expect((await call("/api/approvals/AB12/resolve", "POST", h)).status).toBe(200);
+      expect((await call("/api/tools/run_command/policy", "PUT", h)).status).toBe(200);
+      expect((await call("/api/tools/call", "POST", h)).status).toBe(200);
+    }
+  });
+});
+
+describe("ui-auth: JARVIS_ALLOWED_TAILNET_USERS", () => {
+  const TS_HOST = "mac.tailnet.ts.net";
+  const cookie = `${UI_COOKIE}=${getUiToken()}`;
+  test("isTailnetUserAllowed: unset allows all; set allows listed (case-insensitive) and header-less", () => {
+    delete process.env.JARVIS_ALLOWED_TAILNET_USERS;
+    expect(isTailnetUserAllowed("anyone@example.com")).toBe(true);
+    process.env.JARVIS_ALLOWED_TAILNET_USERS = "beni@example.com, Other@Example.com";
+    try {
+      expect(isTailnetUserAllowed("beni@example.com")).toBe(true);
+      expect(isTailnetUserAllowed("other@example.com")).toBe(true);
+      expect(isTailnetUserAllowed("mallory@example.com")).toBe(false);
+      expect(isTailnetUserAllowed(undefined)).toBe(true);
+    } finally {
+      delete process.env.JARVIS_ALLOWED_TAILNET_USERS;
+    }
+  });
+
+  test("/api refuses a tailnet login outside the list even with the cookie", async () => {
+    process.env.JARVIS_ALLOWED_TAILNET_USERS = "beni@example.com";
+    try {
+      expect((await req({ cookie, host: TS_HOST, [TAILSCALE_USER_HEADER]: "mallory@example.com" })).status).toBe(403);
+      expect((await req({ cookie, host: TS_HOST, [TAILSCALE_USER_HEADER]: "beni@example.com" })).status).toBe(200);
+      expect((await req({ cookie })).status).toBe(200); // plain localhost
+    } finally {
+      delete process.env.JARVIS_ALLOWED_TAILNET_USERS;
+    }
+    expect((await req({ cookie, host: TS_HOST, [TAILSCALE_USER_HEADER]: "mallory@example.com" })).status).toBe(200);
+  });
+});

@@ -3,7 +3,7 @@
 // normalising model-friendly aliases); run progress on WS global `protocol_run`.
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { InstallCapabilityRequest, ProtocolPolicy, ProtocolRunStatus, ProtocolStatus, type Protocol } from "@jarvis/shared";
+import { InstallCapabilityRequest, ProtocolPolicy, ProtocolRunStatus, ProtocolStatus, UpdateProtocolBody, type Protocol } from "@jarvis/shared";
 import * as mk2 from "../../db/repo-mk2";
 import { hostLog } from "../../core/host";
 import { hub } from "../ws";
@@ -47,17 +47,8 @@ const CreateBody = z
   })
   .strict();
 
-const PatchBody = z
-  .object({
-    name: z.string().min(1).max(120).optional(),
-    goal: z.string().max(2000).optional(),
-    kind: z.enum(["toolchain", "script"]).optional(),
-    definition: z.unknown().optional(),
-    trigger: z.unknown().optional(),
-    policy: ProtocolPolicy.optional(),
-    report: z.boolean().optional(),
-  })
-  .strict();
+/** Shared with clients (@jarvis/shared UpdateProtocolBody) so the PATCH type matches what is accepted. */
+const PatchBody = UpdateProtocolBody;
 
 const StatusBody = z.object({ status: ProtocolStatus }).strict();
 const RunBody = z.object({ event: z.record(z.unknown()).optional(), wait: z.boolean().optional() }).strict();

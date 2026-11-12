@@ -44,8 +44,9 @@ import * as connectorsMod from "../connectors";
 import * as channelsMod from "../channels";
 import * as memoryMod from "../memory";
 import { PersistedApprovalBroker } from "./approvals";
-import { createExecutor, describePolicy, type ExecuteToolFn, type ExecuteToolResult } from "./executor";
+import { createExecutor, describePolicy, gatedOverride, type ExecuteToolFn, type ExecuteToolResult } from "./executor";
 import { formatMinutes, parseChannelCommand } from "./commands";
+import { agentPendingApprovals } from "./approval-context";
 import { SeqCounter, PERSISTED_EVENT_TYPES, toJobEvent } from "./stream";
 
 export { PersistedApprovalBroker } from "./approvals";
@@ -95,6 +96,11 @@ function policyOverride(toolName: string): PolicyDecision | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** policyOverride as the executor / turn loop apply it (self-gated tools ask inside the tool). */
+function runtimePolicyOverride(toolName: string): PolicyDecision | undefined {
+  return gatedOverride(toolName, policyOverride(toolName));
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +362,7 @@ function getExecutor(): ExecuteToolFn {
     executor = createExecutor({
       registry: getToolRegistry,
       approvals: getApprovalBroker(),
-      getOverride: policyOverride,
+      getOverride: runtimePolicyOverride,
       getShellAllowlist: () => setting("shell.allow"),
       isConnectorTrusted,
       approvalTimeoutMs,
@@ -607,7 +613,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       profileSummary: mem.profileSummary,
       memories: mem.memories,
       activeProtocols: safeList(() => mk2.listActiveProtocols()).map((pr) => ({ id: pr.id, name: pr.name, trigger: describeTrigger(pr.trigger) })),
-      pendingApprovals: pending.map((a) => ({ code: a.code, effect: a.effect })),
+      pendingApprovals: agentPendingApprovals(pending),
       ...(extraParts.length ? { extra: extraParts.join("\n\n") } : {}),
     };
 
@@ -619,7 +625,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       input: opts.input ?? null,
       tools: registryForTurn(toolFilter),
       policy: {
-        overrides: new Proxy({} as Record<string, PolicyDecision | undefined>, { get: (_t, k) => (typeof k === "string" ? policyOverride(k) : undefined) }),
+        overrides: new Proxy({} as Record<string, PolicyDecision | undefined>, { get: (_t, k) => (typeof k === "string" ? runtimePolicyOverride(k) : undefined) }),
         shellAllowlist: setting("shell.allow"),
         isConnectorTrusted,
         approvalTimeoutMs: approvalTimeoutMs(),
@@ -669,7 +675,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
           input: opts.input ?? null,
           tools: registryForTurn(toolFilter),
           policy: {
-            overrides: new Proxy({} as Record<string, PolicyDecision | undefined>, { get: (_t, k) => (typeof k === "string" ? policyOverride(k) : undefined) }),
+            overrides: new Proxy({} as Record<string, PolicyDecision | undefined>, { get: (_t, k) => (typeof k === "string" ? runtimePolicyOverride(k) : undefined) }),
             shellAllowlist: setting("shell.allow"),
             isConnectorTrusted,
             approvalTimeoutMs: approvalTimeoutMs(),
@@ -699,6 +705,9 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       }
     }
     const result2 = finalResult;
+    if (result2.status === "failed") {
+      hostLog(SCOPE, "error", `turn ${result2.turnId} failed`, { error: result2.error ?? "unknown error", conversationId, provider: usedProvider.id });
+    }
 
     // Persist the transcript (model/provider stamped) and tell listeners.
     const toPersist: StoredMessage[] = result2.messagesToPersist.map((m) => ({
@@ -963,6 +972,10 @@ export async function startAgent(): Promise<void> {
   rebuildProvider();
   setToolExecutor((name, input, ctx) => executeTool(name, input, ctx.actor, ctx.channel, { signal: ctx.signal }));
   setProviderInfoGetter(() => getProviderInfo());
+  // iMessage: register the text_contact tool (trusted, daemon-owned).
+  void import("../imessage")
+    .then((m) => (connectorsMod as AnyModule).registerRuntimeConnector && (connectorsMod.registerRuntimeConnector as (c: unknown, o: { trusted: boolean }) => Promise<unknown>)(m.imessageConnector, { trusted: true }))
+    .catch((e) => hostLog(SCOPE, "warn", "imessage connector not registered", { error: e }));
 }
 
 export async function stopAgent(): Promise<void> {

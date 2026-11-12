@@ -77,6 +77,8 @@ without the `Tailscale-User-Login` header `tailscale serve` adds to tailnet traf
 arriving from the public internet via Funnel — unless the path is under `/hooks/*` (Twilio voice/SMS,
 future Telegram webhook; each validates its own signature). Never funnel the root. Twilio's
 `publicBaseUrl` is `https://jarvis-hub.<tailnet>.ts.net`.
+To limit the UI to specific tailnet users, set `JARVIS_ALLOWED_TAILNET_USERS=you@example.com,other@example.com`:
+any other `Tailscale-User-Login` gets 403 and no UI cookie (unset = every tailnet user; localhost is unaffected).
 
 Without Tailscale (not recommended): keep `JARVIS_HOST=0.0.0.0`, set `JARVIS_ALLOWED_HOSTS=jarvis.example.com`,
 put Caddy in front for TLS, and firewall 4321 to Caddy only. The host/origin/cookie guard still applies.

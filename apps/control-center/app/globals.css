@@ -1,63 +1,189 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   JARVIS Mark II — brutalist tokens (single source of truth).
+   Dark only. One hue: --signal. Flat surfaces, square corners, 1px rules.
+   ========================================================================== */
+
 :root {
   color-scheme: dark;
+  --bg: #0a0a0a;
+  --bg-1: #141414; /* raised rows / hover */
+  --rule: #262626; /* decorative lines */
+  --rule-strong: #3a3a3a; /* control borders */
+  --fg: #ededed;
+  --fg-2: #a3a3a3;
+  --fg-3: #8a8a8a; /* smallest allowed text colour */
+  --signal: #ff5a1f; /* ACTING, WAITING FOR APPROVAL, focus, primary action */
+  --on-signal: #0a0a0a;
+  --dur: 120ms;
+  --nav-w: 56px;
+  --trace-w: 360px;
+  --header-h: 40px;
+}
+
+@theme inline {
+  /* colours -> bg-bg, text-fg-2, border-rule, bg-signal, text-on-signal ... */
+  --color-bg: var(--bg);
+  --color-bg-1: var(--bg-1);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-signal: var(--signal);
+  --color-on-signal: var(--on-signal);
+
+  /* type families (next/font/local variables set on <html>) */
+  --font-sans: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
+
+  /* type scale 11/13/15/20/28/40 — named steps plus the stock names remapped
+     so pages that still use text-xs/sm/base/... land on the scale. */
+  --text-label: 11px;
+  --text-label--line-height: 1.5;
+  --text-ui: 13px;
+  --text-ui--line-height: 1.35;
+  --text-body: 15px;
+  --text-body--line-height: 1.35;
+  --text-h3: 20px;
+  --text-h3--line-height: 1.35;
+  --text-h2: 28px;
+  --text-h2--line-height: 1.2;
+  --text-h1: 40px;
+  --text-h1--line-height: 1.1;
+  --text-xs: 11px;
+  --text-xs--line-height: 1.5;
+  --text-sm: 13px;
+  --text-sm--line-height: 1.35;
+  --text-base: 15px;
+  --text-base--line-height: 1.35;
+  --text-lg: 15px;
+  --text-lg--line-height: 1.35;
+  --text-xl: 20px;
+  --text-xl--line-height: 1.35;
+  --text-2xl: 20px;
+  --text-2xl--line-height: 1.35;
+  --text-3xl: 28px;
+  --text-3xl--line-height: 1.2;
+  --text-4xl: 40px;
+  --text-4xl--line-height: 1.1;
+
+  --tracking-label: 0.06em;
+}
+
+/* Radius 0 and no blur: drop the stock scales so legacy utilities in
+   not-yet-restyled pages render square and sharp. (2px for inputs is applied
+   with an arbitrary value in the Field primitive.) */
+@theme {
+  --radius-*: initial;
+  --blur-*: initial;
 }
 
 html,
 body {
-  height: 100%;
+  min-height: 100%;
 }
 
 body {
-  background:
-    radial-gradient(1100px 700px at 85% -15%, #15213d 0%, rgba(11, 15, 23, 0) 55%),
-    radial-gradient(900px 600px at 0% 100%, #121a2e 0%, rgba(11, 15, 23, 0) 50%),
-    #0b0f17;
-  color: #e5e7eb;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.35;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-* {
-  -webkit-tap-highlight-color: transparent;
+::selection {
+  background: var(--signal);
+  color: var(--on-signal);
 }
 
-::selection {
-  background: #6366f1;
-  color: white;
+/* One focus treatment everywhere (unlayered, so it beats utilities). */
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2a3344;
-  border-radius: 8px;
+  background: var(--rule-strong);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a4658;
+  background: var(--fg-3);
 }
 
-.glass {
-  background: rgba(255, 255, 255, 0.035);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
+/* Monospace data: IDs, timestamps, labels, traces. */
 .mono {
-  font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Code", monospace;
+  font-family: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+@utility label {
+  font-family: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* State changes: 120ms linear. Layout never animates. */
+@utility transition-state {
+  transition-property: color, background-color, border-color, outline-color, opacity;
+  transition-duration: var(--dur);
+  transition-timing-function: linear;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.enter-fade {
+  animation: fadeIn var(--dur) linear;
 }
 
 @keyframes pulseDot {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.25; }
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
 }
 .pulse-dot {
-  animation: pulseDot 1.4s ease-in-out infinite;
+  animation: pulseDot 1.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur: 0ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* respect the iPhone notch in standalone PWA mode */

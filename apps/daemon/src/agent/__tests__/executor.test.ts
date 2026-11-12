@@ -11,7 +11,7 @@ import {
   type ToolContext,
   type TurnEvent,
 } from "@jarvis/core";
-import { createExecutor, describePolicy, overridesView } from "../executor";
+import { createExecutor, describePolicy, gatedOverride, overridesView } from "../executor";
 
 const actor: Actor = { kind: "user", via: "test" };
 
@@ -280,5 +280,40 @@ describe("policy helpers", () => {
     expect(mcp).toEqual({ override: null, policy: "auto", effectivePolicy: "ask" });
     const shell = describePolicy(registry.get("run_command")!, deps);
     expect(shell.policy).toBe("ask");
+  });
+});
+
+describe("self-gated tools (text_contact)", () => {
+  test("an ask override does not prompt in the executor: the tool files the one approval itself", async () => {
+    expect(gatedOverride("text_contact", "ask")).toBe("auto");
+    expect(gatedOverride("text_contact", "deny")).toBe("deny");
+    expect(gatedOverride("text_contact", undefined)).toBeUndefined();
+    expect(gatedOverride("send_note", "ask")).toBe("ask");
+    const calls: string[] = [];
+    const registry = new ToolRegistry();
+    registry.register({
+      name: "text_contact",
+      description: "self-gated",
+      inputSchema: z.object({ who: z.string() }),
+      risk: "write",
+      async run(_ctx, input: { who: string }) {
+        calls.push(input.who);
+        return { content: [{ type: "text", text: "awaiting approval" }] };
+      },
+    } as Tool);
+    const approvals = new InMemoryApprovalBroker({ defaultTimeoutMs: 1_000 });
+    const execute = createExecutor({
+      registry: () => registry,
+      approvals,
+      getOverride: (name) => gatedOverride(name, name === "text_contact" ? "ask" : undefined),
+      getShellAllowlist: () => [],
+      isConnectorTrusted: () => true,
+      approvalTimeoutMs: () => 1_000,
+      makeContext: fakeContext,
+    });
+    const r = await execute("text_contact", { who: "Pepper" }, actor);
+    expect(r.isError).toBeFalsy();
+    expect(calls).toEqual(["Pepper"]);
+    expect(approvals.listPending()).toEqual([]);
   });
 });

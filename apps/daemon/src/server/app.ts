@@ -10,7 +10,8 @@ import * as repo from "../db/repo";
 import * as orch from "../orchestrator";
 import { hub, type Conn } from "./ws";
 import { resolveStaticFile, mimeFor } from "./static";
-import { funnelIngressGuard, isAllowlistedOrigin, uiAuth, uiCookieHeader, UI_HEADER } from "../core/ui-auth";
+import * as mk2 from "../db/repo-mk2";
+import { checkTailnetUser, funnelIngressGuard, isAllowlistedOrigin, setProtocolRunStatusLookup, uiAuth, uiCookieHeader, UI_HEADER } from "../core/ui-auth";
 
 import systemRouter from "./routes/system";
 import projectsRouter from "./routes/projects";
@@ -37,6 +38,7 @@ import oauthRouter from "./routes/oauth";
 import voiceRouter from "./routes/voice";
 import callsRouter from "./routes/calls";
 import presenceRouter from "./routes/presence";
+import imessageRouter from "./routes/imessage";
 import nodesRouter, { nodeWsAuth, nodeWsEvents } from "./routes/nodes";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
@@ -57,6 +59,8 @@ app.use(
 );
 // Public (Funnel) ingress may only reach /hooks/*; everything else is tailnet/loopback only.
 app.use("*", funnelIngressGuard);
+// Protocol-run tokens may only call tools while their run is in flight (core/ui-auth.ts).
+setProtocolRunStatusLookup((runId) => mk2.getProtocolRun(runId)?.status ?? null);
 app.use("/api/*", uiAuth);
 app.use("/ws", uiAuth);
 app.get("/health", (c) => c.text("ok"));
@@ -87,6 +91,7 @@ app.route("/api/mcp", mcpRouter);
 app.route("/api/voice", voiceRouter);
 app.route("/api/calls", callsRouter);
 app.route("/api/presence", presenceRouter);
+app.route("/api/imessage", imessageRouter); // owner-only; protocol tokens 403 (docs/IMESSAGE.md)
 app.route("/api/nodes", nodesRouter); // hub ⇄ Mac node tokens + list (CLOUD-SPEC "Hub routes")
 app.route("/oauth", oauthRouter); // /oauth/spotify/callback etc. (google keeps its own router above)
 
@@ -154,6 +159,9 @@ app.get("/node/ws", nodeWsAuth, upgradeWebSocket(nodeWsEvents));
 const uiExists = fs.existsSync(UI_DIST);
 
 app.get("/*", async (c) => {
+  // JARVIS_ALLOWED_TAILNET_USERS: a tailnet login outside the list gets no UI (and no cookie).
+  const tailnet = checkTailnetUser(c);
+  if (!tailnet.ok) return c.json({ error: tailnet.error }, tailnet.status);
   if (!uiExists) {
     c.header("Set-Cookie", uiCookieHeader());
     return c.html(

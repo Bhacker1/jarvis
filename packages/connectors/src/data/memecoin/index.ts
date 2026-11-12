@@ -343,7 +343,7 @@ const sellTool: Tool<z.infer<typeof sellSchema>> = {
   },
 };
 
-const portfolioTool: Tool<z.infer<typeof z.ZodObject<Record<string, never>>>> = {
+const portfolioTool: Tool<Record<string, never>> = {
   name: "paper_portfolio",
   description: "The PAPER portfolio marked to current DexScreener prices: cash, open positions with unrealised P&L, closed history with realised P&L, win rate and total versus the virtual starting balance (default $1000). No real funds.",
   inputSchema: z.object({}),

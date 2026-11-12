@@ -1,6 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   Plug,
   Search,
@@ -18,7 +17,6 @@ import {
   HeartPulse,
   Briefcase,
   Layers,
-  Shield,
   FlaskConical,
   Save,
   Trash2,
@@ -31,17 +29,17 @@ import {
   Server,
   ExternalLink,
   Laptop,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import type { ConnectorInfoFull, ConnectorCategory, ConnectorRequirement, ChannelInfoFull, McpServerInfo, McpTestResult, SelfTestResult, PolicyDecision, NodeInfo, NodeTokenInfo, MintNodeTokenResponse } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
-import { Card, PageTitle, Button, Input, Label, Empty, cn } from "@/components/ui";
-import { Pill, StatePill, Drawer, ErrorBox, LoadingRows, SectionTitle, Toggle, AsyncButton, useAsync, useFlash, RiskBadge, Expandable, fmtMs, Segmented, CopyButton, Notice } from "@/components/mk2";
+import { Empty, cn } from "@/components/ui";
+import { StatePill, Drawer, ErrorBox, LoadingRows, SectionTitle, Toggle, AsyncButton, useAsync, useFlash, RiskBadge, Expandable, fmtMs, Segmented, CopyButton, Notice } from "@/components/mk2";
+import { Button, Input, Label, Row, Tag, Tabs } from "@/components/primitives";
 import { timeAgo } from "@/lib/format";
+import { SystemHeader, SystemPanel, ResultLine, Chip } from "@/app/system/SystemTabs";
 
-type Icon = React.ComponentType<{ size?: number; className?: string }>;
+type Icon = React.ComponentType<{ size?: number; strokeWidth?: number; className?: string; "aria-hidden"?: boolean }>;
 
 const CATEGORY_META: Record<ConnectorCategory, { label: string; icon: Icon }> = {
   system: { label: "System", icon: Cpu },
@@ -67,29 +65,27 @@ export default function ConnectorsPage() {
   const { flash, node: flashNode } = useFlash();
 
   return (
-    <div className="mx-auto max-w-6xl">
-      <PageTitle
-        title="Connectors"
-        subtitle="Everything JARVIS can reach: tools, channels, MCP servers and the Macs lending theirs."
-        action={<div className="flex items-center gap-2">{flashNode}</div>}
-      />
-      <div className="mb-5">
-        <Segmented<Section>
-          value={section}
-          onChange={setSection}
-          ariaLabel="Section"
-          options={[
-            { value: "connectors", label: "Connectors" },
-            { value: "channels", label: "Channels" },
-            { value: "mcp", label: "MCP servers" },
-            { value: "nodes", label: "Nodes" },
-          ]}
-        />
-      </div>
-      {section === "connectors" && <ConnectorsSection flash={flash} />}
-      {section === "channels" && <ChannelsSection flash={flash} />}
-      {section === "mcp" && <McpSection flash={flash} />}
-      {section === "nodes" && <NodesSection flash={flash} />}
+    <div className="mx-auto min-w-0 max-w-6xl">
+      <SystemHeader tab="connectors" onLocalChange={(t) => t === "connectors"} action={flashNode} />
+      <SystemPanel tab="connectors">
+        <div className="mb-4 min-w-0">
+          <Segmented<Section>
+            value={section}
+            onChange={setSection}
+            ariaLabel="Connector section"
+            options={[
+              { value: "connectors", label: "Connectors" },
+              { value: "channels", label: "Channels" },
+              { value: "mcp", label: "MCP servers" },
+              { value: "nodes", label: "Nodes" },
+            ]}
+          />
+        </div>
+        {section === "connectors" && <ConnectorsSection flash={flash} />}
+        {section === "channels" && <ChannelsSection flash={flash} />}
+        {section === "mcp" && <McpSection flash={flash} />}
+        {section === "nodes" && <NodesSection flash={flash} />}
+      </SystemPanel>
     </div>
   );
 }
@@ -150,22 +146,22 @@ function ConnectorsSection({ flash }: { flash: Flash }) {
   const open = openId ? connectors.find((c) => c.id === openId) ?? null : null;
 
   return (
-    <div>
-      <div className="mb-4 flex flex-col gap-3">
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search connectors or tools…" className="pl-9" aria-label="Search connectors" />
+    <div className="min-w-0">
+      <div className="mb-3 flex min-w-0 flex-col gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <span aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-fg-3">
+              <Search size={16} strokeWidth={1.5} aria-hidden />
+            </span>
+            <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search connectors or tools…" className="pl-8" aria-label="Search connectors or tools" />
           </div>
-          <span className="hidden text-xs text-zinc-500 sm:inline">
+          <span className="label num hidden shrink-0 text-fg-3 sm:inline">
             {readyTotal}/{connectors.length} ready
           </span>
-          <Button variant="ghost" size="sm" onClick={() => list.refresh()} title="Refresh">
-            <RefreshCw size={15} />
-          </Button>
+          <Button variant="ghost" iconOnly aria-label="Refresh connectors" title="Refresh" onClick={() => list.refresh()} icon={<RefreshCw size={16} strokeWidth={1.5} aria-hidden />} />
         </div>
-        <div className="-mx-4 overflow-x-auto px-4 md:mx-0 md:px-0">
-          <div className="flex w-max gap-1.5">
+        <div className="-mx-4 min-w-0 overflow-x-auto px-4 py-0.5 md:-mx-1 md:px-1">
+          <div role="group" aria-label="Filter by category" className="flex w-max border border-rule-strong">
             <CatTab active={cat === "all"} onClick={() => setCat("all")} label="All" count={connectors.length} ready={readyTotal} />
             {categories.map((c) => (
               <CatTab key={c.id} active={cat === c.id} onClick={() => setCat(c.id)} label={CATEGORY_META[c.id].label} icon={CATEGORY_META[c.id].icon} count={c.count} ready={c.ready} />
@@ -175,42 +171,44 @@ function ConnectorsSection({ flash }: { flash: Flash }) {
       </div>
 
       {list.error && (
-        <div className="mb-4">
+        <div className="mb-3">
           <ErrorBox onRetry={() => list.refresh(false)}>{list.error}</ErrorBox>
         </div>
       )}
 
       {list.loading && !list.data ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="h-36 animate-pulse rounded-2xl bg-white/5" />
-          ))}
-        </div>
+        <LoadingRows n={6} h="h-10" />
       ) : filtered.length === 0 ? (
         <Empty>{connectors.length === 0 ? "No connectors registered. Is the daemon running Mark II?" : "Nothing matches."}</Empty>
       ) : (
-        <motion.div layout className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <AnimatePresence initial={false}>
+        <div className="min-w-0 border-t border-rule-strong">
+          <div aria-hidden className="label flex h-8 min-w-0 items-center gap-3 border-b border-rule-strong px-3 text-fg-3">
+            <span className="w-4 shrink-0" />
+            <span className="min-w-0 flex-1">Connector</span>
+            <span className="hidden w-56 shrink-0 md:block">Tools</span>
+            <span className="w-28 shrink-0 sm:w-32">State</span>
+            <span className="w-10 shrink-0 text-right">Trust</span>
+          </div>
+          <ul aria-label="Connectors">
             {filtered.map((c) => (
-              <motion.div key={c.id} layout initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
-                <ConnectorCard
-                  c={c}
-                  onOpen={() => setOpenId(c.id)}
-                  onTrust={async (v) => {
-                    list.setData((prev) => (prev ? { connectors: prev.connectors.map((x) => (x.id === c.id ? { ...x, trusted: v } : x)) } : prev));
-                    try {
-                      const r = await api.trustConnector(c.id, v);
-                      list.setData((prev) => (prev ? { connectors: prev.connectors.map((x) => (x.id === c.id ? r : x)) } : prev));
-                    } catch (e) {
-                      list.setData((prev) => (prev ? { connectors: prev.connectors.map((x) => (x.id === c.id ? { ...x, trusted: !v } : x)) } : prev));
-                      flash((e as Error).message, "err");
-                    }
-                  }}
-                />
-              </motion.div>
+              <ConnectorRow
+                key={c.id}
+                c={c}
+                onOpen={() => setOpenId(c.id)}
+                onTrust={async (v) => {
+                  list.setData((prev) => (prev ? { connectors: prev.connectors.map((x) => (x.id === c.id ? { ...x, trusted: v } : x)) } : prev));
+                  try {
+                    const r = await api.trustConnector(c.id, v);
+                    list.setData((prev) => (prev ? { connectors: prev.connectors.map((x) => (x.id === c.id ? r : x)) } : prev));
+                  } catch (e) {
+                    list.setData((prev) => (prev ? { connectors: prev.connectors.map((x) => (x.id === c.id ? { ...x, trusted: !v } : x)) } : prev));
+                    flash((e as Error).message, "err");
+                  }
+                }}
+              />
             ))}
-          </AnimatePresence>
-        </motion.div>
+          </ul>
+        </div>
       )}
 
       <ConnectorDrawer
@@ -241,64 +239,70 @@ function detailOf(c: ConnectorInfoFull | ChannelInfoFull): string | undefined {
 function CatTab({ active, onClick, label, icon: Icon, count, ready }: { active: boolean; onClick: () => void; label: string; icon?: Icon; count: number; ready: number }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       aria-pressed={active}
       className={cn(
-        "flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs transition",
-        active ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-100" : "border-white/10 text-zinc-400 hover:bg-white/5 hover:text-zinc-200",
+        "label relative flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap border-r border-rule-strong px-2.5 transition-state last:border-r-0",
+        active ? "bg-bg-1 text-fg" : "text-fg-3 hover:bg-bg-1 hover:text-fg",
       )}
     >
-      {Icon && <Icon size={13} />}
+      {Icon && <Icon size={14} strokeWidth={1.5} aria-hidden />}
       {label}
-      <span className={cn("rounded-md px-1 text-[10px]", ready === count ? "bg-emerald-500/20 text-emerald-300" : "bg-white/5 text-zinc-500")}>
+      <span className={cn("num", ready === count ? "text-fg-2" : "text-fg-3")}>
         {ready}/{count}
       </span>
+      {active && <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-fg" />}
     </button>
   );
 }
 
-function ConnectorCard({ c, onOpen, onTrust }: { c: ConnectorInfoFull; onOpen: () => void; onTrust: (v: boolean) => void }) {
+/** One ruled row per connector: open (name/description/meta/state) + trust switch. */
+function ConnectorRow({ c, onOpen, onTrust }: { c: ConnectorInfoFull; onOpen: () => void; onTrust: (v: boolean) => void }) {
   const Icon = CATEGORY_META[c.category]?.icon ?? Plug;
   const state = stateOf(c);
   const detail = detailOf(c);
   const toolCount = c.toolCount ?? c.tools?.length ?? 0;
+  const via = nodeNameOf(c.id);
+  const meta = (
+    <>
+      <Tag tone="muted" bare>
+        {toolCount} tool{toolCount === 1 ? "" : "s"}
+      </Tag>
+      {c.eventSources?.length > 0 && (
+        <Tag tone="muted" bare>
+          {c.eventSources.filter((s) => s.running).length}/{c.eventSources.length} sources
+        </Tag>
+      )}
+      {c.host && <Tag bare>host</Tag>}
+      {via && <Tag bare>via {via}</Tag>}
+    </>
+  );
   return (
-    <Card className="flex h-full flex-col p-4 transition hover:border-white/20">
-      <button onClick={onOpen} className="flex flex-1 flex-col text-left">
-        <div className="flex items-start gap-3">
-          <div className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-xl", state === "ready" ? "bg-indigo-500/15 text-indigo-200" : "bg-white/5 text-zinc-400")}>
-            <Icon size={18} />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-medium text-zinc-100">{c.name}</span>
-            </div>
-            <div className="mt-0.5 line-clamp-2 text-xs text-zinc-400">{c.description}</div>
-          </div>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <StatePill state={state} detail={detail} />
-          <Pill tone="zinc">
-            {toolCount} tool{toolCount === 1 ? "" : "s"}
-          </Pill>
-          {c.eventSources?.length > 0 && <Pill tone="sky">{c.eventSources.filter((s) => s.running).length}/{c.eventSources.length} sources</Pill>}
-          {c.host && <Pill tone="violet">host</Pill>}
-          {nodeNameOf(c.id) && (
-            <Pill tone="sky">
-              <Laptop size={10} className="mr-1 inline" />
-              via {nodeNameOf(c.id)}
-            </Pill>
+    <Row as="li" fail={state === "error"} className="py-1">
+      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 self-stretch py-1 text-left">
+        <Icon size={16} strokeWidth={1.5} aria-hidden className={cn("shrink-0", state === "ready" ? "text-fg" : "text-fg-3")} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium text-fg">{c.name}</span>
+          <span className="block truncate text-[11px] text-fg-3" title={c.description}>
+            {c.description}
+          </span>
+          {detail && state !== "ready" && (
+            <span className="block truncate text-[11px] text-fg-2" title={detail}>
+              {detail}
+            </span>
           )}
-        </div>
-        {detail && state !== "ready" && <div className="mt-2 line-clamp-2 text-[11px] text-zinc-500">{detail}</div>}
-      </button>
-      <div className="mt-3 flex items-center justify-between border-t border-white/5 pt-2.5">
-        <span className="flex items-center gap-1.5 text-[11px] text-zinc-500">
-          <Shield size={12} /> Trusted
+          <span className="mt-0.5 flex min-w-0 flex-wrap gap-x-2 md:hidden">{meta}</span>
         </span>
+        <span className="hidden w-56 shrink-0 flex-wrap items-center gap-x-2 md:flex">{meta}</span>
+        <span className="flex w-28 shrink-0 sm:w-32">
+          <StatePill state={state} detail={detail} />
+        </span>
+      </button>
+      <span className="flex w-10 shrink-0 justify-end">
         <Toggle size="sm" checked={c.trusted} onChange={onTrust} label={`Trust ${c.name}`} />
-      </div>
-    </Card>
+      </span>
+    </Row>
   );
 }
 
@@ -315,38 +319,44 @@ function RequirementsForm({
 }) {
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
   const [replacing, setReplacing] = useState<Record<string, boolean>>({});
-  if (requirements.length === 0) return <p className="text-xs text-zinc-500">Nothing to configure.</p>;
+  const uid = useId();
+  if (requirements.length === 0) return <p className="text-[13px] text-fg-3">Nothing to configure.</p>;
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-w-0 flex-col">
       {requirements.map((r) => {
         const isSecret = r.kind === "secret";
         const configured = !!r.configured;
+        const statusKind = r.kind === "oauth" || r.kind === "permission" || r.kind === "binary";
         const editing = !isSecret || !configured || replacing[r.key];
+        const id = `${uid}-${r.key}`;
         return (
-          <div key={r.key}>
-            <div className="mb-1 flex items-center justify-between">
-              <Label>
+          <div key={r.key} className="flex min-w-0 flex-col gap-1.5 border-b border-rule py-3 first:pt-0">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <Label htmlFor={!statusKind && editing ? id : undefined} className="min-w-0 truncate text-fg">
                 {r.label}
-                {r.optional && <span className="ml-1 text-zinc-600">(optional)</span>}
+                {r.optional && <span className="ml-1 text-fg-3">(optional)</span>}
               </Label>
-              <span className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-zinc-600">
-                {isSecret && <KeyRound size={10} />}
+              <span className="label flex shrink-0 items-center gap-1 text-fg-3">
+                {isSecret && <KeyRound size={12} strokeWidth={1.5} aria-hidden />}
                 {r.kind}
               </span>
             </div>
-            {r.kind === "oauth" || r.kind === "permission" || r.kind === "binary" ? (
-              <div className={cn("rounded-xl border px-3 py-2 text-xs", configured ? "border-emerald-400/20 bg-emerald-500/5 text-emerald-200" : "border-white/10 bg-black/20 text-zinc-300")}>
-                {configured ? "Configured" : r.kind === "oauth" ? "Not connected" : r.kind === "permission" ? "Permission not granted" : "Not found"}
-                {r.help && <div className="mt-1 text-zinc-500">{r.help}</div>}
+            {statusKind ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                <Tag tone={configured ? "default" : "strong"}>
+                  {configured ? "Configured" : r.kind === "oauth" ? "Not connected" : r.kind === "permission" ? "Permission not granted" : "Not found"}
+                </Tag>
                 {r.kind === "oauth" && r.key.startsWith("google") && (
-                  <a href="/oauth/google/start" target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200">
-                    Connect Google <ExternalLink size={11} />
+                  <a href="/oauth/google/start" target="_blank" rel="noreferrer" className="label inline-flex items-center gap-1 text-fg underline underline-offset-2 transition-state hover:text-signal">
+                    Connect Google <ExternalLink size={12} strokeWidth={1.5} aria-hidden />
                   </a>
                 )}
+                {r.help && <p className="w-full text-[11px] text-fg-3">{r.help}</p>}
               </div>
             ) : editing ? (
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Input
+                  id={id}
                   type={isSecret && !reveal[r.key] ? "password" : "text"}
                   autoComplete="off"
                   value={values[r.key] ?? ""}
@@ -354,9 +364,14 @@ function RequirementsForm({
                   onChange={(e) => setValues({ ...values, [r.key]: e.target.value })}
                 />
                 {isSecret && (
-                  <button type="button" onClick={() => setReveal({ ...reveal, [r.key]: !reveal[r.key] })} className="text-zinc-500 hover:text-zinc-200" aria-label={reveal[r.key] ? "Hide" : "Show"}>
-                    {reveal[r.key] ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
+                  <Button
+                    variant="ghost"
+                    iconOnly
+                    aria-label={reveal[r.key] ? `Hide ${r.label}` : `Show ${r.label}`}
+                    aria-pressed={!!reveal[r.key]}
+                    onClick={() => setReveal({ ...reveal, [r.key]: !reveal[r.key] })}
+                    icon={reveal[r.key] ? <EyeOff size={16} strokeWidth={1.5} aria-hidden /> : <Eye size={16} strokeWidth={1.5} aria-hidden />}
+                  />
                 )}
                 {isSecret && configured && (
                   <Button
@@ -374,17 +389,20 @@ function RequirementsForm({
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-2">
-                <div className="mono flex-1 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm tracking-widest text-zinc-400">••••••••</div>
-                <Button variant="ghost" size="sm" onClick={() => setReplacing({ ...replacing, [r.key]: true })}>
+              <div className="flex min-w-0 items-center gap-2">
+                <div className="mono h-8 min-w-0 flex-1 truncate border border-rule px-2.5 leading-8 tracking-widest text-fg-3">
+                  <span aria-hidden>••••••••</span>
+                  <span className="sr-only">Stored value hidden</span>
+                </div>
+                <Button variant="secondary" size="sm" onClick={() => setReplacing({ ...replacing, [r.key]: true })}>
                   Replace
                 </Button>
-                <Button variant="ghost" size="sm" title="Clear the stored value" onClick={() => setValues({ ...values, [r.key]: "" })} className={values[r.key] === "" ? "text-red-300" : ""}>
+                <Button variant={values[r.key] === "" ? "danger" : "ghost"} size="sm" title="Clear the stored value" onClick={() => setValues({ ...values, [r.key]: "" })}>
                   {values[r.key] === "" ? "Will clear" : "Clear"}
                 </Button>
               </div>
             )}
-            {r.help && editing && <p className="mt-1 text-[11px] text-zinc-500">{r.help}</p>}
+            {r.help && editing && !statusKind && <p className="text-[11px] text-fg-3">{r.help}</p>}
           </div>
         );
       })}
@@ -471,111 +489,135 @@ function ConnectorDrawer({ c, onClose, onUpdated, flash }: { c: ConnectorInfoFul
       wide
       title={
         cur && (
-          <span className="flex items-center gap-2">
-            <Icon size={16} className="text-indigo-300" /> {cur.name}
+          <span className="flex min-w-0 items-center gap-2">
+            <Icon size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-fg-2" />
+            <span className="truncate">{cur.name}</span>
           </span>
         )
       }
       subtitle={
         cur && (
-          <span className="flex flex-wrap items-center gap-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <StatePill state={stateOf(cur)} />
-            <span className="mono">{cur.id}</span>
-            <span>{CATEGORY_META[cur.category]?.label}</span>
+            <span className="mono text-[11px] text-fg-3">{cur.id}</span>
+            <span className="label text-fg-3">{CATEGORY_META[cur.category]?.label}</span>
           </span>
         )
       }
       footer={
         cur && (
-          <div className="flex flex-wrap items-center gap-2">
-            {err && <span className="w-full truncate text-xs text-red-300">{err}</span>}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {err && (
+              <div className="w-full">
+                <ErrorBox>{err}</ErrorBox>
+              </div>
+            )}
             <AsyncButton onClick={save} disabled={!hasChanges} onError={setErr}>
-              <Save size={14} className="mr-1 inline" /> Save
+              <Save size={16} strokeWidth={1.5} aria-hidden /> Save
             </AsyncButton>
             <AsyncButton variant="ghost" onClick={runTest} onError={setErr}>
-              <FlaskConical size={14} className="mr-1 inline" /> Test
+              <FlaskConical size={16} strokeWidth={1.5} aria-hidden /> Test
             </AsyncButton>
             <AsyncButton variant="ghost" onClick={refresh} onError={setErr} title="Re-check status and re-register tools">
-              <RefreshCw size={14} />
+              <RefreshCw size={16} strokeWidth={1.5} aria-hidden /> Refresh
             </AsyncButton>
             {test && (
-              <span className={cn("ml-auto flex items-center gap-1 text-xs", test.ok ? "text-emerald-300" : "text-red-300")}>
-                {test.ok ? <Check size={13} /> : null}
+              <ResultLine ok={test.ok} className="w-full">
                 {test.detail}
                 {test.durationMs != null ? ` (${fmtMs(test.durationMs)})` : ""}
-              </span>
+              </ResultLine>
             )}
           </div>
         )
       }
     >
       {cur && (
-        <div className="flex flex-col gap-5">
-          <p className="text-sm text-zinc-300">{cur.description}</p>
+        <div className="flex min-w-0 flex-col gap-6">
+          <p className="text-[13px] text-fg-2">{cur.description}</p>
           {detailOf(cur) && (
-            <div className={cn("rounded-xl border px-3 py-2 text-xs", stateOf(cur) === "ready" ? "border-emerald-400/20 bg-emerald-500/5 text-emerald-200" : stateOf(cur) === "error" ? "border-red-400/20 bg-red-500/5 text-red-200" : "border-amber-400/20 bg-amber-500/5 text-amber-100")}>
+            <div
+              className={cn(
+                "min-w-0 break-words px-3 py-2 text-[13px]",
+                stateOf(cur) === "error" ? "border border-signal text-fg" : cn("border-l-2 bg-bg-1", stateOf(cur) === "ready" ? "border-rule-strong text-fg-2" : "border-fg text-fg"),
+              )}
+            >
+              {stateOf(cur) === "error" && <span className="label mr-2 text-signal">[FAILED]</span>}
               {detailOf(cur)}
-              {cur.missing && cur.missing.length > 0 && <div className="mt-1 text-zinc-400">Missing: {cur.missing.join(", ")}</div>}
+              {cur.missing && cur.missing.length > 0 && (
+                <div className="mt-1 text-fg-2">
+                  Missing: <span className="mono text-[11px]">{cur.missing.join(", ")}</span>
+                </div>
+              )}
             </div>
           )}
 
-          <section>
+          <section className="min-w-0">
             <SectionTitle>Setup</SectionTitle>
             <RequirementsForm requirements={cur.requirements} values={values} setValues={setValues} />
           </section>
 
           {cur.eventSources && cur.eventSources.length > 0 && (
-            <section>
+            <section className="min-w-0">
               <SectionTitle>Event sources</SectionTitle>
-              <div className="flex flex-col gap-1">
+              <ul className="min-w-0">
                 {cur.eventSources.map((s) => (
-                  <div key={s.id} className="flex items-center gap-2 rounded-lg bg-black/20 px-2.5 py-1.5 text-xs">
-                    <span className={cn("h-1.5 w-1.5 rounded-full", s.running ? "bg-emerald-400" : "bg-zinc-600")} />
-                    <span className="mono text-zinc-300">{s.id}</span>
-                    <span className="truncate text-zinc-500">{s.description}</span>
-                  </div>
+                  <li key={s.id} className="flex min-h-8 min-w-0 items-center gap-3 border-b border-rule text-[13px]">
+                    <Tag tone={s.running ? "strong" : "muted"} className="w-12">
+                      {s.running ? "on" : "off"}
+                    </Tag>
+                    <span className="mono shrink-0 text-[11px] text-fg">{s.id}</span>
+                    <span className="min-w-0 flex-1 truncate text-fg-3" title={s.description}>
+                      {s.description}
+                    </span>
+                  </li>
                 ))}
-              </div>
+              </ul>
             </section>
           )}
 
-          <section>
-            <SectionTitle
-              action={
-                <span className="text-[11px] text-zinc-500">
-                  {cur.trusted ? "trusted" : "untrusted"} · defaults: read/write auto, send/destructive/shell ask
-                </span>
-              }
-            >
-              Tools &amp; policy
-            </SectionTitle>
+          <section className="min-w-0">
+            <SectionTitle>Tools &amp; policy</SectionTitle>
+            <p className="-mt-1 mb-2 text-[11px] text-fg-3">
+              {cur.trusted ? "Trusted" : "Untrusted"} · defaults: read/write auto, send/destructive/shell ask
+            </p>
             {tools === undefined ? (
               <LoadingRows n={3} h="h-10" />
             ) : tools.length === 0 ? (
-              <p className="text-xs text-zinc-500">No tools registered{stateOf(cur) !== "ready" ? " — finish setup first." : "."}</p>
+              <p className="text-[13px] text-fg-3">No tools registered{stateOf(cur) !== "ready" ? " — finish setup first." : "."}</p>
             ) : (
-              <div className="overflow-hidden rounded-xl border border-white/10">
-                <table className="w-full text-xs">
-                  <thead className="bg-white/[0.03] text-left text-[10px] uppercase tracking-wider text-zinc-500">
-                    <tr>
-                      <th className="px-3 py-2">Tool</th>
-                      <th className="px-2 py-2">Risk</th>
-                      <th className="px-2 py-2 text-right">Policy</th>
+              <div className="min-w-0 overflow-x-auto">
+                <table className="w-full min-w-[480px] border-collapse text-[13px]">
+                  <caption className="sr-only">Tools and policy for {cur.name}</caption>
+                  <thead>
+                    <tr className="border-b border-rule-strong">
+                      <th scope="col" className="label h-8 px-2 text-left font-normal text-fg-3">
+                        Tool
+                      </th>
+                      <th scope="col" className="label h-8 w-28 px-2 text-left font-normal text-fg-3">
+                        Risk
+                      </th>
+                      <th scope="col" className="label h-8 w-44 px-2 text-right font-normal text-fg-3">
+                        Policy
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/5">
+                  <tbody>
                     {tools.map((t) => (
-                      <tr key={t.name} className="align-top">
-                        <td className="px-3 py-2">
-                          <div className="mono text-zinc-200">{t.name}</div>
-                          <div className="line-clamp-2 text-[11px] text-zinc-500">{t.description}</div>
-                          {t.hidden && <span className="text-[10px] text-zinc-600">hidden from agent</span>}
+                      <tr key={t.name} className="border-b border-rule align-top">
+                        <td className="min-w-0 px-2 py-2">
+                          <div className="mono break-all text-[11px] text-fg">{t.name}</div>
+                          <div className="line-clamp-2 text-[11px] text-fg-3">{t.description}</div>
+                          {t.hidden && (
+                            <Tag tone="muted" className="mt-0.5">
+                              hidden from agent
+                            </Tag>
+                          )}
                         </td>
                         <td className="px-2 py-2">
                           <RiskBadge risk={t.risk} />
                         </td>
                         <td className="px-2 py-2 text-right">
-                          <PolicyPicker value={t.policy} overridden={!!t.policyOverridden} onChange={(p) => setPolicy(t.name, p)} />
+                          <PolicyPicker name={t.name} value={t.policy} overridden={!!t.policyOverridden} onChange={(p) => setPolicy(t.name, p)} />
                         </td>
                       </tr>
                     ))}
@@ -590,29 +632,16 @@ function ConnectorDrawer({ c, onClose, onUpdated, flash }: { c: ConnectorInfoFul
   );
 }
 
-function PolicyPicker({ value, overridden, onChange }: { value: PolicyDecision; overridden: boolean; onChange: (p: PolicyDecision | null) => void }) {
+const POLICIES: PolicyDecision[] = ["auto", "ask", "deny"];
+
+/** auto / ask / deny segmented radio group (arrow keys move), plus a reset link when overridden. */
+function PolicyPicker({ name, value, overridden, onChange }: { name: string; value: PolicyDecision; overridden: boolean; onChange: (p: PolicyDecision | null) => void }) {
   return (
-    <div className="inline-flex flex-col items-end gap-0.5">
-      <div className="inline-flex rounded-lg border border-white/10 bg-black/20 p-0.5" role="radiogroup" aria-label="Policy">
-        {(["auto", "ask", "deny"] as PolicyDecision[]).map((p) => {
-          const active = value === p;
-          const tone = p === "auto" ? "text-emerald-300" : p === "deny" ? "text-red-300" : "text-amber-300";
-          return (
-            <button
-              key={p}
-              role="radio"
-              aria-checked={active}
-              onClick={() => onChange(p)}
-              className={cn("rounded-md px-2 py-0.5 text-[11px] transition", active ? cn("bg-white/10", tone) : "text-zinc-500 hover:text-zinc-300")}
-            >
-              {p}
-            </button>
-          );
-        })}
-      </div>
+    <div className="inline-flex flex-col items-end gap-1">
+      <Tabs<PolicyDecision> variant="segmented" size="sm" ariaLabel={`Policy for ${name}`} value={value} onChange={(p) => onChange(p)} options={POLICIES.map((p) => ({ value: p, label: p }))} />
       {overridden && (
-        <button onClick={() => onChange(null)} className="text-[10px] text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline">
-          reset to default
+        <button type="button" onClick={() => onChange(null)} className="label text-fg-3 underline-offset-2 transition-state hover:text-fg hover:underline">
+          Reset to default
         </button>
       )}
     </div>
@@ -633,65 +662,69 @@ function ChannelsSection({ flash }: { flash: Flash }) {
   const open = openId ? channels.find((c) => c.id === openId) ?? null : null;
 
   return (
-    <div>
+    <div className="min-w-0">
       {list.error && (
-        <div className="mb-4">
+        <div className="mb-3">
           <ErrorBox onRetry={() => list.refresh(false)}>{list.error}</ErrorBox>
         </div>
       )}
       {list.loading && !list.data ? (
-        <LoadingRows n={4} />
+        <LoadingRows n={4} h="h-14" />
       ) : channels.length === 0 ? (
         <Empty>No channels reported by the daemon.</Empty>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
+        <ul aria-label="Channels" className="min-w-0 border-t border-rule-strong">
           {channels.map((ch) => (
-            <ChannelCard key={ch.id} ch={ch} onOpen={() => setOpenId(ch.id)} onChanged={() => list.refresh()} flash={flash} />
+            <ChannelRow key={ch.id} ch={ch} onOpen={() => setOpenId(ch.id)} onChanged={() => list.refresh()} flash={flash} />
           ))}
-        </div>
+        </ul>
       )}
       <ChannelDrawer ch={open} onClose={() => setOpenId(null)} onChanged={() => list.refresh()} flash={flash} />
     </div>
   );
 }
 
-function ChannelCard({ ch, onOpen, onChanged, flash }: { ch: ChannelInfoFull; onOpen: () => void; onChanged: () => void; flash: Flash }) {
+function ChannelRow({ ch, onOpen, onChanged, flash }: { ch: ChannelInfoFull; onOpen: () => void; onChanged: () => void; flash: Flash }) {
   const state = stateOf(ch);
   const pending = ch.pending ?? [];
   const allow = ch.allowlistEntries ?? (ch.allowlist ?? []).map((t) => ({ target: t }));
   return (
-    <Card className="p-4">
-      <div className="flex items-start gap-3">
-        <div className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-xl", state === "ready" ? "bg-indigo-500/15 text-indigo-200" : "bg-white/5 text-zinc-400")}>
-          <MessageCircle size={18} />
-        </div>
+    <li className={cn("min-w-0 border-b border-rule px-3 py-2.5", state === "error" && "outline outline-1 -outline-offset-1 outline-signal")}>
+      <div className="flex min-w-0 items-start gap-3">
+        <MessageCircle size={16} strokeWidth={1.5} aria-hidden className={cn("mt-0.5 shrink-0", state === "ready" ? "text-fg" : "text-fg-3")} />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-zinc-100">{ch.name}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-[13px] font-medium text-fg">{ch.name}</span>
             <StatePill state={state} detail={detailOf(ch)} />
-            {ch.running && <Pill tone="emerald" live>running</Pill>}
+            {ch.running && <Tag tone="strong">running</Tag>}
           </div>
-          <div className="mt-0.5 text-[11px] text-zinc-500">
+          <div className="mt-0.5 text-[11px] text-fg-3">
             {ch.capabilities.inbound ? "two-way" : "notify only"} · {ch.capabilities.markdown} markdown · {ch.capabilities.maxLength.toLocaleString()} chars
             {ch.capabilities.images ? " · images" : ""}
           </div>
-          {detailOf(ch) && state !== "ready" && <div className="mt-1 text-[11px] text-zinc-500">{detailOf(ch)}</div>}
+          {detailOf(ch) && state !== "ready" && <div className="mt-0.5 break-words text-[11px] text-fg-2">{detailOf(ch)}</div>}
+          <div className="mt-0.5 truncate text-[11px] text-fg-3">
+            {allow.length} allowlisted{allow.length ? `: ${allow.slice(0, 2).map((a) => a.name ?? a.target).join(", ")}${allow.length > 2 ? "…" : ""}` : ""}
+          </div>
         </div>
+        <Button variant="secondary" size="sm" onClick={onOpen} aria-label={`Manage ${ch.name}`}>
+          Manage
+        </Button>
       </div>
 
       {pending.length > 0 && (
-        <div className="mt-3 rounded-xl border border-amber-400/20 bg-amber-500/5 p-2.5">
-          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-200">Pairing requests</div>
-          <div className="flex flex-col gap-1.5">
+        <div className="ml-7 mt-2 min-w-0 border-l-2 border-signal pl-3">
+          <div className="label mb-1 text-signal">[Pairing requests]</div>
+          <ul className="min-w-0">
             {pending.map((p) => (
-              <div key={p.code} className="flex items-center gap-2 text-xs">
-                <span className="mono rounded-md bg-black/30 px-2 py-0.5 text-amber-100">{p.code}</span>
-                <span className="min-w-0 flex-1 truncate text-zinc-300">
-                  {p.name ?? p.target} <span className="text-zinc-500">· {timeAgo(p.ts)}</span>
+              <li key={p.code} className="flex min-h-8 min-w-0 items-center gap-2 text-[13px]">
+                <span className="mono shrink-0 text-[11px] text-fg">{p.code}</span>
+                <span className="min-w-0 flex-1 truncate text-fg-2">
+                  {p.name ?? p.target} <span className="text-fg-3">· {timeAgo(p.ts)}</span>
                 </span>
                 <AsyncButton
                   size="sm"
-                  variant="success"
+                  variant="primary"
                   onClick={async () => {
                     await api.confirmPairing(ch.id, p.code, p.name);
                     flash(`Paired ${p.name ?? p.target}`);
@@ -699,23 +732,14 @@ function ChannelCard({ ch, onOpen, onChanged, flash }: { ch: ChannelInfoFull; on
                   }}
                   onError={(m) => flash(m, "err")}
                 >
-                  <Check size={12} className="mr-1 inline" /> Confirm
+                  <Check size={14} strokeWidth={1.5} aria-hidden /> Confirm
                 </AsyncButton>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       )}
-
-      <div className="mt-3 flex items-center justify-between">
-        <span className="text-[11px] text-zinc-500">
-          {allow.length} allowlisted{allow.length ? `: ${allow.slice(0, 2).map((a) => a.name ?? a.target).join(", ")}${allow.length > 2 ? "…" : ""}` : ""}
-        </span>
-        <Button variant="ghost" size="sm" onClick={onOpen}>
-          Manage
-        </Button>
-      </div>
-    </Card>
+    </li>
   );
 }
 
@@ -725,6 +749,8 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
   const [testText, setTestText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [testRes, setTestRes] = useState<string | null>(null);
+  const codeId = useId();
+  const testId = useId();
 
   useEffect(() => {
     setValues({});
@@ -743,13 +769,17 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
       onClose={onClose}
       title={ch.name}
       subtitle={
-        <span className="flex items-center gap-2">
-          <StatePill state={stateOf(ch)} /> <span className="mono">{ch.id}</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <StatePill state={stateOf(ch)} /> <span className="mono text-[11px] text-fg-3">{ch.id}</span>
         </span>
       }
       footer={
-        <div className="flex flex-wrap items-center gap-2">
-          {err && <span className="w-full truncate text-xs text-red-300">{err}</span>}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {err && (
+            <div className="w-full">
+              <ErrorBox>{err}</ErrorBox>
+            </div>
+          )}
           <AsyncButton
             onClick={async () => {
               await api.setupChannel(ch.id, values);
@@ -760,7 +790,7 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
             disabled={Object.keys(values).length === 0}
             onError={setErr}
           >
-            <Save size={14} className="mr-1 inline" /> Save
+            <Save size={16} strokeWidth={1.5} aria-hidden /> Save
           </AsyncButton>
           <AsyncButton
             variant="ghost"
@@ -771,35 +801,37 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
             }}
             onError={setErr}
           >
-            <Send size={14} className="mr-1 inline" /> Test message
+            <Send size={16} strokeWidth={1.5} aria-hidden /> Test message
           </AsyncButton>
-          {testRes && <span className={cn("ml-auto text-xs", testRes.startsWith("✓") ? "text-emerald-300" : "text-red-300")}>{testRes}</span>}
+          {testRes && (
+            <ResultLine ok={testRes.startsWith("✓")} className="w-full">
+              {testRes.slice(2)}
+            </ResultLine>
+          )}
         </div>
       }
     >
-      <div className="flex flex-col gap-5">
-        {detailOf(ch) && <p className="text-xs text-zinc-400">{detailOf(ch)}</p>}
-        <section>
+      <div className="flex min-w-0 flex-col gap-6">
+        {detailOf(ch) && <p className="break-words text-[13px] text-fg-2">{detailOf(ch)}</p>}
+        <section className="min-w-0">
           <SectionTitle>Setup</SectionTitle>
           <RequirementsForm requirements={ch.requirements} values={values} setValues={setValues} />
         </section>
 
         {ch.capabilities.inbound && (
-          <section>
+          <section className="min-w-0">
             <SectionTitle>Pairing</SectionTitle>
-            <p className="mb-2 text-[11px] text-zinc-500">
-              Unknown senders who message the bot get a 6-digit code. Confirm it here to allowlist them.
-            </p>
+            <p className="mb-2 text-[11px] text-fg-3">Unknown senders who message the bot get a 6-digit code. Confirm it here to allowlist them.</p>
             {pending.length > 0 && (
-              <div className="mb-2 flex flex-col gap-1.5">
+              <ul className="mb-3 min-w-0 border-l-2 border-signal pl-3">
                 {pending.map((p) => (
-                  <div key={p.code} className="flex items-center gap-2 rounded-lg border border-amber-400/20 bg-amber-500/5 px-2.5 py-1.5 text-xs">
-                    <span className="mono text-amber-100">{p.code}</span>
-                    <span className="min-w-0 flex-1 truncate text-zinc-300">{p.name ?? p.target}</span>
-                    <span className="text-zinc-500">{timeAgo(p.ts)}</span>
+                  <li key={p.code} className="flex min-h-8 min-w-0 items-center gap-2 border-b border-rule text-[13px] last:border-b-0">
+                    <span className="mono shrink-0 text-[11px] text-fg">{p.code}</span>
+                    <span className="min-w-0 flex-1 truncate text-fg-2">{p.name ?? p.target}</span>
+                    <span className="shrink-0 text-[11px] text-fg-3">{timeAgo(p.ts)}</span>
                     <AsyncButton
                       size="sm"
-                      variant="success"
+                      variant="primary"
                       onClick={async () => {
                         await api.confirmPairing(ch.id, p.code, p.name);
                         flash("Paired");
@@ -809,12 +841,15 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
                     >
                       Confirm
                     </AsyncButton>
-                  </div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
-            <div className="flex items-center gap-2">
-              <Input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Enter a 6-digit code" inputMode="numeric" className="mono" />
+            <Label htmlFor={codeId} className="mb-1">
+              Pairing code
+            </Label>
+            <div className="flex min-w-0 items-center gap-2">
+              <Input id={codeId} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="Enter a 6-digit code" inputMode="numeric" className="mono" />
               <AsyncButton
                 onClick={async () => {
                   const r = await api.confirmPairing(ch.id, code);
@@ -831,22 +866,21 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
           </section>
         )}
 
-        <section>
+        <section className="min-w-0">
           <SectionTitle>Allowlist ({allow.length})</SectionTitle>
           {allow.length === 0 ? (
-            <p className="text-xs text-zinc-500">Nobody yet.</p>
+            <p className="text-[13px] text-fg-3">Nobody yet.</p>
           ) : (
-            <div className="flex flex-col gap-1">
+            <ul className="min-w-0">
               {allow.map((a) => (
-                <div key={a.target} className="flex items-center gap-2 rounded-lg bg-black/20 px-2.5 py-1.5 text-xs">
-                  <span className="min-w-0 flex-1 truncate text-zinc-200">
+                <li key={a.target} className="flex min-h-10 min-w-0 items-center gap-2 border-b border-rule text-[13px]">
+                  <span className="min-w-0 flex-1 truncate text-fg">
                     {a.name ?? a.target}
-                    {a.name && <span className="mono ml-2 text-zinc-500">{a.target}</span>}
+                    {a.name && <span className="mono ml-2 text-[11px] text-fg-3">{a.target}</span>}
                   </span>
                   <AsyncButton
                     size="sm"
-                    variant="ghost"
-                    className="text-red-200"
+                    variant="danger"
                     onClick={async () => {
                       if (!confirm(`Revoke ${a.name ?? a.target}?`)) return;
                       await api.revokePairing(ch.id, a.target);
@@ -855,17 +889,20 @@ function ChannelDrawer({ ch, onClose, onChanged, flash }: { ch: ChannelInfoFull 
                     }}
                     onError={setErr}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={14} strokeWidth={1.5} aria-hidden /> Revoke
                   </AsyncButton>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </section>
 
-        <section>
+        <section className="min-w-0">
           <SectionTitle>Test</SectionTitle>
-          <Input value={testText} onChange={(e) => setTestText(e.target.value)} placeholder="Optional message text (default: a short hello)" />
+          <Label htmlFor={testId} className="mb-1">
+            Message text
+          </Label>
+          <Input id={testId} value={testText} onChange={(e) => setTestText(e.target.value)} placeholder="Optional message text (default: a short hello)" />
         </section>
       </div>
     </Drawer>
@@ -891,7 +928,7 @@ function NodesSection({ flash }: { flash: Flash }) {
   const online = nodes.filter((n) => n.online).length;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-6">
       <Notice>
         A <b>node</b> is a Mac running this same daemon with <span className="mono">JARVIS_MODE=node</span>. It connects <i>out</i> to this hub and lends its Mac-only tools
         (iMessage, Apple apps, screenshots, local shell/files, Shortcuts…). When the Mac is off those connectors report <i>unavailable — &lt;mac&gt; offline</i> and JARVIS
@@ -900,73 +937,65 @@ function NodesSection({ flash }: { flash: Flash }) {
 
       {list.error && <ErrorBox onRetry={() => list.refresh(false)}>{list.error}</ErrorBox>}
 
-      <SectionTitle
-        action={
-          <span className="text-xs text-zinc-500">
-            {online}/{nodes.length} online
-          </span>
-        }
-      >
-        Connected Macs
-      </SectionTitle>
-      {list.loading && !list.data ? (
-        <LoadingRows n={2} />
-      ) : nodes.length === 0 ? (
-        <Empty>No Mac has connected yet. Mint a token below and run the install command on the Mac.</Empty>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {nodes.map((n) => (
-            <NodeCard key={n.name} n={n} />
-          ))}
-        </div>
-      )}
+      <section className="min-w-0">
+        <SectionTitle
+          action={
+            <span className="label num shrink-0 text-fg-3">
+              {online}/{nodes.length} online
+            </span>
+          }
+        >
+          Connected Macs
+        </SectionTitle>
+        {list.loading && !list.data ? (
+          <LoadingRows n={2} h="h-14" />
+        ) : nodes.length === 0 ? (
+          <Empty>No Mac has connected yet. Mint a token below and run the install command on the Mac.</Empty>
+        ) : (
+          <ul aria-label="Connected Macs" className="min-w-0">
+            {nodes.map((n) => (
+              <NodeRow key={n.name} n={n} />
+            ))}
+          </ul>
+        )}
+      </section>
 
-      <SectionTitle>Node tokens</SectionTitle>
-      <MintTokenCard
-        tokens={tokens}
-        minted={minted}
-        onMinted={(m) => {
-          setMinted(m);
-          flash(`Token "${m.tokenInfo.name}" minted — copy it now, it is shown once`);
-          list.refresh();
-        }}
-        onRevoked={(t) => {
-          if (minted?.tokenInfo.id === t.id) setMinted(null);
-          flash(`Token "${t.name}" revoked`);
-          list.refresh();
-        }}
-        flash={flash}
-      />
+      <section className="min-w-0">
+        <SectionTitle>Node tokens</SectionTitle>
+        <MintTokenPanel
+          tokens={tokens}
+          minted={minted}
+          onMinted={(m) => {
+            setMinted(m);
+            flash(`Token "${m.tokenInfo.name}" minted — copy it now, it is shown once`);
+            list.refresh();
+          }}
+          onRevoked={(t) => {
+            if (minted?.tokenInfo.id === t.id) setMinted(null);
+            flash(`Token "${t.name}" revoked`);
+            list.refresh();
+          }}
+          flash={flash}
+        />
+      </section>
     </div>
   );
 }
 
-function NodeCard({ n }: { n: NodeInfo }) {
+function NodeRow({ n }: { n: NodeInfo }) {
   const ready = n.connectors.filter((c) => c.state === "ready").length;
   return (
-    <Card className="p-4">
-      <div className="flex items-start gap-3">
-        <div className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-xl", n.online ? "bg-emerald-500/15 text-emerald-200" : "bg-white/5 text-zinc-400")}>
-          <Laptop size={18} />
-        </div>
+    <li className="min-w-0 border-b border-rule px-3 py-2.5">
+      <div className="flex min-w-0 items-start gap-3">
+        <Laptop size={16} strokeWidth={1.5} aria-hidden className={cn("mt-0.5 shrink-0", n.online ? "text-fg" : "text-fg-3")} />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mono text-sm font-medium text-zinc-100">{n.name}</span>
-            {n.online ? (
-              <Pill tone="emerald" live>
-                <Wifi size={10} className="mr-1 inline" />
-                online
-              </Pill>
-            ) : (
-              <Pill tone="zinc">
-                <WifiOff size={10} className="mr-1 inline" />
-                offline
-              </Pill>
-            )}
-            {n.platform && <Pill tone="zinc">{n.platform}</Pill>}
-            {n.version && <Pill tone="zinc">v{n.version}</Pill>}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="mono text-[13px] font-medium text-fg">{n.name}</span>
+            {n.online ? <Tag tone="strong">online</Tag> : <Tag tone="muted">offline</Tag>}
+            {n.platform && <Tag tone="muted">{n.platform}</Tag>}
+            {n.version && <Tag tone="muted">v{n.version}</Tag>}
           </div>
-          <div className="mt-0.5 text-[11px] text-zinc-500">
+          <div className="mt-0.5 text-[11px] text-fg-3">
             {n.online ? (
               <>
                 {n.tools.length} tool{n.tools.length === 1 ? "" : "s"} lent · {ready}/{n.connectors.length} connectors ready · {n.channels.length} channel{n.channels.length === 1 ? "" : "s"}
@@ -979,115 +1008,119 @@ function NodeCard({ n }: { n: NodeInfo }) {
             )}
             {n.tokenName ? ` · token “${n.tokenName}”` : ""}
           </div>
+
+          {n.connectors.length > 0 && (
+            <ul aria-label={`Connectors lent by ${n.name}`} className="mt-2 flex min-w-0 flex-wrap gap-x-3 gap-y-1">
+              {n.connectors.map((c) => (
+                <li key={c.hubId} title={`${c.hubId}${c.detail ? ` — ${c.detail}` : ""}`} className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-fg-2">
+                  <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0", c.state === "ready" ? "bg-fg" : c.state === "unavailable" ? "bg-rule-strong" : "bg-fg-3")} />
+                  <span className="truncate">{c.name}</span>
+                  <span className="num text-fg-3">{c.toolCount}</span>
+                  {c.state !== "ready" && <span className="label text-fg-3">{c.state}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {n.online && n.tools.length > 0 && (
+            <Expandable summary={`Tools lent (${n.tools.length})`} className="mt-2">
+              <div className="flex min-w-0 flex-wrap gap-1">
+                {n.tools.map((t) => (
+                  <Chip key={t} strong={t.endsWith(`__${n.name}`)} title={t.endsWith(`__${n.name}`) ? "Mac variant of a hub tool with the same name" : undefined}>
+                    {t}
+                  </Chip>
+                ))}
+              </div>
+            </Expandable>
+          )}
+          {n.channels.length > 0 && (
+            <div className="mt-2 text-[11px] text-fg-3">Channels: {n.channels.map((c) => (c.hubId === c.id ? c.name : `${c.name} (as ${c.hubId})`)).join(", ")}</div>
+          )}
         </div>
       </div>
-
-      {n.connectors.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {n.connectors.map((c) => (
-            <span key={c.hubId} title={`${c.hubId}${c.detail ? ` — ${c.detail}` : ""}`} className="inline-flex items-center gap-1.5 rounded-md bg-black/30 px-1.5 py-0.5 text-[10px] text-zinc-300">
-              <span className={cn("h-1.5 w-1.5 rounded-full", c.state === "ready" ? "bg-emerald-400" : c.state === "unavailable" ? "bg-zinc-500" : "bg-amber-400")} />
-              {c.name}
-              <span className="text-zinc-500">{c.toolCount}</span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {n.online && n.tools.length > 0 && (
-        <Expandable summary={`Tools lent (${n.tools.length})`} className="mt-3">
-          <div className="flex flex-wrap gap-1">
-            {n.tools.map((t) => (
-              <span key={t} className={cn("mono rounded-md bg-black/30 px-1.5 py-0.5 text-[10px]", t.endsWith(`__${n.name}`) ? "text-sky-200" : "text-zinc-200")} title={t.endsWith(`__${n.name}`) ? "Mac variant of a hub tool with the same name" : undefined}>
-                {t}
-              </span>
-            ))}
-          </div>
-        </Expandable>
-      )}
-      {n.channels.length > 0 && (
-        <div className="mt-2 text-[11px] text-zinc-500">
-          Channels: {n.channels.map((c) => (c.hubId === c.id ? c.name : `${c.name} (as ${c.hubId})`)).join(", ")}
-        </div>
-      )}
-    </Card>
+    </li>
   );
 }
 
-function MintTokenCard({ tokens, minted, onMinted, onRevoked, flash }: { tokens: NodeTokenInfo[]; minted: MintNodeTokenResponse | null; onMinted: (m: MintNodeTokenResponse) => void; onRevoked: (t: NodeTokenInfo) => void; flash: Flash }) {
+function MintTokenPanel({ tokens, minted, onMinted, onRevoked, flash }: { tokens: NodeTokenInfo[]; minted: MintNodeTokenResponse | null; onMinted: (m: MintNodeTokenResponse) => void; onRevoked: (t: NodeTokenInfo) => void; flash: Flash }) {
   const [name, setName] = useState("macbook");
   const [err, setErr] = useState<string | null>(null);
   const valid = /^[a-z][a-z0-9_-]{0,31}$/.test(name);
+  const nameId = useId();
 
   return (
-    <Card className="p-4">
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <div className="flex-1">
-            <Label>Node name (lowercase, becomes JARVIS_NODE_NAME)</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value.trim().toLowerCase())} placeholder="macbook" aria-label="Node name" className="mono" />
-          </div>
-          <AsyncButton
-            disabled={!valid}
-            onClick={async () => {
-              setErr(null);
-              const m = await api.mintNodeToken(name);
-              onMinted(m);
-            }}
-            onError={(m) => setErr(m)}
-          >
-            <KeyRound size={14} className="mr-1 inline" /> Mint token
-          </AsyncButton>
+    <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+        <div className="min-w-0 flex-1">
+          <Label htmlFor={nameId} className="mb-1">
+            Node name (lowercase, becomes JARVIS_NODE_NAME)
+          </Label>
+          <Input id={nameId} value={name} onChange={(e) => setName(e.target.value.trim().toLowerCase())} placeholder="macbook" className="mono" aria-invalid={!valid && !!name ? true : undefined} aria-describedby={!valid && name ? `${nameId}-hint` : undefined} />
         </div>
-        {!valid && name && <div className="text-[11px] text-amber-200">Use lowercase letters, digits, _ and -; start with a letter; up to 32 chars.</div>}
-        {err && <ErrorBox>{err}</ErrorBox>}
-
-        {minted && (
-          <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/5 p-3">
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-200">Run this on the Mac “{minted.tokenInfo.name}” — shown once</span>
-              <CopyButton text={minted.install} label="Copy command" />
-            </div>
-            <pre className="mono overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2.5 text-[11px] leading-relaxed text-zinc-100">{minted.install}</pre>
-            <div className="mt-1.5 text-[11px] text-zinc-500">
-              From a clone of the JARVIS repo on that Mac. It writes <span className="mono">~/Library/LaunchAgents/com.jarvis.node.plist</span> (KeepAlive, RunAtLoad) so the node connects to{" "}
-              <span className="mono">{minted.hubUrl}</span> whenever the Mac is awake. Remove with <span className="mono">bash scripts/uninstall-node-launchd.sh</span>. The token is stored only as a hash
-              here; if you lose it, revoke and mint again.
-            </div>
-          </div>
-        )}
-
-        {tokens.length === 0 ? (
-          <div className="text-xs text-zinc-500">No node tokens yet.</div>
-        ) : (
-          <div className="flex flex-col divide-y divide-white/5">
-            {tokens.map((t) => (
-              <div key={t.id} className="flex items-center gap-3 py-2 text-xs">
-                <KeyRound size={13} className="shrink-0 text-zinc-500" />
-                <span className="mono text-zinc-100">{t.name}</span>
-                {t.online ? <Pill tone="emerald" live>in use</Pill> : <Pill tone="zinc">idle</Pill>}
-                <span className="min-w-0 flex-1 truncate text-zinc-500">
-                  minted {timeAgo(t.createdAt)}
-                  {t.lastUsedAt ? ` · last used ${timeAgo(t.lastUsedAt)}` : " · never used"}
-                </span>
-                <AsyncButton
-                  size="sm"
-                  variant="danger"
-                  onClick={async () => {
-                    await api.revokeNodeToken(t.id);
-                    onRevoked(t);
-                  }}
-                  onError={(m) => flash(m, "err")}
-                  title={t.online ? "Revoke and disconnect the Mac using it" : "Revoke"}
-                >
-                  <Trash2 size={12} className="mr-1 inline" /> Revoke
-                </AsyncButton>
-              </div>
-            ))}
-          </div>
-        )}
+        <AsyncButton
+          disabled={!valid}
+          onClick={async () => {
+            setErr(null);
+            const m = await api.mintNodeToken(name);
+            onMinted(m);
+          }}
+          onError={(m) => setErr(m)}
+        >
+          <KeyRound size={16} strokeWidth={1.5} aria-hidden /> Mint token
+        </AsyncButton>
       </div>
-    </Card>
+      {!valid && name && (
+        <p id={`${nameId}-hint`} className="text-[11px] text-fg">
+          Use lowercase letters, digits, _ and -; start with a letter; up to 32 chars.
+        </p>
+      )}
+      {err && <ErrorBox>{err}</ErrorBox>}
+
+      {minted && (
+        <div className="min-w-0 border border-signal p-3">
+          <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <span className="label min-w-0 text-signal">Run this on the Mac “{minted.tokenInfo.name}” — shown once</span>
+            <CopyButton text={minted.install} label="Copy command" />
+          </div>
+          <pre className="mono overflow-x-auto whitespace-pre-wrap break-all bg-bg-1 p-2.5 text-[11px] leading-relaxed text-fg">{minted.install}</pre>
+          <div className="mt-2 text-[11px] text-fg-3">
+            From a clone of the JARVIS repo on that Mac. It writes <span className="mono">~/Library/LaunchAgents/com.jarvis.node.plist</span> (KeepAlive, RunAtLoad) so the node connects to{" "}
+            <span className="mono">{minted.hubUrl}</span> whenever the Mac is awake. Remove with <span className="mono">bash scripts/uninstall-node-launchd.sh</span>. The token is stored only as a hash
+            here; if you lose it, revoke and mint again.
+          </div>
+        </div>
+      )}
+
+      {tokens.length === 0 ? (
+        <p className="text-[13px] text-fg-3">No node tokens yet.</p>
+      ) : (
+        <ul aria-label="Node tokens" className="min-w-0 border-t border-rule">
+          {tokens.map((t) => (
+            <li key={t.id} className="flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rule py-1.5 text-[13px]">
+              <KeyRound size={14} strokeWidth={1.5} aria-hidden className="shrink-0 text-fg-3" />
+              <span className="mono text-[13px] text-fg">{t.name}</span>
+              {t.online ? <Tag tone="strong">in use</Tag> : <Tag tone="muted">idle</Tag>}
+              <span className="min-w-0 flex-1 truncate text-[11px] text-fg-3">
+                minted {timeAgo(t.createdAt)}
+                {t.lastUsedAt ? ` · last used ${timeAgo(t.lastUsedAt)}` : " · never used"}
+              </span>
+              <AsyncButton
+                size="sm"
+                variant="danger"
+                onClick={async () => {
+                  await api.revokeNodeToken(t.id);
+                  onRevoked(t);
+                }}
+                onError={(m) => flash(m, "err")}
+                title={t.online ? "Revoke and disconnect the Mac using it" : "Revoke"}
+              >
+                <Trash2 size={14} strokeWidth={1.5} aria-hidden /> Revoke
+              </AsyncButton>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -1112,80 +1145,75 @@ function McpSection({ flash }: { flash: Flash }) {
   }
 
   return (
-    <div>
-      <div className="mb-4 flex items-center justify-between">
-        <p className="text-xs text-zinc-500">
-          Tools from every server register as <code className="mono">mcp__&lt;name&gt;__&lt;tool&gt;</code>; they ask for approval until the server is trusted.
+    <div className="min-w-0">
+      <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <p className="min-w-0 flex-1 text-[13px] text-fg-2">
+          Tools from every server register as <code className="mono text-[11px] text-fg">mcp__&lt;name&gt;__&lt;tool&gt;</code>; they ask for approval until the server is trusted.
         </p>
-        <Button size="sm" onClick={() => setAddOpen(true)}>
-          <Plus size={15} className="sm:mr-1" />
-          <span className="hidden sm:inline">Add server</span>
+        <Button variant="primary" size="sm" onClick={() => setAddOpen(true)} icon={<Plus size={14} strokeWidth={1.5} aria-hidden />}>
+          Add server
         </Button>
       </div>
       {list.error && (
-        <div className="mb-4">
+        <div className="mb-3">
           <ErrorBox onRetry={() => list.refresh(false)}>{list.error}</ErrorBox>
         </div>
       )}
       {list.loading && !list.data ? (
-        <LoadingRows n={2} />
+        <LoadingRows n={2} h="h-14" />
       ) : servers.length === 0 ? (
         <Empty>No MCP servers yet. Add one to give JARVIS its tools.</Empty>
       ) : (
-        <div className="flex flex-col gap-2">
+        <ul aria-label="MCP servers" className="min-w-0 border-t border-rule-strong">
           {servers.map((s) => (
-            <Card key={s.id} className="p-4">
-              <div className="flex items-start gap-3">
-                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-violet-500/15 text-violet-200">
-                  <Server size={18} />
-                </div>
+            <li key={s.id} className={cn("min-w-0 border-b border-rule px-3 py-2.5", s.state === "error" && "outline outline-1 -outline-offset-1 outline-signal")}>
+              <div className="flex min-w-0 items-start gap-3">
+                <Server size={16} strokeWidth={1.5} aria-hidden className={cn("mt-0.5 shrink-0", s.enabled ? "text-fg" : "text-fg-3")} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="mono text-sm font-medium text-zinc-100">{s.name}</span>
-                    <Pill tone="zinc">{s.transport}</Pill>
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="mono text-[13px] font-medium text-fg">{s.name}</span>
+                    <Tag tone="muted">{s.transport}</Tag>
                     {s.state && <StatePill state={s.state} detail={s.detail} />}
-                    {!s.enabled && <Pill tone="zinc">disabled</Pill>}
-                    <Pill tone="indigo">
+                    {!s.enabled && <Tag tone="muted">disabled</Tag>}
+                    <Tag>
                       {s.toolCount} tool{s.toolCount === 1 ? "" : "s"}
-                    </Pill>
+                    </Tag>
                   </div>
-                  <div className="mono mt-0.5 truncate text-[11px] text-zinc-500">
+                  <div className="mono mt-0.5 truncate text-[11px] text-fg-3" title={s.transport === "stdio" ? `${s.command ?? ""} ${s.args.join(" ")}` : s.url ?? undefined}>
                     {s.transport === "stdio" ? `${s.command ?? ""} ${s.args.join(" ")}` : s.url}
                   </div>
-                  {s.detail && s.state !== "ready" && <div className="mt-1 text-[11px] text-zinc-500">{s.detail}</div>}
-                  {Object.keys(s.env).length > 0 && (
-                    <div className="mt-1 text-[11px] text-zinc-500">env: {Object.keys(s.env).join(", ")}</div>
-                  )}
+                  {s.detail && s.state !== "ready" && <div className="mt-0.5 break-words text-[11px] text-fg-2">{s.detail}</div>}
+                  {Object.keys(s.env).length > 0 && <div className="mt-0.5 text-[11px] text-fg-3">env: {Object.keys(s.env).join(", ")}</div>}
                   {s.toolNames && s.toolNames.length > 0 && (
                     <Expandable summary={`Tools (${s.toolNames.length})`} className="mt-1.5">
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex min-w-0 flex-wrap gap-1">
                         {s.toolNames.map((t) => (
-                          <span key={t} className="mono rounded-md bg-white/5 px-1.5 py-0.5 text-[10px] text-zinc-300">
-                            {t}
-                          </span>
+                          <Chip key={t}>{t}</Chip>
                         ))}
                       </div>
                     </Expandable>
                   )}
                   {tests[s.id] && (
-                    <div className={cn("mt-2 rounded-lg border px-2.5 py-1.5 text-xs", tests[s.id].ok ? "border-emerald-400/20 bg-emerald-500/5 text-emerald-200" : "border-red-400/20 bg-red-500/5 text-red-200")}>
+                    <ResultLine ok={tests[s.id].ok} className="mt-2">
                       {tests[s.id].detail}
                       {tests[s.id].tools.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
+                        <div className="mt-1 flex min-w-0 flex-wrap gap-1">
                           {tests[s.id].tools.map((t) => (
-                            <span key={t.name} title={t.description} className="mono rounded-md bg-black/30 px-1.5 py-0.5 text-[10px] text-zinc-200">
+                            <Chip key={t.name} title={t.description}>
                               {t.name}
-                            </span>
+                            </Chip>
                           ))}
                         </div>
                       )}
-                    </div>
+                    </ResultLine>
                   )}
                 </div>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/5 pt-2.5">
-                <span className="flex items-center gap-2 text-[11px] text-zinc-500">
-                  <Shield size={12} /> Trusted
+              <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 pl-7">
+                <span className="flex items-center gap-2">
+                  <span aria-hidden className="label text-fg-3">
+                    Trusted
+                  </span>
                   <Toggle size="sm" checked={s.trusted} onChange={(v) => setTrust(s, v)} label={`Trust ${s.name}`} />
                 </span>
                 <AsyncButton
@@ -1197,7 +1225,7 @@ function McpSection({ flash }: { flash: Flash }) {
                   }}
                   onError={(m) => flash(m, "err")}
                 >
-                  <FlaskConical size={13} className="mr-1 inline" /> Test
+                  <FlaskConical size={14} strokeWidth={1.5} aria-hidden /> Test
                 </AsyncButton>
                 <AsyncButton
                   variant="ghost"
@@ -1211,9 +1239,9 @@ function McpSection({ flash }: { flash: Flash }) {
                   {s.enabled ? "Disable" : "Enable"}
                 </AsyncButton>
                 <AsyncButton
-                  variant="ghost"
+                  variant="danger"
                   size="sm"
-                  className="ml-auto text-red-200"
+                  className="ml-auto"
                   onClick={async () => {
                     if (!confirm(`Remove MCP server "${s.name}"?`)) return;
                     await api.deleteMcpServer(s.id);
@@ -1222,12 +1250,12 @@ function McpSection({ flash }: { flash: Flash }) {
                   }}
                   onError={(m) => flash(m, "err")}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={14} strokeWidth={1.5} aria-hidden /> Remove
                 </AsyncButton>
               </div>
-            </Card>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
       <AddMcpDrawer
         open={addOpen}
@@ -1252,6 +1280,7 @@ function AddMcpDrawer({ open, onClose, onCreated }: { open: boolean; onClose: ()
   const [trusted, setTrusted] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<McpTestResult | null>(null);
+  const uid = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -1267,6 +1296,7 @@ function AddMcpDrawer({ open, onClose, onCreated }: { open: boolean; onClose: ()
   }, [open]);
 
   const valid = /^[a-z0-9][a-z0-9_-]*$/i.test(name) && (transport === "stdio" ? !!command.trim() : /^https?:\/\//.test(url.trim()));
+  const nameBad = !!name && !/^[a-z0-9][a-z0-9_-]*$/i.test(name);
 
   async function create() {
     const envObj: Record<string, string> = {};
@@ -1298,25 +1328,38 @@ function AddMcpDrawer({ open, onClose, onCreated }: { open: boolean; onClose: ()
       title="Add MCP server"
       subtitle="stdio (a local command) or http (a remote endpoint)."
       footer={
-        <div className="flex items-center justify-between gap-2">
-          {err ? <span className="truncate text-xs text-red-300">{err}</span> : <span />}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          {err && (
+            <div className="w-full">
+              <ErrorBox>{err}</ErrorBox>
+            </div>
+          )}
           <AsyncButton onClick={create} disabled={!valid} onError={setErr}>
-            <Plus size={14} className="mr-1 inline" /> Add &amp; connect
+            <Plus size={16} strokeWidth={1.5} aria-hidden /> Add &amp; connect
           </AsyncButton>
         </div>
       }
     >
-      <div className="flex flex-col gap-3">
-        <div>
-          <Label>Name (tool prefix)</Label>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="github" className="mono" />
-          {name && !/^[a-z0-9][a-z0-9_-]*$/i.test(name) && <div className="mt-1 text-[11px] text-red-300">Letters, digits, _ and - only.</div>}
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="min-w-0">
+          <Label htmlFor={`${uid}-name`} className="mb-1">
+            Name (tool prefix)
+          </Label>
+          <Input id={`${uid}-name`} value={name} onChange={(e) => setName(e.target.value)} placeholder="github" className="mono" aria-invalid={nameBad ? true : undefined} aria-describedby={nameBad ? `${uid}-name-hint` : undefined} />
+          {nameBad && (
+            <p id={`${uid}-name-hint`} className="mt-1 text-[11px] text-fg">
+              Letters, digits, _ and - only.
+            </p>
+          )}
         </div>
-        <div>
-          <Label>Transport</Label>
+        <div className="min-w-0">
+          <Label as="div" className="mb-1">
+            Transport
+          </Label>
           <Segmented
             value={transport}
             onChange={setTransport}
+            ariaLabel="Transport"
             options={[
               { value: "stdio", label: "stdio" },
               { value: "http", label: "http" },
@@ -1325,64 +1368,66 @@ function AddMcpDrawer({ open, onClose, onCreated }: { open: boolean; onClose: ()
         </div>
         {transport === "stdio" ? (
           <>
-            <div>
-              <Label>Command</Label>
-              <Input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" className="mono" />
+            <div className="min-w-0">
+              <Label htmlFor={`${uid}-cmd`} className="mb-1">
+                Command
+              </Label>
+              <Input id={`${uid}-cmd`} value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" className="mono" />
             </div>
-            <div>
-              <Label>Arguments (space-separated, quotes allowed)</Label>
-              <Input value={args} onChange={(e) => setArgs(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /Users/me" className="mono" />
+            <div className="min-w-0">
+              <Label htmlFor={`${uid}-args`} className="mb-1">
+                Arguments (space-separated, quotes allowed)
+              </Label>
+              <Input id={`${uid}-args`} value={args} onChange={(e) => setArgs(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /Users/me" className="mono" />
             </div>
           </>
         ) : (
-          <div>
-            <Label>URL</Label>
-            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://mcp.example.com/sse" className="mono" />
+          <div className="min-w-0">
+            <Label htmlFor={`${uid}-url`} className="mb-1">
+              URL
+            </Label>
+            <Input id={`${uid}-url`} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://mcp.example.com/sse" className="mono" />
           </div>
         )}
-        <div>
-          <div className="mb-1 flex items-center justify-between">
-            <Label>Environment</Label>
-            <button type="button" onClick={() => setEnv([...env, { k: "", v: "" }])} className="text-[11px] text-indigo-300 hover:text-indigo-200">
-              + add
-            </button>
+        <div className="min-w-0">
+          <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
+            <Label as="div">Environment</Label>
+            <Button variant="ghost" size="sm" onClick={() => setEnv([...env, { k: "", v: "" }])} aria-label="Add environment variable" icon={<Plus size={14} strokeWidth={1.5} aria-hidden />}>
+              Add
+            </Button>
           </div>
           {env.length === 0 ? (
-            <p className="text-[11px] text-zinc-500">No env vars. Values are stored and returned masked.</p>
+            <p className="text-[11px] text-fg-3">No env vars. Values are stored and returned masked.</p>
           ) : (
-            <div className="flex flex-col gap-1.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
               {env.map((row, i) => (
-                <div key={i} className="flex items-center gap-1.5">
-                  <Input value={row.k} onChange={(e) => setEnv(env.map((r, j) => (j === i ? { ...r, k: e.target.value } : r)))} placeholder="KEY" className="mono w-2/5" />
-                  <Input type="password" autoComplete="off" value={row.v} onChange={(e) => setEnv(env.map((r, j) => (j === i ? { ...r, v: e.target.value } : r)))} placeholder="value" className="mono flex-1" />
-                  <button type="button" onClick={() => setEnv(env.filter((_, j) => j !== i))} aria-label="Remove" className="text-zinc-500 hover:text-red-300">
-                    <Trash2 size={14} />
-                  </button>
+                <div key={i} className="flex min-w-0 items-center gap-1.5">
+                  <Input value={row.k} onChange={(e) => setEnv(env.map((r, j) => (j === i ? { ...r, k: e.target.value } : r)))} placeholder="KEY" aria-label={`Variable ${i + 1} name`} className="mono w-2/5" />
+                  <Input type="password" autoComplete="off" value={row.v} onChange={(e) => setEnv(env.map((r, j) => (j === i ? { ...r, v: e.target.value } : r)))} placeholder="value" aria-label={`Variable ${i + 1} value`} className="mono flex-1" />
+                  <Button variant="ghost" iconOnly aria-label={`Remove variable ${i + 1}`} onClick={() => setEnv(env.filter((_, j) => j !== i))} icon={<Trash2 size={16} strokeWidth={1.5} aria-hidden />} />
                 </div>
               ))}
             </div>
           )}
         </div>
-        <div className="flex items-center justify-between rounded-xl border border-white/10 px-3 py-2">
-          <div>
-            <div className="text-sm text-zinc-200">Trusted</div>
-            <div className="text-[11px] text-zinc-500">Trusted servers&apos; tools run without asking (risk write). Leave off for unknown servers.</div>
+        <div className="flex min-w-0 items-center justify-between gap-3 border-y border-rule py-2.5">
+          <div className="min-w-0">
+            <div className="text-[13px] text-fg">Trusted</div>
+            <div className="text-[11px] text-fg-3">Trusted servers&apos; tools run without asking (risk write). Leave off for unknown servers.</div>
           </div>
           <Toggle checked={trusted} onChange={setTrusted} label="Trusted" />
         </div>
         {result && (
-          <div className={cn("rounded-xl border px-3 py-2 text-xs", result.ok ? "border-emerald-400/20 bg-emerald-500/5 text-emerald-200" : "border-red-400/20 bg-red-500/5 text-red-200")}>
+          <ResultLine ok={result.ok}>
             {result.detail}
             {result.tools.length > 0 && (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div className="mt-1 flex min-w-0 flex-wrap gap-1">
                 {result.tools.map((t) => (
-                  <span key={t.name} className="mono rounded-md bg-black/30 px-1.5 py-0.5 text-[10px]">
-                    {t.name}
-                  </span>
+                  <Chip key={t.name}>{t.name}</Chip>
                 ))}
               </div>
             )}
-          </div>
+          </ResultLine>
         )}
       </div>
     </Drawer>

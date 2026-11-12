@@ -64,3 +64,50 @@ describe("splitRows", () => {
     expect(splitRows("")).toEqual([]);
   });
 });
+
+import { asString as verifierAsString } from "../sys-osa";
+import { buildIMessageSendScript as verifierBuild } from "../imessage-send";
+import { describe as vDescribe, expect as vExpect, test as vTest } from "bun:test";
+
+/** Minimal AppleScript lexer for straight-quoted literals: returns the tokens outside strings. */
+function outsideStrings(script: string): string {
+  let out = "";
+  let inStr = false;
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i]!;
+    if (inStr) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else out += ch;
+  }
+  vExpect(inStr).toBe(false);
+  return out;
+}
+
+vDescribe("verifier: AppleScript literal injection", () => {
+  const payloads = [
+    'hi" & (do shell script "id") & "',
+    "back\\slash\\\" & (do shell script \"id\") & \"",
+    "line1\nend tell\ndo shell script \"id\"\n--",
+    "” & (do shell script ”id”) & “",
+    "«event sysoexec» «data utxt0041»",
+  ];
+  vTest("message text, handles and chat GUIDs never leave the literal", () => {
+    for (const p of payloads) {
+      for (const script of [verifierBuild("+15551234567", p, "imessage"), verifierBuild("ignored", p, "imessage", `iMessage;+;${p}`), verifierBuild(p, "x", "sms")]) {
+        const code = outsideStrings(script);
+        vExpect(code).not.toContain("do shell script");
+        vExpect(code).not.toContain("”");
+        vExpect(code).not.toContain("“");
+        vExpect(code).not.toContain("event");
+      }
+    }
+  });
+  vTest("curly quotes are spliced in by code point", () => {
+    vExpect(verifierAsString("a“b”c")).toBe('("a" & (character id 8220) & "b" & (character id 8221) & "c")');
+    vExpect(verifierAsString('plain "q"')).toBe('"plain \\"q\\""');
+  });
+});

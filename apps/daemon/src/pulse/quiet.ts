@@ -142,6 +142,17 @@ export function localMinutes(ms: number, timezone?: string | null): number {
   return p.hour * 60 + p.minute;
 }
 
+/** Epoch ms of the most recent local midnight in `timezone` (process zone when null/unknown). DST-safe. */
+export function startOfLocalDay(ms: number, timezone?: string | null): number {
+  const p = localParts(ms, timezone);
+  let t = ms - ((p.hour * 60 + p.minute) * 60 + p.second) * 1000 - (((ms % 1000) + 1000) % 1000);
+  // A DST change since midnight shifts the wall clock by up to an hour: correct once.
+  const q = localParts(t, timezone);
+  if (q.day !== p.day) t += (24 * 60 - (q.hour * 60 + q.minute)) * 60_000;
+  else t -= (q.hour * 60 + q.minute) * 60_000;
+  return t;
+}
+
 /** "YYYY-MM-DD" in `timezone`. */
 export function dayKey(ms: number, timezone?: string | null): string {
   const p = localParts(ms, timezone);

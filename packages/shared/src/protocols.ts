@@ -63,8 +63,8 @@ export type ProtocolDefinition = z.infer<typeof ProtocolDefinition>;
 
 export const ProtocolTrigger = z.discriminatedUnion("type", [
   z.object({ type: z.literal("manual") }),
-  /** 5-field cron expression evaluated in the user's timezone. */
-  z.object({ type: z.literal("cron"), expr: z.string().min(9) }),
+  /** 5-field cron expression or an @alias ("@daily", "@hourly"), evaluated in the user's timezone. */
+  z.object({ type: z.literal("cron"), expr: z.string().min(1) }),
   /** Fires on bus events; `filter` is matched against `event.data` by shallow equality. */
   z.object({
     type: z.literal("event"),
@@ -106,7 +106,30 @@ export const CreateProtocolRequest = z.object({
 });
 export type CreateProtocolRequest = z.infer<typeof CreateProtocolRequest>;
 
-export const UpdateProtocolRequest = CreateProtocolRequest.partial();
+/**
+ * PATCH /api/protocols/:id wire body, exactly what the daemon accepts (strict).
+ * `definition` / `trigger` stay `unknown` here because the daemon normalises
+ * model-friendly aliases before validating them. Status changes go through
+ * POST /:id/status and `createdBy` is immutable, so neither is patchable.
+ */
+export const UpdateProtocolBody = z
+  .object({
+    name: z.string().min(1).max(120).optional(),
+    goal: z.string().max(2000).optional(),
+    kind: ProtocolKind.optional(),
+    definition: z.unknown().optional(),
+    trigger: z.unknown().optional(),
+    policy: ProtocolPolicy.optional(),
+    report: z.boolean().optional(),
+  })
+  .strict();
+export type UpdateProtocolBody = z.infer<typeof UpdateProtocolBody>;
+
+/** Typed client view of the PATCH body (same keys as UpdateProtocolBody). */
+export const UpdateProtocolRequest = UpdateProtocolBody.extend({
+  definition: ProtocolDefinition.optional(),
+  trigger: ProtocolTrigger.optional(),
+}).strict();
 export type UpdateProtocolRequest = z.infer<typeof UpdateProtocolRequest>;
 
 export const ProtocolRunStatus = z.enum(["queued", "running", "succeeded", "failed", "cancelled"]);

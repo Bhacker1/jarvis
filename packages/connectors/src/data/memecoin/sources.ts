@@ -133,8 +133,11 @@ export function pairToFacts(p: DexPair): DexFacts {
 export function parseDexPairs(raw: unknown): Map<string, DexFacts> {
   const out = new Map<string, DexFacts>();
   const rows: DexPair[] = Array.isArray(raw) ? raw : isRec(raw) && Array.isArray(raw.pairs) ? (raw.pairs as DexPair[]) : [];
-  for (const p of rows) {
-    if (!isRec(p) || (p.chainId && p.chainId !== "solana")) continue;
+  for (const row of rows) {
+    // Check the shape without letting isRec() narrow the typed row to an index signature.
+    if (!isRec(row)) continue;
+    const p: DexPair = row;
+    if (p.chainId && p.chainId !== "solana") continue;
     const mint = str(p.baseToken?.address);
     if (!mint) continue;
     const facts = pairToFacts(p);
@@ -262,7 +265,8 @@ export function parseRugReport(raw: unknown): RugFacts | null {
   const mintAuthority = "mintAuthority" in r ? authority(r.mintAuthority) : authority(r.token?.mintAuthority);
   const freezeAuthority = "freezeAuthority" in r ? authority(r.freezeAuthority) : authority(r.token?.freezeAuthority);
 
-  const markets = Array.isArray(r.markets) ? r.markets.filter(isRec) : [];
+  type RugMarket = NonNullable<RugReportRaw["markets"]>[number];
+  const markets: RugMarket[] = Array.isArray(r.markets) ? r.markets.filter((m): m is RugMarket => isRec(m)) : [];
   const marketAddresses = markets.map((m) => str(m.pubkey)).filter((s): s is string => !!s);
   // LP: take the worst pool (lowest locked pct) so one unlocked pool cannot hide behind a locked one.
   const lpPcts = markets.map((m) => num(m.lp?.lpLockedPct)).filter((n): n is number => n !== undefined);

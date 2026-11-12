@@ -10,6 +10,7 @@
 // All functions are pure over the SettingsStore slice of ConnectorContext, so they
 // are trivially testable with a Map-backed fake.
 import type { ConnectorContext, ConnectorRequirement, JarvisEventInput } from "@jarvis/core";
+import { handleKey } from "../_util/imessage-handle";
 
 export type SettingsStore = Pick<ConnectorContext, "getSetting" | "setSetting"> & Partial<Pick<ConnectorContext, "emit" | "log">>;
 
@@ -80,13 +81,28 @@ function readList(store: SettingsStore, key: string): string[] {
   return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
 }
 
+/** Channels whose sender ids are phone/email handles ("5551234567" ≡ "+15551234567"). */
+const HANDLE_CHANNELS = new Set(["imessage", "sms"]);
+
+/** Canonical form of a sender id on a channel (handleKey for iMessage/SMS, else the id as-is). */
+export function senderKey(channelId: string, senderId: string): string {
+  const id = String(senderId ?? "");
+  return HANDLE_CHANNELS.has(channelId) ? handleKey(id) || id : id;
+}
+
+/** Are two sender ids the same sender on this channel? */
+export function sameSender(channelId: string, a: string, b: string): boolean {
+  return senderKey(channelId, a) === senderKey(channelId, b);
+}
+
 /** Allowlisted sender ids for a channel. */
 export function getAllowlist(store: Pick<SettingsStore, "getSetting">, channelId: string): string[] {
   return readList(store as SettingsStore, allowlistKey(channelId));
 }
 
 export function isAllowed(store: Pick<SettingsStore, "getSetting">, channelId: string, senderId: string): boolean {
-  return getAllowlist(store, channelId).includes(String(senderId));
+  const key = senderKey(channelId, String(senderId));
+  return getAllowlist(store, channelId).some((x) => senderKey(channelId, x) === key);
 }
 
 /** Display names recorded at pairing time (cosmetic). */
@@ -115,7 +131,7 @@ export interface PairingRequest {
  */
 export function requestPairing(store: SettingsStore, channelId: string, senderId: string, opts: { name?: string; now?: number } = {}): PairingRequest {
   const now = opts.now ?? Date.now();
-  const id = String(senderId);
+  const id = senderKey(channelId, String(senderId));
   if (isAllowed(store, channelId, id)) return { code: "", issued: false, alreadyAllowed: true };
   const pending = readPending(store, channelId, now);
   const existing = pending[id];
@@ -158,7 +174,7 @@ export function confirmPairing(store: SettingsStore, channelId: string, code: st
   }
   const [senderId, p] = hit;
   const allow = getAllowlist(store, channelId);
-  if (!allow.includes(senderId)) store.setSetting(allowlistKey(channelId), [...allow, senderId]);
+  if (!isAllowed(store, channelId, senderId)) store.setSetting(allowlistKey(channelId), [...allow, senderId]);
   if (p.name) store.setSetting(namesKey(channelId), { ...getNames(store, channelId), [senderId]: p.name });
   delete live[senderId];
   store.setSetting(pendingKey(channelId), live);
@@ -173,21 +189,22 @@ export function confirmPairing(store: SettingsStore, channelId: string, code: st
 
 /** Allowlist a sender directly (e.g. the owner's own number typed in the UI). */
 export function addToAllowlist(store: SettingsStore, channelId: string, senderId: string, name?: string): void {
-  const id = String(senderId);
+  const id = senderKey(channelId, String(senderId));
   const allow = getAllowlist(store, channelId);
-  if (!allow.includes(id)) store.setSetting(allowlistKey(channelId), [...allow, id]);
+  if (!isAllowed(store, channelId, id)) store.setSetting(allowlistKey(channelId), [...allow, id]);
   if (name) store.setSetting(namesKey(channelId), { ...getNames(store, channelId), [id]: name });
 }
 
 /** Remove a sender from the allowlist. Returns true when it was present. */
 export function revokePairing(store: SettingsStore, channelId: string, senderId: string): boolean {
-  const id = String(senderId);
+  const id = senderKey(channelId, String(senderId));
   const allow = getAllowlist(store, channelId);
-  if (!allow.includes(id)) return false;
-  store.setSetting(allowlistKey(channelId), allow.filter((x) => x !== id));
+  if (!isAllowed(store, channelId, id)) return false;
+  store.setSetting(allowlistKey(channelId), allow.filter((x) => senderKey(channelId, x) !== id));
   const names = getNames(store, channelId);
-  if (id in names) {
-    delete names[id];
+  const nameKey = Object.keys(names).find((k) => senderKey(channelId, k) === id);
+  if (nameKey !== undefined) {
+    delete names[nameKey];
     store.setSetting(namesKey(channelId), names);
   }
   store.log?.("info", "pairing revoked", { channel: channelId, sender: maskSender(id) });
@@ -197,7 +214,7 @@ export function revokePairing(store: SettingsStore, channelId: string, senderId:
 /** Drop a pending request without allowlisting. */
 export function rejectPending(store: SettingsStore, channelId: string, senderId: string): void {
   const pending = readPending(store, channelId);
-  delete pending[String(senderId)];
+  delete pending[senderKey(channelId, String(senderId))];
   store.setSetting(pendingKey(channelId), pending);
 }
 

@@ -2,7 +2,7 @@
 // of the finished run is composed on the fast model (deterministic fallback
 // from the log when no provider is ready), stored in protocol_runs.report_text
 // and delivered through the Pulse notify path (default channels).
-import type { Protocol, ProtocolRun } from "@jarvis/shared";
+import { DEFAULT_FAST_MODEL, type Protocol, type ProtocolRun } from "@jarvis/shared";
 import * as repo from "../db/repo";
 import * as mk2 from "../db/repo-mk2";
 import { hostLog } from "../core/host";
@@ -35,7 +35,7 @@ export async function composeReport(protocol: Pick<Protocol, "name" | "goal">, r
     const getProvider = (agentMod as Record<string, unknown>).getProvider as (() => { describe(): { ready: boolean }; complete(o: { model?: string; prompt: string; maxTokens?: number; signal?: AbortSignal }): Promise<{ text: string }> }) | undefined;
     const p = typeof getProvider === "function" ? getProvider() : null;
     if (!p || !p.describe().ready) return fallback;
-    const model = repo.getSetting<string>("agent.fastModel", "claude-haiku-4-5");
+    const model = repo.getSetting<string>("agent.fastModel", DEFAULT_FAST_MODEL);
     const log = run.log.slice(-25).map((l) => `${l.level}${l.step ? ` [${l.step}]` : ""}: ${l.message}`).join("\n").slice(0, 6_000);
     const prompt = [
       `Protocol "${protocol.name}" (${protocol.goal}) just ${run.status}${run.error ? ` with error: ${run.error}` : ""}.`,

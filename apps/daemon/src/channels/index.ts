@@ -24,6 +24,9 @@ import { buildChannelInfo } from "./info";
 import { addAllowlistWith, confirmPairingWith, PairingError, replaceAllowlistWith, revokePairingWith, type PairingNotice } from "./pairing-ops";
 import { isEmailAddress, parseList, plainText, splitText, truncateText } from "./text";
 import { voiceReplyFlag } from "./voice-reply";
+import { demoteToContact, IMESSAGE_CHANNEL_ID, isOwnerHandle, migrateIMessageAllowlist } from "../imessage/migrate";
+import { getIMessageService, seenStore, startIMessageService, stopIMessageService } from "../imessage";
+import * as repo from "../db/repo";
 
 export { PairingError } from "./pairing-ops";
 export { defaultCapabilities, WEB_CAPABILITIES, PLAIN_CAPABILITIES } from "./capabilities";
@@ -189,6 +192,12 @@ async function loadAgent(): Promise<Record<string, unknown> | null> {
 
 /** Hand one inbound message to the agent and return its reply (never throws). */
 export async function dispatchInbound(m: InboundMessage): Promise<string> {
+  // Defence in depth: every path to the agent (channel handlers, the node registry's
+  // fallback when a hub entry is not running) passes the iMessage authority gate.
+  if (!mayCommandAgent(m.channel, m, { getSetting: <T,>(k: string, f: T) => repo.getSetting<T>(k, f) })) {
+    hostLog(SCOPE, "debug", `${m.channel}: non-owner message kept away from the agent`);
+    return "";
+  }
   const mod = await loadAgent();
   const fn = mod?.handleInbound;
   if (typeof fn !== "function") return SETUP_REPLY;
@@ -202,9 +211,43 @@ export async function dispatchInbound(m: InboundMessage): Promise<string> {
   }
 }
 
+/**
+ * Command authority gate. On iMessage only the owner's own handles may reach the
+ * tool-running agent; every other sender (even one still on an old allowlist) is a
+ * contact, handled exclusively by the ProxyResponder through the raw hook.
+ */
+/** iMessage channel ids: the hub's own ("imessage") and Mac-node proxies ("imessage__<node>"). */
+export function isIMessageChannelId(channelId: string | undefined): boolean {
+  const id = String(channelId ?? "");
+  return id === IMESSAGE_CHANNEL_ID || id.startsWith(`${IMESSAGE_CHANNEL_ID}__`);
+}
+
+export function mayCommandAgent(channelId: string, m: InboundMessage, store: Pick<SettingsStore, "getSetting">): boolean {
+  if (!isIMessageChannelId(channelId) && !isIMessageChannelId(m.channel)) return true;
+  if ((m.raw as { isGroup?: boolean } | undefined)?.isGroup) return false; // commands come from the owner's 1:1 thread only
+  return isOwnerHandle(store, m.senderId);
+}
+
+/** Give an iMessage channel the persistent seen store and the ProxyResponder hook (duck-typed: node proxies may lack them). */
+function wireIMessage(entry: Entry): void {
+  if (entry.channel.id !== IMESSAGE_CHANNEL_ID) return;
+  const ch = entry.channel as unknown as { setRawInboundHook?: (fn: (m: InboundMessage) => Promise<void>) => void; setSeenStore?: (s: unknown) => void };
+  try {
+    ch.setSeenStore?.(seenStore());
+    // background: the draft runs off the poll loop so a burst from one thread coalesces into one draft.
+    ch.setRawInboundHook?.((m) => getIMessageService().responder.onInbound(m as Parameters<ReturnType<typeof getIMessageService>["responder"]["onInbound"]>[0], { background: true }));
+  } catch (e) {
+    hostLog(SCOPE, "warn", "could not wire the iMessage responder", { error: e });
+  }
+}
+
 function inboundHandlerFor(entry: Entry): (m: InboundMessage) => void {
   return (m) => {
     const msg: InboundMessage = { ...m, channel: m.channel || entry.channel.id };
+    if (!mayCommandAgent(entry.channel.id, msg, entry.ctx)) {
+      hostLog(SCOPE, "debug", `${entry.channel.id}: non-owner message kept away from the agent (proxy responder handles it)`);
+      return;
+    }
     void (async () => {
       const reply = await dispatchInbound(msg);
       if (!reply) return;
@@ -237,6 +280,7 @@ async function startEntry(entry: Entry): Promise<ConnectorStatus> {
     }
     return status;
   }
+  wireIMessage(entry);
   try {
     await entry.channel.start(entry.ctx, inboundHandlerFor(entry));
     entry.running = true;
@@ -276,6 +320,19 @@ export async function startChannels(): Promise<void> {
   if (started) return;
   started = true;
   ensureRegistry();
+  const im = entries.get(IMESSAGE_CHANNEL_ID);
+  if (im) {
+    try {
+      migrateIMessageAllowlist(im.ctx, (msg, extra) => hostLog(SCOPE, "info", msg, extra));
+    } catch (e) {
+      hostLog(SCOPE, "error", "imessage allowlist migration failed", { error: e });
+    }
+  }
+  try {
+    startIMessageService();
+  } catch (e) {
+    hostLog(SCOPE, "error", "imessage service failed to start", { error: e });
+  }
   await Promise.all([...entries.values()].map((entry) => withLock(entry, () => startEntry(entry))));
   const running = [...entries.values()].filter((e) => e.running).map((e) => e.channel.id);
   hostLog(SCOPE, "info", `channels ready: ${running.join(", ") || "none"}`);
@@ -287,6 +344,7 @@ export async function stopChannels(): Promise<void> {
   stopRecheck?.();
   stopRecheck = null;
   await Promise.all([...entries.values()].map((entry) => withLock(entry, () => stopEntry(entry))));
+  stopIMessageService();
   started = false;
 }
 
@@ -408,7 +466,10 @@ export function confirmPairing(channelId: string, code: string, label?: string):
   const entry = entryOf(channelId);
   try {
     // The package emits `channel.paired` through the channel ctx (mirrored to WS/bus) — no extra notify.
-    return confirmPairingWith(storeOf(entry), entry.channel.id, code, undefined, Date.now(), label);
+    const res = confirmPairingWith(storeOf(entry), entry.channel.id, code, undefined, Date.now(), label);
+    // iMessage: pairing makes a non-owner a known contact (policy draft), never a commander.
+    if (entry.channel.id === IMESSAGE_CHANNEL_ID) demoteToContact(storeOf(entry), res.target, res.name);
+    return res;
   } catch (e) {
     if (e instanceof PairingError) throw new ChannelError(e.status, e.message);
     throw e;
@@ -432,7 +493,9 @@ export function addAllowlistEntry(channelId: string, target: string, name?: stri
   const t = normalizeTarget(entry, target);
   if (entry.channel.id === EMAIL_CHANNEL_ID && !isEmailAddress(t)) throw new ChannelError(400, `"${target}" is not an e-mail address`);
   try {
-    return addAllowlistWith(storeOf(entry), entry.channel.id, t, name, announcePairing);
+    const res = addAllowlistWith(storeOf(entry), entry.channel.id, t, name, announcePairing);
+    if (entry.channel.id === IMESSAGE_CHANNEL_ID) demoteToContact(storeOf(entry), res.target, name);
+    return res;
   } catch (e) {
     if (e instanceof PairingError) throw new ChannelError(e.status, e.message);
     throw e;

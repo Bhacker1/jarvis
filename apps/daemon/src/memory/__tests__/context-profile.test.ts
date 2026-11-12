@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { FakeProvider, mk2, repo, resetDb } from "./_fixtures";
+import { FakeProvider, client, mk2, repo, resetDb } from "./_fixtures";
 
 const context = await import("../context");
 const profile = await import("../profile");
@@ -9,6 +9,9 @@ const index = await import("../index");
 
 beforeEach(() => {
   resetDb();
+  // bun runs every test file in one process against the same in-memory DB: knowledge
+  // chunks left by src/knowledge tests would take context slots (9 items instead of 8).
+  client.sqlite.exec("DELETE FROM knowledge_docs");
   providerMod.setProviderForTests(undefined);
 });
 

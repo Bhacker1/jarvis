@@ -137,8 +137,8 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
   return (
     <Card>
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-          <Volume2 size={16} className="text-sky-300" /> Voice
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-fg">
+          <Volume2 size={16} strokeWidth={1.5} className="text-fg-2" /> Voice
         </h2>
         <Toggle
           checked={settings.enabled}
@@ -159,7 +159,7 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
             { value: "say", label: "macOS say" },
           ]}
         />
-        <p className="mt-1.5 text-xs text-zinc-500">
+        <p className="mt-1.5 text-xs text-fg-3">
           {engine === "kokoro"
             ? "Kokoro-82M runs on this Mac — free, offline, and the closest register to JARVIS. The browser falls back to its own voice while the model loads."
             : "Legacy engine: the Mac speaks notifications with say -v, and the browser uses its closest en-GB voice."}
@@ -177,7 +177,7 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
           <div>
             <Label>Kokoro voice</Label>
             {voicesErr && !voices ? (
-              <p className="text-xs text-amber-300">Voice list unavailable: {voicesErr}</p>
+              <p className="text-xs text-fg"><span className="text-signal">[FAILED]</span> Voice list unavailable: {voicesErr}</p>
             ) : (
               <Select value={kokoroVoice} onChange={(e) => setKokoroVoice(e.target.value)} aria-label="Kokoro voice" disabled={!voices}>
                 {!voices && <option value={kokoroVoice}>Loading voices…</option>}
@@ -220,8 +220,8 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
             disabled={!speechOutputSupported()}
             title={speaking ? "Stop preview" : "Preview this voice"}
             className="flex items-center gap-1.5"
-          >
-            {speaking ? <Square size={14} /> : <Play size={14} />}
+           aria-label={speaking ? "Stop preview" : "Preview this voice"}>
+            {speaking ? <Square size={16} strokeWidth={1.5} /> : <Play size={16} strokeWidth={1.5} />}
             {speaking ? "Stop" : "Preview"}
           </Button>
           <AsyncButton
@@ -238,7 +238,7 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
       <div className="mt-4">
         <div className="flex items-center justify-between">
           <Label>Speed</Label>
-          <span className="mono text-xs text-zinc-400">{speed.toFixed(2)}×</span>
+          <span className="mono text-xs text-fg-2">{speed.toFixed(2)}×</span>
         </div>
         <input
           type="range"
@@ -256,9 +256,9 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
             if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key) && speedDirty)
               save({ speed }, `Speed ${speed.toFixed(2)}×`).catch((err) => onError(err.message));
           }}
-          className="mt-1 h-2 w-full cursor-pointer appearance-none rounded-full bg-white/10 accent-indigo-400"
+          className="mt-1 h-2 w-full cursor-pointer appearance-none bg-bg-1"
         />
-        <div className="mt-1 flex justify-between text-[10px] text-zinc-600">
+        <div className="mt-1 flex justify-between text-[11px] text-fg-3">
           <span>0.5× slower</span>
           <span>0.95× default</span>
           <span>1.5× faster</span>
@@ -284,42 +284,42 @@ function StatusLine({
   let tone: string;
   let action: React.ReactNode = null;
   if (err && !status) {
-    icon = <AlertTriangle size={14} />;
+    icon = <AlertTriangle size={16} strokeWidth={1.5} />;
     text = `Model status unavailable: ${err}`;
-    tone = "text-amber-300 border-amber-400/30 bg-amber-500/10";
+    tone = "text-fg border-signal";
   } else if (!status) {
-    icon = <Loader2 size={14} className="animate-spin" />;
+    icon = <Loader2 size={16} strokeWidth={1.5} className="animate-spin" />;
     text = "Checking model…";
-    tone = "text-zinc-300 border-white/10 bg-white/5";
+    tone = "text-fg-2 border-rule bg-bg-1";
   } else if (status.ready) {
-    icon = <CheckCircle2 size={14} />;
+    icon = <CheckCircle2 size={16} strokeWidth={1.5} />;
     text = `Model ready${status.detail ? ` · ${status.detail}` : ""}`;
-    tone = "text-emerald-300 border-emerald-400/30 bg-emerald-500/10";
+    tone = "text-fg-2 border-rule-strong bg-bg-1";
   } else if (status.loading || preloading) {
-    icon = <Loader2 size={14} className="animate-spin" />;
+    icon = <Loader2 size={16} strokeWidth={1.5} className="animate-spin" />;
     text = status.detail || "Loading Kokoro-82M (first run downloads ~90 MB)…";
-    tone = "text-sky-300 border-sky-400/30 bg-sky-500/10";
+    tone = "text-fg-2 border-rule-strong bg-bg-1";
   } else if (status.detail && /error|fail/i.test(status.detail)) {
-    icon = <AlertTriangle size={14} />;
+    icon = <AlertTriangle size={16} strokeWidth={1.5} />;
     text = status.detail;
-    tone = "text-red-300 border-red-400/30 bg-red-500/10";
+    tone = "text-fg border-signal";
     action = (
       <Button variant="ghost" size="sm" onClick={onPreload} className="flex items-center gap-1">
-        <Download size={12} /> Retry
+        <Download size={16} strokeWidth={1.5} /> Retry
       </Button>
     );
   } else {
-    icon = <Download size={14} />;
+    icon = <Download size={16} strokeWidth={1.5} />;
     text = status.detail || "Model not loaded yet.";
-    tone = "text-zinc-300 border-white/10 bg-white/5";
+    tone = "text-fg-2 border-rule bg-bg-1";
     action = (
       <Button variant="ghost" size="sm" onClick={onPreload} className="flex items-center gap-1">
-        <Download size={12} /> Preload
+        <Download size={16} strokeWidth={1.5} /> Preload
       </Button>
     );
   }
   return (
-    <div role="status" aria-live="polite" className={cn("flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs", tone)}>
+    <div role="status" aria-live="polite" className={cn("flex items-center justify-between gap-2 border px-3 py-2 text-xs", tone)}>
       <span className="flex min-w-0 items-center gap-2">
         {icon}
         <span className="truncate">{text}</span>

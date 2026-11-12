@@ -103,6 +103,67 @@ const SUBSTITUTION = /\$\(|`|\$\{|[()]|~\[/;
 /** Output redirection writes files; never auto-approve it. */
 const REDIRECT = /(^|[^<>])>{1,2}(?![&])/;
 
+/**
+ * Shell control / chaining / redirection characters. A command containing ANY of them
+ * is never auto-approved, even when every chained segment would match the allowlist:
+ * allowlist patterns are prefix regexes, so the only safe input is one plain command.
+ */
+const SHELL_METACHAR = /[;&|`<>\n\r]|\$\(/;
+
+/** Wrapper / indirection binaries that run another command (or elevate) — never auto. */
+const WRAPPER_BINARIES: ReadonlySet<string> = new Set([
+  "sudo", "doas", "su", "env", "xargs", "nohup", "nice", "timeout", "time", "command",
+  "builtin", "exec", "eval", "source", ".", "sh", "bash", "zsh", "dash", "fish", "ksh",
+  "osascript", "open", "parallel", "watch", "script", "stdbuf", "chroot", "caffeinate",
+]);
+
+/**
+ * Per-binary arguments that turn an innocuous command into code execution or file writes.
+ * Matched against each whitespace-separated argument (quotes stripped), prefix match.
+ */
+const DANGEROUS_ARGS: Record<string, RegExp> = {
+  // git -c core.sshCommand=… / core.pager / alias.x=!cmd, --upload-pack=cmd, --exec=cmd,
+  // grep -O<cmd> (open-files-in-pager), --output=<file> writes a file.
+  git: /^(-c|--config-env|--upload-pack|--receive-pack|--exec|--exec-path|-O|--open-files-in-pager|--output|--ext-diff|--textconv|--git-dir|--work-tree)/,
+  find: /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
+  // curl/wget: writing files, reading a config file, uploading local files.
+  curl: /^(-o|-O|--output|--remote-name|-K|--config|-T|--upload-file|-d@|--data[-a-z]*=?@|-F|--form)/,
+  wget: /^(-O|--output-document|-o|--output-file|-P|--directory-prefix|-i|--input-file|--post-file|-e|--execute)/,
+  sed: /^(-i|--in-place)/,
+  awk: /system|getline|print\s*>|\|/,
+  tar: /^(--to-command|--checkpoint-action|--use-compress-program|-I$)/,
+  rsync: /^(-e|--rsh|--rsync-path)/,
+  ssh: /^-o/,
+};
+
+
+/**
+ * Conservative deny check for shell auto-approval. True when `command` uses shell
+ * chaining, substitution or redirection, invokes a wrapper binary that runs another
+ * command, or passes a known-dangerous argument to a common binary (`git -c …`,
+ * `find -exec`, `curl -o`, …). A true result forces approval; it never denies outright.
+ */
+export function hasDangerousShellConstruct(command: string): boolean {
+  if (typeof command !== "string") return true;
+  if (SHELL_METACHAR.test(command) || SUBSTITUTION.test(command)) return true;
+  // Parameter expansion ($IFS, $'…' ANSI-C quoting) and brace expansion ({-exec,id})
+  // rewrite words after this check runs: never auto-approve them.
+  if (/[$\{\}]/.test(command)) return true;
+  // The shell removes quotes and backslashes inside words (-ex'e'c, -\c, e"n"v): compare
+  // the words as the binary will receive them.
+  const words = command.trim().split(/\s+/).map((w) => w.replace(/['"\\]/g, "")).filter(Boolean);
+  if (!words.length) return false;
+  // Leading VAR=value assignments (`GIT_SSH_COMMAND=… git fetch`) change how the binary runs.
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) return true;
+  const bin = (words[0]!.split("/").pop() ?? "").toLowerCase();
+  if (WRAPPER_BINARIES.has(bin)) return true;
+  const bad = DANGEROUS_ARGS[bin];
+  if (bad && words.slice(1).some((w) => bad.test(w))) return true;
+  // An unquoted glob in an option word (find . -exe? …) could expand to a dangerous flag.
+  if (bad && command.trim().split(/\s+/).slice(1).some((w) => /^-/.test(w) && /[*?[]/.test(w))) return true;
+  return false;
+}
+
 /** Compile a user-supplied pattern. Accepts `^ls\b` or `/^ls\b/i`. Returns null if invalid. */
 export function compileAllowPattern(pattern: string): RegExp | null {
   if (typeof pattern !== "string") return null;
@@ -122,8 +183,11 @@ export function compileAllowPattern(pattern: string): RegExp | null {
  *
  * Rules (conservative on purpose — this is what lets `shell` tools skip the
  * approval step):
- *  - the command is split on `;`, `&&`, `||`, `|`, `&` and newlines; EVERY
- *    segment must match at least one pattern;
+ *  - any shell chaining/redirection (`;`, `&&`, `||`, `|`, `&`, `<`, `>`,
+ *    newlines), wrapper binaries (`sudo`, `env`, `xargs`, …) and known-dangerous
+ *    arguments (`git -c`, `find -exec`, …) force approval — see
+ *    `hasDangerousShellConstruct`;
+ *  - the remaining single command must match at least one pattern;
  *  - command/process substitution (`$(…)`, backticks, `${…}`), any parenthesis
  *    (zsh `=(…)`, `<(…)`, `(e:…:)` glob qualifiers, subshells) and `~[` are
  *    never allowlisted;
@@ -136,6 +200,7 @@ export function isShellAllowlisted(command: string, patterns: readonly string[])
   if (!cmd) return false;
   if (!patterns || patterns.length === 0) return false;
   if (SUBSTITUTION.test(cmd) || REDIRECT.test(cmd)) return false;
+  if (hasDangerousShellConstruct(cmd)) return false;
 
   const regexes = patterns.map(compileAllowPattern).filter((r): r is RegExp => r !== null);
   if (!regexes.length) return false;

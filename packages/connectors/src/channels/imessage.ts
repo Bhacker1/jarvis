@@ -3,11 +3,13 @@
 // Pairing: an unknown handle gets a code back over iMessage.
 import { Database } from "bun:sqlite";
 import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorRequirement, ConnectorStatus, InboundMessage } from "@jarvis/core";
-import { buildInboundSql, CHAT_DB_PATH, chatDbAccess, chatDbSignature, MAX_ROWID_SQL, rowToInbound, snapshotChatDb, type InboundRow } from "../_util/comms-chatdb";
+import { buildInboundSql, CHAT_DB_PATH, chatDbAccess, chatDbColumns, chatDbSignature, inboundKind, MAX_ROWID_SQL, rowToInbound, snapshotChatDb, snapshotReader, type IMessageRaw, type InboundRow } from "../_util/comms-chatdb";
 import { maskId, plainify } from "../_util/comms-common";
-import { appInstalled, asString, runOsa } from "../_util/sys-osa";
+import { isChatGuid, normalizeHandle } from "../_util/imessage-handle";
+import { sendIMessage, type IMessageServicePref, type SendIMessageResult } from "../_util/imessage-send";
+import { appInstalled } from "../_util/sys-osa";
 import { ChannelBase } from "./_base";
-import { getAllowlist, isAllowed, ownerRequirement, requestPairing } from "./pairing";
+import { getAllowlist, getNames, isAllowed, ownerRequirement, requestPairing, sameSender } from "./pairing";
 
 export const IMESSAGE_POLL_MS = 10_000;
 export const IMESSAGE_LAST_ROWID_KEY = "channels.imessage.lastRowId";
@@ -22,43 +24,48 @@ export const imessageRequirements: ConnectorRequirement[] = [
   ownerRequirement("imessage", "Your own number / Apple ID (default recipient)", "+15551234567"),
 ];
 
-/** AppleScript that sends via iMessage and falls back to SMS relay. */
-export function buildIMessageSendScript(to: string, text: string): string {
-  return `tell application "Messages"
-  try
-    set theService to first service whose service type = iMessage
-    set theBuddy to participant ${asString(to)} of theService
-    send ${asString(text)} to theBuddy
-    return "iMessage"
-  on error errMsg number errNum
-    try
-      set theService to first service whose service type = SMS
-      set theBuddy to participant ${asString(to)} of theService
-      send ${asString(text)} to theBuddy
-      return "SMS"
-    on error errMsg2 number errNum2
-      error "iMessage: " & errMsg & " / SMS: " & errMsg2 number errNum
-    end try
-  end try
-end tell`;
+// Handle normalisation and the AppleScript builder live in the shared _util
+// modules (one sender for the channel and the send_imessage tool).
+export { normalizeHandle } from "../_util/imessage-handle";
+export { buildIMessageSendScript } from "../_util/imessage-send";
+
+/** Send function the channel uses (default: the shared sendIMessage against this channel's chat.db). */
+export type IMessageSendFn = (target: string, text: string, opts: { chatGuid?: string; service?: IMessageServicePref }) => Promise<SendIMessageResult>;
+
+/**
+ * Called for EVERY new chat.db row that is a real message (incoming from anyone,
+ * allowlisted or not, groups included, plus the owner's own from-me rows, flagged
+ * raw.isFromMe), BEFORE allowlist filtering. If it throws, the row is retried on
+ * the next poll (up to IMESSAGE_HOOK_MAX_ATTEMPTS times).
+ */
+export type IMessageRawInboundHook = (m: InboundMessage & { raw: IMessageRaw }) => void | Promise<void>;
+
+/** Persistent "already handled" set keyed by chat.db ROWID (the daemon backs it with imessage_seen). */
+export interface IMessageSeenStore {
+  has(rowid: number): boolean;
+  add(rowid: number): void;
 }
 
-/** Validate a handle (phone or Apple-ID email) and normalise the phone form. */
-export function normalizeHandle(h: string): string {
-  const s = String(h ?? "").trim();
-  if (s.includes("@")) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) throw new Error(`"${h}" is not a valid email handle.`);
-    return s.toLowerCase();
-  }
-  const num = s.replace(/[\s().-]/g, "");
-  if (!/^\+?\d{7,15}$/.test(num)) throw new Error(`"${h}" is not a phone number or email handle.`);
-  return num.startsWith("+") ? num : /^\d{10}$/.test(num) ? `+1${num}` : `+${num}`;
+export interface IMessageChannelOptions {
+  dbPath?: string;
+  send?: IMessageSendFn;
+  onRawInbound?: IMessageRawInboundHook;
+  seen?: IMessageSeenStore;
 }
 
-async function defaultSend(handle: string, text: string): Promise<string> {
-  const r = await runOsa(buildIMessageSendScript(handle, text), { app: "Messages", timeoutMs: 30_000 });
-  if (!r.ok) throw new Error(r.error ?? "Messages.app refused to send");
-  return r.output;
+export const IMESSAGE_POLL_BATCH = 50;
+export const IMESSAGE_HOOK_MAX_ATTEMPTS = 3;
+
+/** Bounded in-memory seen set (default when the host supplies none). */
+export function memorySeenStore(max = 5000): IMessageSeenStore {
+  const set = new Set<number>();
+  return {
+    has: (r) => set.has(r),
+    add: (r) => {
+      set.add(r);
+      if (set.size > max) set.delete(set.values().next().value as number);
+    },
+  };
 }
 
 export class IMessageChannel extends ChannelBase implements Channel {
@@ -69,13 +76,32 @@ export class IMessageChannel extends ChannelBase implements Channel {
   private busy = false;
   private lastSignature = "";
   private dbPath = CHAT_DB_PATH;
-  private readonly sendImpl: (handle: string, text: string) => Promise<string>;
+  private readonly sendImpl: IMessageSendFn;
+  private readonly customSend: boolean;
+  private rawHook: IMessageRawInboundHook | null;
+  private seen: IMessageSeenStore;
+  private hookFailures = new Map<number, number>();
+  /** Result of the most recent send (diagnostics / UI). */
+  lastSend: SendIMessageResult | null = null;
 
-  /** `dbPath` and `send` are injectable for tests (default: real chat.db + Messages.app). */
-  constructor(opts: { dbPath?: string; send?: (handle: string, text: string) => Promise<string> } = {}) {
+  /** `dbPath`, `send`, `onRawInbound` and `seen` are injectable (default: real chat.db + Messages.app, in-memory seen set). */
+  constructor(opts: IMessageChannelOptions = {}) {
     super("imessage");
     if (opts.dbPath) this.dbPath = opts.dbPath;
-    this.sendImpl = opts.send ?? defaultSend;
+    this.customSend = Boolean(opts.send);
+    this.sendImpl = opts.send ?? ((target, text, o) => sendIMessage(target, text, { ...o, readDb: snapshotReader(this.dbPath) }));
+    this.rawHook = opts.onRawInbound ?? null;
+    this.seen = opts.seen ?? memorySeenStore();
+  }
+
+  /** Install / clear the raw inbound hook (the daemon's policy engine). */
+  setRawInboundHook(fn: IMessageRawInboundHook | null): void {
+    this.rawHook = fn;
+  }
+
+  /** Replace the seen store (the daemon passes one backed by imessage_seen). */
+  setSeenStore(store: IMessageSeenStore): void {
+    this.seen = store;
   }
 
   status(ctx: ConnectorContext): ConnectorStatus {
@@ -149,7 +175,14 @@ export class IMessageChannel extends ChannelBase implements Channel {
     }
   }
 
-  /** One polling tick. Exposed for tests (uses the configured dbPath). */
+  /**
+   * One polling tick. Exposed for tests (uses the configured dbPath).
+   *
+   * Delivery is at-least-once with ROWID dedupe: each row is handled (raw hook,
+   * then allowlisted dispatch / pairing), THEN marked seen, THEN the high-water
+   * mark is persisted. A crash mid-row re-reads that row next time; the seen
+   * store stops a row that was fully handled from being delivered twice.
+   */
   async poll(): Promise<InboundMessage[]> {
     const ctx = this.ctx;
     if (!ctx || this.busy) return [];
@@ -158,27 +191,24 @@ export class IMessageChannel extends ChannelBase implements Channel {
     this.busy = true;
     const delivered: InboundMessage[] = [];
     try {
-      const last = ctx.getSetting<number>(IMESSAGE_LAST_ROWID_KEY, 0) ?? 0;
-      const rows = this.withSnapshot((db) => db.query(buildInboundSql(last, 50)).all() as InboundRow[]);
-      this.lastSignature = sig;
-      if (!rows.length) return [];
-      ctx.setSetting(IMESSAGE_LAST_ROWID_KEY, Math.max(last, ...rows.map((r) => Number(r.rowid))));
+      let mark = ctx.getSetting<number>(IMESSAGE_LAST_ROWID_KEY, 0) ?? 0;
+      const rows = this.withSnapshot((db) => db.query(buildInboundSql(mark, IMESSAGE_POLL_BATCH, chatDbColumns(db))).all() as InboundRow[]);
+      let complete = true;
       for (const row of rows) {
-        const inbound = rowToInbound(row, this.id);
-        if (!inbound) continue;
-        if (isAllowed(ctx, this.id, inbound.senderId)) {
-          delivered.push(inbound);
-          this.dispatch(inbound);
-          continue;
+        const rowid = Number(row.rowid);
+        if (rowid <= mark) continue; // same message joined to two chats
+        if (!this.seen.has(rowid)) {
+          const handled = await this.handleRow(ctx, row, delivered);
+          if (!handled) {
+            complete = false;
+            break; // keep the mark here; retry this row next poll
+          }
+          this.seen.add(rowid);
         }
-        const isGroup = Boolean((inbound.raw as { isGroup?: boolean } | undefined)?.isGroup);
-        if (isGroup) continue; // never pair from group chats
-        // SAFETY: iMessage senders are real people texting the owner, not bot users.
-        // NEVER auto-reply to an unknown sender (a pairing text to a friend/customer
-        // would be alarming). Record the pairing request so the owner can confirm it
-        // in Connectors → Channels; the code is shown there, not sent back.
-        requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });
+        mark = rowid;
+        ctx.setSetting(IMESSAGE_LAST_ROWID_KEY, mark);
       }
+      if (complete && rows.length < IMESSAGE_POLL_BATCH) this.lastSignature = sig;
       return delivered;
     } catch (e) {
       this.logError("poll failed", e);
@@ -188,19 +218,84 @@ export class IMessageChannel extends ChannelBase implements Channel {
     }
   }
 
-  private sendRaw(handle: string, text: string): Promise<string> {
-    return this.sendImpl(handle, text);
+  /** Handle one row. Returns false when it must be retried (raw hook threw). */
+  private async handleRow(ctx: ConnectorContext, row: InboundRow, delivered: InboundMessage[]): Promise<boolean> {
+    const kind = inboundKind(row);
+    if (kind === "tapback" || kind === "associated" || kind === "system" || kind === "unsend") {
+      ctx.log("debug", "imessage: ignoring non-message row", { rowid: Number(row.rowid), kind });
+      return true;
+    }
+    const inbound = rowToInbound(row, this.id) as (InboundMessage & { raw: IMessageRaw }) | null;
+    if (!inbound) return true;
+    if (!inbound.senderName && inbound.raw.handleNorm) {
+      const names = getNames(ctx, this.id);
+      const k = Object.keys(names).find((n) => sameSender(this.id, n, inbound.raw.handleNorm));
+      if (k) inbound.senderName = names[k];
+    }
+    if (this.rawHook) {
+      try {
+        await this.rawHook(inbound);
+        this.hookFailures.delete(inbound.raw.rowid);
+      } catch (e) {
+        const n = (this.hookFailures.get(inbound.raw.rowid) ?? 0) + 1;
+        this.hookFailures.set(inbound.raw.rowid, n);
+        this.logError(`raw inbound hook failed for row ${inbound.raw.rowid} (attempt ${n}/${IMESSAGE_HOOK_MAX_ATTEMPTS})`, e);
+        if (n < IMESSAGE_HOOK_MAX_ATTEMPTS) return false;
+        this.hookFailures.delete(inbound.raw.rowid); // give up on the hook; still dispatch below
+      }
+    }
+    if (kind === "from_me") return true; // the owner's own messages never reach the agent
+    if (isAllowed(ctx, this.id, inbound.senderId)) {
+      delivered.push(inbound);
+      this.dispatch(inbound);
+      return true;
+    }
+    if (inbound.raw.isGroup) return true; // never pair from group chats
+    // SAFETY: iMessage senders are real people texting the owner, not bot users.
+    // NEVER auto-reply to an unknown sender (a pairing text to a friend/customer
+    // would be alarming). Record the pairing request so the owner can confirm it
+    // in Connectors → Channels; the code is shown there, not sent back.
+    requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });
+    return true;
+  }
+
+  /**
+   * Where a message goes. Replies to a GROUP message go to that conversation's
+   * chat GUID, never to the sender's 1:1 thread. Everything else resolves through
+   * the allowlist (a chat GUID on the allowlist is sent to as a conversation).
+   */
+  resolveDestination(target: string | undefined, msg: Parameters<Channel["send"]>[1]): { handle?: string; chatGuid?: string } {
+    const ctx = this.requireCtx();
+    const reply = msg.replyTo?.channel === this.id ? msg.replyTo : undefined;
+    const raw = reply?.raw as Partial<IMessageRaw> | undefined;
+    if (reply && raw?.isGroup) {
+      const guid = raw.chatGuid || "";
+      const t = target === undefined ? "" : String(target);
+      const aimsAtThread = t === "" || t === guid || t === reply.threadKey || sameSender(this.id, t, reply.senderId);
+      if (aimsAtThread) {
+        if (!isChatGuid(guid)) throw new Error("imessage: cannot reply to this group: its chat GUID is unknown (refusing to fall back to the sender's 1:1 thread).");
+        if (!isAllowed(ctx, this.id, reply.senderId) && !isAllowed(ctx, this.id, guid)) throw new Error(`${this.id}: target is not on the allowlist; only paired recipients can be messaged.`);
+        return { chatGuid: guid };
+      }
+    }
+    const t = this.resolveTarget(target, msg);
+    if (isChatGuid(t)) return { chatGuid: t };
+    return { handle: normalizeHandle(t) };
   }
 
   async send(target: string | undefined, msg: Parameters<Channel["send"]>[1]): Promise<void> {
     const ctx = this.requireCtx();
-    if (!IS_MAC) throw new Error("iMessage sending is macOS only.");
-    const handle = normalizeHandle(this.resolveTarget(target, msg));
+    if (!IS_MAC && !this.customSend) throw new Error("iMessage sending is macOS only.");
+    const dest = this.resolveDestination(target, msg);
     const text = plainify(msg.text);
     const parts = text.length > this.capabilities.maxLength ? [text.slice(0, this.capabilities.maxLength - 1) + "…"] : [text];
-    for (const p of parts) if (p) await this.sendRaw(handle, p);
+    for (const p of parts) {
+      if (!p) continue;
+      const res = await this.sendImpl(dest.chatGuid ?? dest.handle!, p, dest.chatGuid ? { chatGuid: dest.chatGuid } : { service: "auto" });
+      this.lastSend = res;
+      if (!res.ok) throw new Error(`iMessage send failed: ${res.error ?? "unknown error"}`);
+    }
     if (msg.images?.length) ctx.log("warn", "imessage: image attachments are not supported via AppleScript; sent text only");
-    ctx.log("debug", "imessage sent", { to: maskId(handle), chars: text.length });
+    ctx.log("debug", "imessage sent", { to: maskId(dest.chatGuid ?? dest.handle!), chars: text.length, status: this.lastSend?.status, service: this.lastSend?.service });
   }
 }
-

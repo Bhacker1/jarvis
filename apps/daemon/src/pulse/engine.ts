@@ -46,6 +46,7 @@ export interface PulseSettings {
   quietEnd: string;
   quietUntil: number | null;
   channels: string[];
+  /** Model for pulse turns: `pulse.model` when set, else the fast model (agent.fastModel). */
   model: string | null;
   agentModel: string;
   timezone: string;
@@ -72,7 +73,7 @@ export function pulseSettings(): PulseSettings {
     quietEnd: String(setting("pulse.quietEnd", d["pulse.quietEnd"])),
     quietUntil: typeof quietUntil === "number" && Number.isFinite(quietUntil) ? quietUntil : null,
     channels: Array.isArray(channels) && channels.length ? channels.map(String) : [...d["pulse.channels"]],
-    model: (setting<string | null>("pulse.model", null) || null) as string | null,
+    model: (setting<string | null>("pulse.model", null) || String(setting("agent.fastModel", d["agent.fastModel"])) || null) as string | null,
     agentModel: String(setting("agent.model", d["agent.model"])),
     timezone: String(setting("timezone", d.timezone)),
     briefingHour: Number(setting("briefingHour", 8)),
@@ -532,8 +533,9 @@ export async function runHeartbeat(reason = "heartbeat"): Promise<{ pulseId: str
   const fingerprint = scheduled ? `heartbeat-${hourBucket(now, s.timezone)}` : `heartbeat-${reason}-${now}`;
   lastHeartbeatAt = now;
   suppressScheduleOnce = true;
+  let emitted: ReturnType<typeof emitEvent> = null;
   try {
-    emitEvent(
+    emitted = emitEvent(
       {
         type: "pulse.heartbeat",
         title: "Heartbeat",
@@ -548,6 +550,12 @@ export async function runHeartbeat(reason = "heartbeat"): Promise<{ pulseId: str
     suppressScheduleOnce = false;
   }
   debouncer?.cancel();
+  // A scheduled heartbeat already seen this hour (deduped) with nothing else pending
+  // has nothing for the model to look at: skip the turn instead of spending tokens.
+  if (!emitted && safe(() => mk2.countUnhandledEvents(), 1) === 0) {
+    hostLog(SCOPE, "debug", "heartbeat deduped and no unhandled events; pulse turn skipped", { reason });
+    return null;
+  }
   const pulse = await runPulseTurn({ heartbeat: true, reason });
   return pulse ? { pulseId: pulse.id } : null;
 }

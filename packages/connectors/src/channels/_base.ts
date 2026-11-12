@@ -1,7 +1,7 @@
 // Small shared pieces for the channel implementations: a ctx holder with a clear
 // "not started" error, allowlist-aware target resolution and inbound dispatch.
 import type { ConnectorContext, InboundMessage, OutboundMessage } from "@jarvis/core";
-import { getAllowlist, getOwner, isAllowed } from "./pairing";
+import { getAllowlist, getOwner, isAllowed, sameSender } from "./pairing";
 
 export class ChannelBase {
   protected ctx: ConnectorContext | null = null;
@@ -40,8 +40,8 @@ export class ChannelBase {
       return t;
     }
     const t = String(target);
-    if (isAllowed(ctx, this.id, t) || (owner !== null && t === owner)) return t;
-    if (msg.replyTo && msg.replyTo.channel === this.id && (msg.replyTo.threadKey === t || msg.replyTo.senderId === t) && isAllowed(ctx, this.id, msg.replyTo.senderId)) return t;
+    if (isAllowed(ctx, this.id, t) || (owner !== null && sameSender(this.id, t, owner))) return t;
+    if (msg.replyTo && msg.replyTo.channel === this.id && (msg.replyTo.threadKey === t || sameSender(this.id, msg.replyTo.senderId, t)) && isAllowed(ctx, this.id, msg.replyTo.senderId)) return t;
     throw new Error(`${this.id}: target is not on the allowlist; only paired recipients can be messaged.`);
   }
 

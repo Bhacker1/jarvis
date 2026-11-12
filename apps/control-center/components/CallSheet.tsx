@@ -10,7 +10,7 @@
 // audio, mic, wake lock, network.
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Phone, PhoneOff, Mic, MicOff, Volume2, Keyboard, AlertTriangle, Sparkles, X, Send } from "lucide-react";
 import { api } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
@@ -59,6 +59,7 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
 
   const [needsTap, setNeedsTap] = useState(false);
   const [interim, setInterim] = useState("");
+  const reduceMotion = useReducedMotion();
   const [draft, setDraft] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [micSupported, setMicSupported] = useState(true);
@@ -441,12 +442,13 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
           role="dialog"
           aria-modal="true"
           aria-label={ringing ? "Incoming call from JARVIS" : "Call with JARVIS"}
-          initial={{ opacity: 0, y: 48 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 48 }}
-          transition={{ type: "spring", stiffness: 260, damping: 28 }}
+          // The sheet appearing IS the call arriving: the one motion kept here.
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: reduceMotion ? 0 : 0.12, ease: "linear" }}
           onPointerDown={ringing && needsTap ? retryRing : undefined}
-          className="fixed inset-0 z-[100] flex flex-col overflow-hidden bg-[#070a12]/95 text-white backdrop-blur-xl"
+          className="fixed inset-0 z-[100] flex flex-col overflow-hidden bg-bg text-fg"
           style={{
             paddingTop: "max(env(safe-area-inset-top), 16px)",
             paddingBottom: "max(env(safe-area-inset-bottom), 16px)",
@@ -454,34 +456,21 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
             paddingRight: "max(env(safe-area-inset-right), 16px)",
           }}
         >
-          {/* ambient glow */}
-          <div
-            aria-hidden
-            className={cn(
-              "pointer-events-none absolute inset-0 -z-10 transition-colors duration-700",
-              ringing && "bg-[radial-gradient(60%_40%_at_50%_20%,rgba(99,102,241,0.28),transparent)]",
-              state.phase === "listening" && "bg-[radial-gradient(60%_40%_at_50%_20%,rgba(16,185,129,0.22),transparent)]",
-              state.phase === "speaking" && "bg-[radial-gradient(60%_40%_at_50%_20%,rgba(129,140,248,0.3),transparent)]",
-              (state.phase === "thinking" || state.phase === "connecting") && "bg-[radial-gradient(60%_40%_at_50%_20%,rgba(139,92,246,0.18),transparent)]",
-              ended && "bg-[radial-gradient(60%_40%_at_50%_20%,rgba(113,113,122,0.18),transparent)]",
-            )}
-          />
-
           {/* top bar */}
-          <div className="mx-auto flex w-full max-w-lg items-center justify-between px-1 pt-1 text-xs text-zinc-400">
+          <div className="mx-auto flex w-full max-w-lg items-center justify-between px-1 pt-1 text-xs text-fg-2">
             <span className="flex items-center gap-1.5">
-              <span className={cn("h-1.5 w-1.5 rounded-full", ringing ? "bg-indigo-400 pulse-dot" : ended ? "bg-zinc-500" : "bg-emerald-400 pulse-dot")} />
+              <span className={cn("h-1.5 w-1.5", ringing ? "bg-signal pulse-dot" : ended ? "bg-fg-3" : "bg-fg-2 pulse-dot")} />
               {ringing ? "Incoming call" : ended ? "Call ended" : "On a call"}
             </span>
             <span className="flex items-center gap-3">
               {connected && (
-                <span className="mono tabular-nums text-zinc-200" aria-label="Elapsed time">
+                <span className="mono tabular-nums text-fg" aria-label="Elapsed time">
                   {elapsed}
                 </span>
               )}
               {ended && (
-                <button onClick={dismiss} aria-label="Close" className="grid h-9 w-9 place-items-center rounded-full bg-white/5 text-zinc-300 hover:bg-white/10">
-                  <X size={16} />
+                <button onClick={dismiss} aria-label="Close" className="grid h-9 w-9 place-items-center bg-bg-1 text-fg-2 hover:bg-bg-1">
+                  <X size={16} strokeWidth={1.5} />
                 </button>
               )}
             </span>
@@ -495,54 +484,54 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
             </h1>
             {ringing && (
               <>
-                {preview && <p className="mt-3 max-w-sm text-balance text-base text-zinc-300">{preview}</p>}
+                {preview && <p className="mt-3 max-w-sm text-balance text-base text-fg-2">{preview}</p>}
                 {needsTap ? (
-                  <p className="mt-4 text-sm text-indigo-300">Tap to answer</p>
+                  <p className="mt-4 text-sm text-fg">Tap to answer</p>
                 ) : (
-                  <p className="mt-4 text-xs text-zinc-500">Pulse-to-phone, no carrier required</p>
+                  <p className="mt-4 text-xs text-fg-3">Pulse-to-phone, no carrier required</p>
                 )}
               </>
             )}
             {active && (
-              <p className="mt-1 flex items-center gap-2 text-xs text-zinc-400" aria-live="polite">
-                <StatusChip on={state.phase === "speaking"} icon={<Volume2 size={12} />} label="Speaker" tone="indigo" />
+              <p className="mt-1 flex items-center gap-2 text-xs text-fg-2" aria-live="polite">
+                <StatusChip on={state.phase === "speaking"} icon={<Volume2 size={16} strokeWidth={1.5} />} label="Speaker" tone="indigo" />
                 <StatusChip
                   on={state.phase === "listening" && !state.textMode}
-                  icon={state.textMode || !micSupported ? <MicOff size={12} /> : <Mic size={12} />}
+                  icon={state.textMode || !micSupported ? <MicOff size={16} strokeWidth={1.5} /> : <Mic size={16} strokeWidth={1.5} />}
                   label={state.textMode ? "Typing" : micSupported ? "Mic" : "No mic"}
                   tone="emerald"
                 />
               </p>
             )}
-            {ended && state.transcript.length === 0 && preview && <p className="mt-3 max-w-sm text-sm text-zinc-400">{preview}</p>}
+            {ended && state.transcript.length === 0 && preview && <p className="mt-3 max-w-sm text-sm text-fg-2">{preview}</p>}
           </div>
 
           {/* transcript */}
           {connected && (
-            <div className="mx-auto mt-4 flex w-full max-w-lg min-h-0 flex-1 flex-col overflow-y-auto rounded-2xl border border-white/5 bg-white/[0.03] p-3" aria-label="Call transcript" aria-live="polite">
-              {state.transcript.length === 0 && state.phase === "connecting" && <p className="text-center text-xs text-zinc-500">Connecting…</p>}
+            <div className="mx-auto mt-4 flex w-full max-w-lg min-h-0 flex-1 flex-col overflow-y-auto border border-rule bg-bg-1 p-3" aria-label="Call transcript" aria-live="polite">
+              {state.transcript.length === 0 && state.phase === "connecting" && <p className="text-center text-xs text-fg-3">Connecting…</p>}
               <div className="flex flex-col gap-2">
                 {state.transcript.map((t, i) => (
-                  <motion.div key={`${t.at}-${i}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={cn("flex", t.role === "user" ? "justify-end" : "justify-start")}>
-                    <div className={cn("max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-snug", t.role === "user" ? "rounded-br-sm bg-emerald-500/20 text-emerald-50" : "rounded-bl-sm bg-indigo-500/20 text-indigo-50")}>
+                  <div key={`${t.at}-${i}`} className={cn("flex", t.role === "user" ? "justify-end" : "justify-start")}>
+                    <div className={cn("max-w-[85%] whitespace-pre-wrap px-3.5 py-2 text-sm leading-snug", t.role === "user" ? "border border-rule text-fg-2" : "bg-bg text-fg")}>
                       {t.text}
                     </div>
-                  </motion.div>
+                  </div>
                 ))}
                 {interim && state.phase === "listening" && (
                   <div className="flex justify-end">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-emerald-500/10 px-3.5 py-2 text-sm italic text-emerald-200/70">{interim}</div>
+                    <div className="max-w-[85%] bg-bg-1 px-3.5 py-2 text-sm italic text-fg-2">{interim}</div>
                   </div>
                 )}
                 {state.phase === "thinking" && (
                   <div className="flex justify-start">
-                    <div className="rounded-2xl rounded-bl-sm bg-indigo-500/10 px-3.5 py-2 text-sm text-indigo-200/70">
+                    <div className="bg-bg-1 px-3.5 py-2 text-sm text-fg">
                       <Dots />
                     </div>
                   </div>
                 )}
                 {active && state.silentRounds > 0 && state.phase === "listening" && !state.textMode && (
-                  <p className="text-center text-[11px] text-zinc-500">Nothing heard — speak, or switch to typing below.</p>
+                  <p className="text-center text-[11px] text-fg-3">Nothing heard — speak, or switch to typing below.</p>
                 )}
               </div>
               <div ref={transcriptEndRef} />
@@ -551,8 +540,8 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
 
           {/* error */}
           {state.error && (
-            <div className="mx-auto mt-3 flex w-full max-w-lg items-start gap-2 rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-100" role="alert">
-              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            <div className="mx-auto mt-3 flex w-full max-w-lg items-start gap-2 border border-signal px-3 py-2 text-xs text-fg" role="alert">
+              <AlertTriangle size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" />
               <span className="min-w-0 flex-1">{state.error}</span>
             </div>
           )}
@@ -574,11 +563,11 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
                 disabled={state.phase !== "listening"}
                 autoComplete="off"
                 enterKeyHint="send"
-                className="h-12 min-w-0 flex-1 rounded-xl border border-white/10 bg-white/5 px-4 text-base text-white placeholder:text-zinc-500 outline-none focus:border-indigo-400/50 disabled:opacity-50"
+                className="h-12 min-w-0 flex-1 border border-rule bg-bg-1 px-4 text-base text-fg placeholder:text-fg-3 rounded-[2px] focus-visible:border-signal disabled:opacity-50"
                 aria-label="Your reply"
               />
-              <button type="submit" disabled={!draft.trim() || state.phase !== "listening"} aria-label="Send" className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-indigo-500 text-white disabled:opacity-40">
-                <Send size={18} />
+              <button type="submit" disabled={!draft.trim() || state.phase !== "listening"} aria-label="Send" className="grid h-12 w-12 shrink-0 place-items-center bg-signal text-on-signal disabled:opacity-40">
+                <Send size={16} strokeWidth={1.5} />
               </button>
             </form>
           )}
@@ -587,8 +576,8 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
           <div className="mx-auto mt-auto w-full max-w-lg pt-5">
             {ringing && (
               <div className="flex items-end justify-around px-4">
-                <RoundButton onClick={decline} label="Decline" tone="red" icon={<PhoneOff size={28} />} />
-                <RoundButton onClick={answer} label="Answer" tone="green" icon={<Phone size={28} />} pulse />
+                <RoundButton onClick={decline} label="Decline" tone="red" icon={<PhoneOff size={16} strokeWidth={1.5} />} />
+                <RoundButton onClick={answer} label="Answer" tone="green" icon={<Phone size={16} strokeWidth={1.5} />} pulse />
               </div>
             )}
             {active && (
@@ -599,15 +588,15 @@ export function CallSheet({ initialCallId }: CallSheetProps) {
                   tone="grey"
                   small
                   disabled={state.textMode && !micSupported}
-                  icon={state.textMode ? <Mic size={22} /> : <Keyboard size={22} />}
+                  icon={state.textMode ? <Mic size={16} strokeWidth={1.5} /> : <Keyboard size={16} strokeWidth={1.5} />}
                 />
-                <RoundButton onClick={hangup} label="Hang up" tone="red" icon={<PhoneOff size={28} />} />
+                <RoundButton onClick={hangup} label="Hang up" tone="red" icon={<PhoneOff size={16} strokeWidth={1.5} />} />
                 <div className="w-16" aria-hidden />
               </div>
             )}
             {ended && (
               <div className="flex items-end justify-center px-4">
-                <RoundButton onClick={dismiss} label="Close" tone="grey" icon={<X size={26} />} />
+                <RoundButton onClick={dismiss} label="Close" tone="grey" icon={<X size={16} strokeWidth={1.5} />} />
               </div>
             )}
           </div>
@@ -625,42 +614,27 @@ function Avatar({ phase, compact }: { phase: CallUiState["phase"]; compact: bool
   const speaking = phase === "speaking";
   const listening = phase === "listening";
   const busy = phase === "thinking" || phase === "connecting";
-  const ringColor = listening ? "bg-emerald-400/40" : speaking ? "bg-indigo-300/50" : "bg-indigo-400/40";
-  const animateRings = ringing || speaking || listening;
-  const period = ringing ? 1.8 : speaking ? 1.1 : 2.2;
   return (
     <div className={cn("relative grid place-items-center", size)}>
-      {animateRings &&
-        [0, 1].map((i) => (
-          <motion.span
-            key={i}
-            aria-hidden
-            className={cn("absolute inset-0 rounded-full", ringColor)}
-            initial={{ scale: 1, opacity: 0.55 }}
-            animate={{ scale: ringing ? 1.9 : 1.5, opacity: 0 }}
-            transition={{ duration: period, repeat: Infinity, ease: "easeOut", delay: (i * period) / 2 }}
-          />
-        ))}
-      {busy && <motion.span aria-hidden className="absolute -inset-1 rounded-full border-2 border-dashed border-violet-300/40" animate={{ rotate: 360 }} transition={{ duration: 6, repeat: Infinity, ease: "linear" }} />}
-      <motion.div
-        animate={ringing ? { rotate: [0, -6, 6, -6, 6, 0] } : { rotate: 0 }}
-        transition={ringing ? { duration: 0.7, repeat: Infinity, repeatDelay: 1.1 } : undefined}
+      {/* ringing: a blinking signal outline (static under reduced motion) */}
+      {ringing && <span aria-hidden className="pulse-dot absolute -inset-2 border-2 border-signal" />}
+      {busy && <span aria-hidden className="absolute -inset-1 border border-dashed border-rule-strong" />}
+      <div
         className={cn(
-          "relative grid place-items-center rounded-full bg-gradient-to-br from-indigo-400 to-violet-600 text-white shadow-2xl shadow-indigo-500/30",
+          "relative grid place-items-center border text-fg transition-state",
           size,
-          speaking && "ring-4 ring-indigo-300/50",
-          listening && "ring-4 ring-emerald-300/50",
+          speaking ? "border-fg bg-bg-1" : listening ? "border-fg-2" : "border-rule-strong",
         )}
       >
-        <Sparkles size={compact ? 28 : 48} />
-      </motion.div>
+        <Sparkles size={compact ? 24 : 40} strokeWidth={1.5} aria-hidden />
+      </div>
     </div>
   );
 }
 
 function StatusChip({ on, icon, label, tone }: { on: boolean; icon: React.ReactNode; label: string; tone: "indigo" | "emerald" }) {
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-0.5", on ? (tone === "indigo" ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-100" : "border-emerald-400/40 bg-emerald-500/15 text-emerald-100") : "border-white/10 text-zinc-500")}>
+    <span data-tone={tone} className={cn("label inline-flex h-6 items-center gap-1 border px-2", on ? "border-rule-strong text-fg" : "border-rule text-fg-3")}>
       {icon} {label}
     </span>
   );
@@ -670,7 +644,7 @@ function Dots() {
   return (
     <span className="inline-flex gap-1" aria-label="JARVIS is thinking">
       {[0, 1, 2].map((i) => (
-        <motion.span key={i} className="h-1.5 w-1.5 rounded-full bg-current" animate={{ opacity: [0.2, 1, 0.2] }} transition={{ duration: 1.1, repeat: Infinity, delay: i * 0.18 }} />
+        <span key={i} className="pulse-dot h-1.5 w-1.5 bg-current" style={{ animationDelay: `${i * 0.18}s` }} />
       ))}
     </span>
   );
@@ -693,27 +667,28 @@ function RoundButton({
   small?: boolean;
   disabled?: boolean;
 }) {
+  // green = accept (the primary action: signal); red = hang up / decline
+  // (destructive: fg on a signal outline); grey = secondary.
   const tones = {
-    red: "bg-red-500 hover:bg-red-400 text-white shadow-red-500/30",
-    green: "bg-emerald-500 hover:bg-emerald-400 text-white shadow-emerald-500/30",
-    grey: "bg-white/10 hover:bg-white/15 text-zinc-100 shadow-black/20",
+    red: "border border-signal bg-bg text-fg hover:bg-bg-1",
+    green: "border border-signal bg-signal text-on-signal hover:opacity-90",
+    grey: "border border-rule-strong bg-bg text-fg hover:bg-bg-1",
   };
   return (
     <div className="flex w-20 flex-col items-center gap-2">
       <div className="relative">
-        {pulse && !disabled && <motion.span aria-hidden className="absolute inset-0 rounded-full bg-emerald-400/40" animate={{ scale: [1, 1.45], opacity: [0.6, 0] }} transition={{ duration: 1.4, repeat: Infinity, ease: "easeOut" }} />}
-        <motion.button
+        {pulse && !disabled && <span aria-hidden className="pulse-dot absolute -inset-1.5 border border-signal" />}
+        <button
           type="button"
           onClick={onClick}
           disabled={disabled}
           aria-label={label}
-          whileTap={{ scale: 0.92 }}
-          className={cn("relative grid place-items-center rounded-full shadow-xl transition disabled:opacity-40", small ? "h-14 w-14" : "h-[72px] w-[72px]", tones[tone])}
+          className={cn("relative grid place-items-center transition-state disabled:opacity-40", small ? "h-14 w-14" : "h-[72px] w-[72px]", tones[tone])}
         >
           {icon}
-        </motion.button>
+        </button>
       </div>
-      <span className="text-xs text-zinc-300">{label}</span>
+      <span className="label text-fg-2">{label}</span>
     </div>
   );
 }

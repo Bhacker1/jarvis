@@ -1,7 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AnimatePresence, motion } from "framer-motion";
 import {
   Send,
   Mic,
@@ -542,12 +541,12 @@ export default function JarvisPage() {
       <CallSheet initialCallId={incomingCallId} />
       {camStream && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4" role="dialog" aria-label="Camera">
-          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-zinc-900 p-3">
-            <video ref={camVideoRef} autoPlay playsInline muted className="aspect-video w-full rounded-xl bg-black object-cover" />
+          <div className="w-full max-w-lg border border-rule bg-bg-1 p-3">
+            <video ref={camVideoRef} autoPlay playsInline muted className="aspect-video w-full bg-black object-cover" />
             <div className="mt-3 flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setCamStream(null)}>Cancel</Button>
               <Button onClick={() => void snapCamera()} title="Capture">
-                <Camera size={16} /> Capture
+                <Camera size={16} strokeWidth={1.5} /> Capture
               </Button>
             </div>
           </div>
@@ -556,12 +555,12 @@ export default function JarvisPage() {
       {/* Conversation list — desktop */}
       <aside className="hidden w-60 shrink-0 flex-col lg:flex">
         <div className="mb-3 flex items-center justify-between px-1">
-          <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Conversations</span>
-          <button onClick={newConversation} title="New conversation" className="rounded-lg p-1 text-zinc-400 hover:bg-white/5 hover:text-white">
-            <Plus size={16} />
+          <span className="label text-fg-2">Conversations</span>
+          <button onClick={newConversation} title="New conversation" className="p-1 text-fg-2 hover:bg-bg-1 hover:text-fg" aria-label="New conversation">
+            <Plus size={16} strokeWidth={1.5} />
           </button>
         </div>
-        {convError && <div className="mb-2 text-xs text-red-300">{convError}</div>}
+        {convError && <div className="mb-2 text-xs text-fg">{convError}</div>}
         <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-1">
           {conversations.length === 0 && !convError && (
             <ConversationRow
@@ -589,41 +588,35 @@ export default function JarvisPage() {
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <div className="relative h-9 w-9 shrink-0" aria-live="polite" aria-label={speaking ? "JARVIS is speaking" : undefined}>
-              {speaking && (
-                <>
-                  <span aria-hidden className="absolute inset-0 animate-ping rounded-xl bg-indigo-400/40 [animation-duration:1.6s]" />
-                  <span aria-hidden className="absolute -inset-1 rounded-2xl bg-indigo-400/20 blur-md animate-pulse" />
-                </>
-              )}
               <div
                 className={cn(
-                  "relative grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-indigo-400 to-violet-600 text-white shadow-lg shadow-indigo-500/20 transition-shadow",
-                  speaking && "shadow-indigo-400/50 ring-2 ring-indigo-300/50",
+                  "relative grid h-9 w-9 place-items-center border border-rule-strong text-fg",
+                  speaking && "border-fg bg-bg-1",
                 )}
               >
-                <Sparkles size={18} />
+                <Sparkles size={16} strokeWidth={1.5} />
               </div>
             </div>
             <div className="min-w-0">
               <button
                 onClick={() => setConvMenu((v) => !v)}
-                className="flex max-w-full items-center gap-1 text-left text-base font-semibold text-white lg:pointer-events-none"
+                className="flex max-w-full items-center gap-1 text-left text-base font-semibold text-fg lg:pointer-events-none"
                 aria-haspopup="listbox"
                 aria-expanded={convMenu}
               >
                 <span className="truncate">{title}</span>
-                <ChevronDown size={14} className="shrink-0 text-zinc-500 lg:hidden" />
+                <ChevronDown size={16} strokeWidth={1.5} className="shrink-0 text-fg-3 lg:hidden" />
               </button>
-              <p className="truncate text-[11px] text-zinc-500">
+              <p className="truncate text-[11px] text-fg-3">
                 {provider ? (
                   provider.ready ? (
                     <>
-                      <span className="text-emerald-400">●</span> {provider.label}
+                      <span className="text-fg-2">●</span> {provider.label}
                       {provider.model ? ` · ${provider.model}` : ""}
                     </>
                   ) : (
                     <>
-                      <span className="text-red-400">●</span> no provider
+                      <span className="text-fg">●</span> no provider
                     </>
                   )
                 ) : (
@@ -631,7 +624,7 @@ export default function JarvisPage() {
                 )}
                 {active?.channelOrigin && active.channelOrigin !== "web" ? ` · from ${active.channelOrigin}` : ""}
                 {earsOn && (
-                  <span className={cn("ml-1", earsState === "error" ? "text-red-300" : earsState === "capturing" ? "text-indigo-200" : "text-zinc-400")}>
+                  <span className={cn("ml-1", earsState === "error" ? "text-fg" : earsState === "capturing" ? "text-fg" : "text-fg-2")}>
                     {" · "}
                     {earsState === "capturing"
                       ? earsHeard
@@ -650,50 +643,47 @@ export default function JarvisPage() {
           <div className="flex shrink-0 items-center gap-1.5">
             {mounted && earsSupported() && (
               <Button
-                variant={earsOn ? "primary" : "ghost"}
+                variant="ghost"
                 size="sm"
                 title={earsOn ? `Listening for “${presenceRef.current.wakeWord}” — tap to stop` : `Listen for “${presenceRef.current.wakeWord}” while this page is open`}
                 onClick={toggleEars}
-                className={cn(earsOn && earsState === "capturing" && "ring-2 ring-indigo-300/60")}
+                className={cn(earsOn && "border-fg-3 bg-bg-1 text-fg", earsOn && earsState === "capturing" && "border-fg")}
                 aria-pressed={earsOn}
               >
-                <Ear size={15} className={cn(earsOn && earsState === "listening" && "animate-pulse")} />
+                <Ear size={16} strokeWidth={1.5} className={cn(earsOn && earsState === "listening" && "animate-pulse")} />
                 <span className="sr-only">{earsOn ? "Stop listening for the wake word" : "Listen for the wake word"}</span>
               </Button>
             )}
             {mounted && speechOutputSupported() && speaking && (
-              <Button variant="ghost" size="sm" title="Stop speaking" onClick={() => stopSpeaking()} className="text-indigo-200">
-                <Square size={13} />
+              <Button variant="ghost" size="sm" title="Stop speaking" onClick={() => stopSpeaking()} className="text-fg">
+                <Square size={16} strokeWidth={1.5} />
                 <span className="sr-only">Stop speaking</span>
               </Button>
             )}
             {mounted && speechOutputSupported() && (
               <Button
-                variant={speakOn ? "primary" : "ghost"}
+                variant="ghost"
                 size="sm"
                 title={speakOn ? "Voice replies on" : "Read replies aloud"}
                 onClick={toggleSpeak}
-                className={cn(speaking && "ring-2 ring-indigo-300/60")}
-              >
-                {speakOn ? <Volume2 size={15} className={cn(speaking && "animate-pulse")} /> : <VolumeX size={15} />}
+                className={cn(speakOn && "border-fg-3 bg-bg-1 text-fg", speaking && "border-fg")}
+                aria-pressed={speakOn}>
+                {speakOn ? <Volume2 size={16} strokeWidth={1.5} className={cn(speaking && "animate-pulse")} /> : <VolumeX size={16} strokeWidth={1.5} />}
                 <span className="sr-only">{speakOn ? "Voice replies on" : "Read replies aloud"}</span>
               </Button>
             )}
             <Button variant="ghost" size="sm" onClick={newConversation} title="New conversation">
-              <Plus size={15} className="sm:mr-1" />
+              <Plus size={16} strokeWidth={1.5} className="sm:mr-1" />
               <span className="hidden sm:inline">New</span>
             </Button>
           </div>
         </div>
 
         {/* Mobile conversation picker */}
-        <AnimatePresence>
+        <>
           {convMenu && (
-            <motion.div
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              className="glass mb-3 rounded-2xl p-2 lg:hidden"
+            <div
+              className="border border-rule mb-3 p-2 lg:hidden"
               role="listbox"
             >
               {conversations.map((c) => (
@@ -709,17 +699,17 @@ export default function JarvisPage() {
                   onRename={(t) => renameConversation(c.id, t)}
                 />
               ))}
-              {conversations.length === 0 && <div className="px-2 py-1 text-xs text-zinc-500">Only the main conversation so far.</div>}
-            </motion.div>
+              {conversations.length === 0 && <div className="px-2 py-1 text-xs text-fg-3">Only the main conversation so far.</div>}
+            </div>
           )}
-        </AnimatePresence>
+        </>
 
         {/* Phone ears: how it behaves (iOS Safari especially) */}
         {earsOn && (earsHelp || earsState === "error") && (
           <div className="mb-3">
             <Notice tone={earsState === "error" ? "amber" : "indigo"}>
               <div className="flex items-start gap-2">
-                <CircleHelp size={14} className="mt-0.5 shrink-0" />
+                <CircleHelp size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" />
                 <div className="min-w-0 flex-1 text-xs">
                   <div className="font-medium">
                     {earsState === "error" ? earsDetail ?? "Listening is unavailable." : `Say “${presenceRef.current.wakeWord}”, then your request. “Stop” or “never mind” cancels.`}
@@ -732,7 +722,7 @@ export default function JarvisPage() {
                   <div className="mt-1 opacity-80">For hands-free listening when this page is closed, turn on “Listen on this Mac” in Settings → Presence.</div>
                 </div>
                 <button onClick={() => setEarsHelp(false)} aria-label="Dismiss" className="shrink-0">
-                  <X size={14} />
+                  <X size={16} strokeWidth={1.5} />
                 </button>
               </div>
             </Notice>
@@ -744,12 +734,12 @@ export default function JarvisPage() {
           <div className="mb-3">
             <Notice tone="amber">
               <div className="flex flex-wrap items-center gap-2">
-                <AlertTriangle size={14} className="shrink-0" />
+                <AlertTriangle size={16} strokeWidth={1.5} className="shrink-0" />
                 <span className="flex-1">
                   <strong>No model provider is ready.</strong> {provider?.detail ?? "Add an Anthropic API key or sign in to the Claude CLI."}
                 </span>
-                <Link href="/settings" className="flex items-center gap-1 rounded-lg bg-amber-400/20 px-2 py-1 text-xs font-medium text-amber-100 hover:bg-amber-400/30">
-                  <SettingsIcon size={12} /> Open Settings
+                <Link href="/settings/#agent" className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-fg underline underline-offset-2">
+                  <SettingsIcon size={16} strokeWidth={1.5} /> Open Settings
                 </Link>
               </div>
             </Notice>
@@ -760,7 +750,7 @@ export default function JarvisPage() {
         <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" aria-live="polite">
           {standaloneApprovals.length > 0 && (
             <div className="space-y-2">
-              <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-amber-200/80">Needs your decision</div>
+              <div className="px-1 label text-signal">Needs your decision</div>
               {standaloneApprovals.map((a) => (
                 <ApprovalCard
                   key={a.id}
@@ -776,7 +766,7 @@ export default function JarvisPage() {
             <TranscriptRow key={it.id} item={it} />
           ))}
           {busy && !transcript.inFlightId && (
-            <div className="flex items-center gap-2 text-sm text-zinc-500">
+            <div className="flex items-center gap-2 text-sm text-fg-3">
               <Spinner /> JARVIS is thinking…
             </div>
           )}
@@ -786,10 +776,10 @@ export default function JarvisPage() {
         {/* Composer */}
         <div className="safe-bottom mt-3">
           {sendError && (
-            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+            <div className="mb-2 flex items-center justify-between gap-2 border border-signal px-3 py-2 text-xs text-fg">
               <span className="min-w-0 flex-1 break-words">{sendError}</span>
               <button onClick={() => setSendError(null)} aria-label="Dismiss" className="shrink-0">
-                <X size={14} />
+                <X size={16} strokeWidth={1.5} />
               </button>
             </div>
           )}
@@ -798,13 +788,13 @@ export default function JarvisPage() {
               {images.map((im, i) => (
                 <div key={i} className="relative">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={im.preview} alt={`attachment ${i + 1}`} className="h-16 w-16 rounded-lg border border-white/10 object-cover" />
+                  <img src={im.preview} alt={`attachment ${i + 1}`} className="h-16 w-16 border border-rule object-cover" />
                   <button
                     onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
                     aria-label="Remove image"
-                    className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-zinc-800 text-zinc-200 shadow"
+                    className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center bg-bg-1 text-fg"
                   >
-                    <X size={12} />
+                    <X size={16} strokeWidth={1.5} />
                   </button>
                 </div>
               ))}
@@ -812,18 +802,19 @@ export default function JarvisPage() {
           )}
           <div className="flex items-end gap-2">
             {mounted && speechInputSupported() && (
-              <Button variant={listening ? "danger" : "ghost"} size="md" title="Voice input" onClick={toggleMic} className="shrink-0">
-                <Mic size={16} className={listening ? "animate-pulse" : ""} />
+              <Button variant={listening ? "danger" : "ghost"} size="md" title="Voice input" onClick={toggleMic} className="shrink-0" aria-label="Voice input">
+                <Mic size={16} strokeWidth={1.5} className={listening ? "animate-pulse" : ""} />
               </Button>
             )}
-            <label className="shrink-0 cursor-pointer" title="Attach image">
-              <span className="inline-flex rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm text-zinc-200 hover:bg-white/10">
-                <ImagePlus size={16} />
+            <label className="shrink-0 cursor-pointer focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-signal" title="Attach image">
+              <span className="inline-flex border border-rule bg-bg-1 px-3.5 py-2 text-sm text-fg hover:bg-bg-1">
+                <ImagePlus size={16} strokeWidth={1.5} />
               </span>
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/gif,image/webp"
-                className="hidden"
+                aria-label="Attach image"
+                className="sr-only"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) addImageFile(f);
@@ -831,8 +822,8 @@ export default function JarvisPage() {
                 }}
               />
             </label>
-            <button type="button" onClick={openCamera} title="Take a photo" aria-label="Take a photo" className="inline-flex shrink-0 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm text-zinc-200 hover:bg-white/10">
-              <Camera size={16} />
+            <button type="button" onClick={openCamera} title="Take a photo" aria-label="Take a photo" className="inline-flex shrink-0 border border-rule bg-bg-1 px-3.5 py-2 text-sm text-fg hover:bg-bg-1">
+              <Camera size={16} strokeWidth={1.5} />
             </button>
             <input
               ref={camInputRef}
@@ -865,19 +856,19 @@ export default function JarvisPage() {
               onPaste={onPaste}
               placeholder={listening ? "Listening…" : busy ? "JARVIS is working… (you can queue a message)" : earsOn ? `Message JARVIS… or say “${presenceRef.current.wakeWord}”` : "Message JARVIS…"}
               aria-label="Message JARVIS"
-              className="max-h-40 min-h-[40px] w-full flex-1 resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-400/60"
+              className="max-h-40 min-h-[40px] w-full flex-1 resize-none border border-rule bg-bg px-3 py-2 rounded-[2px] text-sm text-fg placeholder:text-fg-3 transition-state hover:border-rule-strong focus-visible:border-signal"
             />
             {busy ? (
-              <Button variant="danger" onClick={cancel} title="Cancel this turn" className="shrink-0">
-                <Square size={16} />
+              <Button variant="danger" onClick={cancel} title="Cancel this turn" className="shrink-0" aria-label="Cancel this turn">
+                <Square size={16} strokeWidth={1.5} />
               </Button>
             ) : (
-              <Button onClick={() => send()} disabled={!input.trim() && images.length === 0} title="Send (Enter)" className="shrink-0">
-                <Send size={16} />
+              <Button onClick={() => send()} disabled={!input.trim() && images.length === 0} title="Send (Enter)" aria-label="Send" className="shrink-0">
+                <Send size={16} strokeWidth={1.5} />
               </Button>
             )}
           </div>
-          <div className="mt-1.5 hidden text-[10px] text-zinc-600 sm:block">
+          <div className="mt-1.5 hidden text-[11px] text-fg-3 sm:block">
             Enter to send · Shift+Enter for a new line · paste an image or take a photo to attach
           </div>
         </div>
@@ -911,12 +902,12 @@ function ConversationRow({
       role="option"
       aria-selected={active}
       className={cn(
-        "group flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition",
-        active ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200",
+        "group flex items-center gap-2 px-2.5 py-2 text-sm transition-state",
+        active ? "bg-bg-1 text-fg" : "text-fg-2 hover:bg-bg-1 hover:text-fg",
       )}
     >
       <button onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <MessageSquare size={14} className={cn("shrink-0", active ? "text-indigo-300" : "text-zinc-600")} />
+        <MessageSquare size={16} strokeWidth={1.5} className={cn("shrink-0", active ? "text-fg" : "text-fg-3")} />
         {editing ? (
           <Input
             autoFocus
@@ -939,7 +930,7 @@ function ConversationRow({
         ) : (
           <span className="min-w-0 flex-1">
             <span className="block truncate">{label}</span>
-            <span className="block truncate text-[10px] text-zinc-500">
+            <span className="block truncate text-[11px] text-fg-3">
               {isMain ? "shared across channels" : c.lastMessageAt ? timeAgo(c.lastMessageAt) : c.channelOrigin ?? ""}
               {c.messageCount ? ` · ${c.messageCount}` : ""}
             </span>
@@ -953,14 +944,14 @@ function ConversationRow({
             setEditing(true);
           }}
           title="Rename"
-          className="hidden text-zinc-600 hover:text-zinc-200 group-hover:block"
+          className="hidden text-fg-3 hover:text-fg group-focus-within:block group-hover:block"
         >
-          <Pencil size={12} />
+          <Pencil size={16} strokeWidth={1.5} />
         </button>
       )}
       {onDelete && !isPulse && (
-        <button onClick={onDelete} title={isMain ? "Clear history" : "Delete"} className="hidden text-zinc-600 hover:text-red-400 group-hover:block">
-          <Trash2 size={12} />
+        <button onClick={onDelete} title={isMain ? "Clear history" : "Delete"} className="hidden text-fg-3 hover:text-fg group-focus-within:block group-hover:block" aria-label={isMain ? "Clear history" : "Delete"}>
+          <Trash2 size={16} strokeWidth={1.5} />
         </button>
       )}
     </div>
@@ -975,18 +966,18 @@ function EmptyState({ onPick }: { onPick: (s: string) => void }) {
     "What do you remember about me?",
   ];
   return (
-    <div className="mt-8 text-center text-sm text-zinc-500">
-      <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-indigo-400/30 to-violet-600/30 text-indigo-200">
-        <Sparkles size={26} />
+    <div className="mt-8 text-center text-sm text-fg-3">
+      <div className="mx-auto mb-4 grid h-14 w-14 place-items-center text-fg">
+        <Sparkles size={16} strokeWidth={1.5} />
       </div>
-      <p className="text-zinc-300">At your service, sir.</p>
+      <p className="text-fg-2">At your service, sir.</p>
       <p className="mt-1 text-xs">Ask anything, or describe a routine and I&apos;ll propose a Protocol.</p>
       <div className="mx-auto mt-4 flex max-w-md flex-col items-stretch gap-2">
         {suggestions.map((s) => (
           <button
             key={s}
             onClick={() => onPick(s)}
-            className="rounded-xl border border-white/10 px-3 py-2 text-left text-xs text-zinc-300 transition hover:border-indigo-400/40 hover:bg-white/5"
+            className="border border-rule px-3 py-2 text-left text-xs text-fg-2 transition-state hover:border-rule-strong hover:bg-bg-1"
           >
             {s}
           </button>
@@ -1003,7 +994,7 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
         <div className="flex justify-end">
           <div
             className={cn(
-              "max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-sm bg-indigo-500/20 px-4 py-2.5 text-sm text-indigo-50",
+              "max-w-[85%] whitespace-pre-wrap bg-bg-1 px-4 py-2.5 text-sm text-fg",
               item.pending && "opacity-70",
             )}
           >
@@ -1019,8 +1010,8 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
       return <DebriefCard protocolId={item.protocolId} />;
     case "error":
       return (
-        <div className="flex items-start gap-2 rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-          <AlertTriangle size={14} className="mt-0.5 shrink-0" /> {item.message}
+        <div className="flex items-start gap-2 border border-signal px-3 py-2 text-xs text-fg">
+          <AlertTriangle size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" /> {item.message}
         </div>
       );
     default:
@@ -1031,7 +1022,7 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
 function AssistantBubble({ item }: { item: Extract<TranscriptItem, { kind: "assistant" }> }) {
   const showStatus = item.status && item.status !== "succeeded";
   return (
-    <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="flex justify-start">
+    <div className="flex justify-start">
       <div className="w-full max-w-[95%]">
         {item.tools.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
@@ -1041,20 +1032,20 @@ function AssistantBubble({ item }: { item: Extract<TranscriptItem, { kind: "assi
           </div>
         )}
         {item.thinking && !item.text && item.streaming && (
-          <div className="mb-1.5 text-xs italic text-zinc-500">thinking…</div>
+          <div className="mb-1.5 text-xs italic text-fg-3">thinking…</div>
         )}
         {(item.text || item.streaming) && (
-          <div className="rounded-2xl rounded-bl-sm bg-white/5 px-4 py-2.5 text-sm text-zinc-100">
+          <div className="bg-bg-1 px-4 py-2.5 text-sm text-fg">
             {item.text ? <Markdown text={item.text} /> : null}
-            {item.streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-indigo-300 align-middle" />}
+            {item.streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-2 align-middle motion-reduce:animate-none" />}
           </div>
         )}
         {(showStatus || item.error || item.usage) && (
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-zinc-500">
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-fg-3">
             {showStatus && (
               <Pill tone={item.status === "failed" ? "red" : item.status === "refused" ? "amber" : "zinc"}>{item.status}</Pill>
             )}
-            {item.error && <span className="text-red-300">{item.error}</span>}
+            {item.error && <span className="text-fg">{item.error}</span>}
             {item.usage && (
               <span title="input / output tokens (cache read)">
                 {item.usage.inputTokens.toLocaleString()} in · {item.usage.outputTokens.toLocaleString()} out
@@ -1065,7 +1056,7 @@ function AssistantBubble({ item }: { item: Extract<TranscriptItem, { kind: "assi
           </div>
         )}
       </div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -1073,44 +1064,40 @@ function ToolChipView({ chip }: { chip: ToolChip }) {
   const [open, setOpen] = useState(false);
   const tone =
     chip.status === "running"
-      ? "border-violet-400/30 bg-violet-500/15 text-violet-100"
+      ? "border-rule-strong text-signal"
       : chip.status === "error"
-        ? "border-red-400/30 bg-red-500/10 text-red-200"
-        : "border-white/10 bg-white/5 text-zinc-200";
+        ? "border-signal text-fg"
+        : "border-rule text-fg-2";
   return (
     <div className="max-w-full">
       <button
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className={cn("inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] transition hover:brightness-110", tone)}
+        className={cn("mono inline-flex h-6 max-w-full items-center gap-1.5 border px-2 text-[11px] transition-state hover:bg-bg-1", tone)}
         title={chip.summary ?? chip.name}
       >
-        {chip.status === "running" ? <Spinner className="h-3 w-3 border-violet-200/40 border-t-violet-100" /> : chip.status === "ok" ? <Check size={11} /> : <AlertTriangle size={11} />}
-        <Wrench size={11} className="shrink-0 opacity-70" />
+        {chip.status === "running" ? <Spinner className="h-3 w-3" /> : chip.status === "ok" ? <Check size={16} strokeWidth={1.5} /> : <AlertTriangle size={16} strokeWidth={1.5} />}
+        <Wrench size={16} strokeWidth={1.5} className="shrink-0 opacity-70" />
         <span className="mono truncate">{chip.name}</span>
         {chip.durationMs != null && <span className="opacity-60">{fmtMs(chip.durationMs)}</span>}
       </button>
-      <AnimatePresence initial={false}>
+      <>
         {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
+          <div
             className="overflow-hidden"
           >
-            <div className="mt-1.5 space-y-1.5 rounded-xl border border-white/10 bg-black/30 p-2.5 text-xs">
-              {chip.summary && <div className={cn("whitespace-pre-wrap break-words", chip.status === "error" ? "text-red-200" : "text-zinc-200")}>{chip.summary}</div>}
+            <div className="mt-1.5 space-y-1.5 border border-rule bg-bg p-2.5 text-xs">
+              {chip.summary && <div className={cn("whitespace-pre-wrap break-words", chip.status === "error" ? "text-fg" : "text-fg")}>{chip.summary}</div>}
               {chip.input !== undefined && (
                 <Expandable summary="input">
                   <JsonView value={chip.input} maxHeight="max-h-40" />
                 </Expandable>
               )}
-              {chip.status === "running" && <div className="text-zinc-500">running…</div>}
+              {chip.status === "running" && <div className="text-fg-3">running…</div>}
             </div>
-          </motion.div>
+          </div>
         )}
-      </AnimatePresence>
+      </>
     </div>
   );
 }

@@ -1,6 +1,26 @@
 import { MODE } from "./config";
 import { err, log } from "./util/log";
 
+// Last-resort process handlers: log with stack through the daemon logger. A stray
+// rejected promise must not take the whole daemon down, so unhandledRejection only
+// logs. An uncaught exception leaves the process in an unknown state, so it is
+// logged and the process still exits non-zero (as it did before the handler).
+function describeError(e: unknown): string {
+  if (e instanceof Error) return e.stack ?? `${e.name}: ${e.message}`;
+  try {
+    return typeof e === "string" ? e : JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+process.on("unhandledRejection", (reason) => {
+  err("unhandledRejection:", describeError(reason));
+});
+process.on("uncaughtException", (e) => {
+  err("uncaughtException:", describeError(e));
+  process.exit(1);
+});
+
 // Two shapes of one binary (docs/CLOUD-SPEC.md):
 //   hub  (default)        — the full Mark II daemon: DB, orchestrator, agent, UI, API.
 //   node (JARVIS_MODE=node) — a thin Mac node that lends its local connectors/channels

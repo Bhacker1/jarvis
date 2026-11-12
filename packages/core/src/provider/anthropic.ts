@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
+import { DEFAULT_FAST_MODEL, DEFAULT_MODEL, findModel } from "@jarvis/shared";
 import type {
   Provider,
   ProviderStreamEvent,
@@ -33,8 +34,7 @@ type BetaStreamParams = Parameters<Anthropic["beta"]["messages"]["stream"]>[0];
 type BetaStream = ReturnType<Anthropic["beta"]["messages"]["stream"]>;
 type BetaCreateParams = Anthropic.Beta.MessageCreateParamsNonStreaming;
 
-export const DEFAULT_MODEL = "claude-opus-5-5";
-export const DEFAULT_FAST_MODEL = "claude-haiku-4-5";
+export { DEFAULT_MODEL, DEFAULT_FAST_MODEL };
 export const DEFAULT_MAX_TOKENS = 16_000;
 export const DEFAULT_FAST_MAX_TOKENS = 2_048;
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
@@ -42,10 +42,14 @@ const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
 /**
  * Does this model accept `output_config.effort`, adaptive thinking and server-side
- * fallbacks? True for Opus 4.5+, Opus/Sonnet 5.x, Sonnet 4.6+ and Fable; false for
+ * fallbacks? Catalog models answer from MODEL_CATALOG; for unknown ids the regex
+ * fallback says true for Opus 4.5+, Opus/Sonnet 5.x, Sonnet 4.6+ and Fable, false for
  * Haiku 4.5 / Sonnet 4.5 and older (they 400 on `effort`).
  */
 export function supportsEffort(model: string): boolean {
+  // Catalog (@jarvis/shared models.ts) is authoritative; the regex covers unknown ids.
+  const known = findModel(model);
+  if (known) return known.supportsEffort;
   const m = model.toLowerCase();
   if (/fable/.test(m)) return true;
   const v = /claude-(opus|sonnet)-(\d+)(?:[-.](\d+))?/.exec(m);

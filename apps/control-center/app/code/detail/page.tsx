@@ -14,7 +14,8 @@ import {
 import type { Job, JobDiffFile, JobEvent } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useChannelEvents } from "@/lib/ws";
-import { Card, StatusPill, Button, Input, Badge, Spinner } from "@/components/ui";
+import { StatusPill } from "@/components/ui";
+import { Button, Input, Label, Tag, Spinner, cn } from "@/components/primitives";
 import { duration, money } from "@/lib/format";
 
 export default function JobDetailPage() {
@@ -76,59 +77,89 @@ export default function JobDetailPage() {
     loadDetail();
   }
 
-  if (!id) return <div className="p-8 text-zinc-500">No job selected.</div>;
+  if (!id) return <div className="p-8 text-[13px] text-fg-3">No job selected.</div>;
 
   return (
-    <div className="mx-auto max-w-4xl">
-      <Link href="/code" className="mb-4 inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-zinc-200">
-        <ArrowLeft size={15} /> All jobs
+    <div className="mx-auto max-w-4xl min-w-0">
+      <Link
+        href="/code"
+        className="label mb-4 inline-flex items-center gap-1.5 text-fg-2 transition-state hover:text-fg"
+      >
+        <ArrowLeft size={14} strokeWidth={1.5} aria-hidden /> All jobs
       </Link>
 
-      <Card className="mb-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="truncate text-xl font-semibold text-white">{job?.title ?? "Job"}</h1>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-              {job?.projectName && <Badge>{job.projectName}</Badge>}
-              {job?.branch && <span className="mono">{job.branch}</span>}
-              {job?.numTurns ? <span>· {job.numTurns} turns</span> : null}
-              {job?.totalCostUsd != null && <span>· {money(job.totalCostUsd)}</span>}
-              {job?.startedAt && <span>· {duration(job.startedAt, job.finishedAt)}</span>}
+      <header
+        className={cn(
+          "mb-6 border-b border-rule pb-4",
+          job?.status === "failed" && "outline outline-1 -outline-offset-1 outline-signal px-3 pt-3",
+        )}
+      >
+        <div className="flex min-w-0 items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h1 className="break-words text-[20px] font-semibold leading-[1.35] text-fg">{job?.title ?? "Job"}</h1>
+            <div className="mono mt-1.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-3">
+              {job?.projectName && (
+                <Tag bare tone="default" className="max-w-[16rem]">
+                  {job.projectName}
+                </Tag>
+              )}
+              {job?.branch && <span className="min-w-0 break-all text-fg-2">{job.branch}</span>}
+              {job?.numTurns ? <span>{job.numTurns} TURNS</span> : null}
+              {job?.totalCostUsd != null && <span>{money(job.totalCostUsd)}</span>}
+              {job?.startedAt && <span>{duration(job.startedAt, job.finishedAt)}</span>}
             </div>
           </div>
           {job && <StatusPill status={job.status} />}
         </div>
 
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-4 flex flex-wrap items-center gap-2">
           {running && (
-            <Button variant="danger" size="sm" disabled={acting} onClick={() => act(() => api.cancelJob(id))}>
-              <Ban size={14} className="mr-1.5 inline" /> Cancel
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={acting}
+              onClick={() => act(() => api.cancelJob(id))}
+              icon={<Ban size={14} strokeWidth={1.5} aria-hidden />}
+            >
+              Cancel
             </Button>
           )}
           {canReview && (
             <>
-              <Button variant="success" size="sm" disabled={acting} onClick={() => act(() => api.approveJob(id))}>
-                <Check size={14} className="mr-1.5 inline" /> Approve & merge
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={acting}
+                onClick={() => act(() => api.approveJob(id))}
+                icon={<Check size={14} strokeWidth={1.5} aria-hidden />}
+              >
+                Approve & merge
               </Button>
-              <Button variant="ghost" size="sm" disabled={acting} onClick={() => act(() => api.rejectJob(id))}>
-                <X size={14} className="mr-1.5 inline" /> Reject
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={acting}
+                onClick={() => act(() => api.rejectJob(id))}
+                icon={<X size={14} strokeWidth={1.5} aria-hidden />}
+              >
+                Reject
               </Button>
             </>
           )}
           {job?.review && (
-            <Badge className={job.review === "approved" ? "text-emerald-300" : "text-zinc-400"}>
-              {job.review === "approved" ? "✓ merged" : "rejected"}
-            </Badge>
+            <Tag tone={job.review === "approved" ? "strong" : "muted"}>{job.review === "approved" ? "MERGED" : "REJECTED"}</Tag>
           )}
         </div>
-      </Card>
+      </header>
 
       {/* Transcript */}
-      <div className="mb-3 text-sm font-semibold uppercase tracking-wider text-zinc-400">Transcript</div>
-      <div className="flex flex-col gap-2.5">
+      <Label as="h2" className="mb-2 border-b border-rule pb-2 text-fg-2">
+        Transcript
+      </Label>
+      <div className="flex min-w-0 flex-col" aria-live="polite">
         {events.length === 0 && (
-          <div className="flex items-center gap-2 text-sm text-zinc-500">
-            <Spinner /> waiting for events…
+          <div className="label flex items-center gap-2 py-3 text-fg-3">
+            <Spinner label="Waiting for events" /> WAITING FOR EVENTS
           </div>
         )}
         {events.map((ev) => (
@@ -140,16 +171,25 @@ export default function JobDetailPage() {
       {/* Reply box */}
       {job && !running && (
         <form onSubmit={reply} className="sticky bottom-20 mt-5 md:bottom-4">
-          <Card className="flex items-center gap-2 p-2.5">
+          <div className="flex min-w-0 items-center gap-2 border border-rule-strong bg-bg p-2">
+            <label htmlFor="job-reply" className="sr-only">
+              Reply to continue this session
+            </label>
             <Input
+              id="job-reply"
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
               placeholder="Reply to continue this session…"
             />
-            <Button type="submit" disabled={!replyText.trim()}>
-              <Send size={16} />
-            </Button>
-          </Card>
+            <Button
+              type="submit"
+              variant="primary"
+              iconOnly
+              aria-label="Send reply"
+              disabled={!replyText.trim()}
+              icon={<Send size={16} strokeWidth={1.5} aria-hidden />}
+            />
+          </div>
         </form>
       )}
 
@@ -165,53 +205,60 @@ function EventRow({ ev }: { ev: JobEvent }) {
     case "notification":
       if (p.kind === "turn_start")
         return (
-          <div className="self-end max-w-[85%] rounded-2xl rounded-br-sm bg-indigo-500/20 px-4 py-2.5 text-sm text-indigo-100">
-            {p.text}
+          <div className="flex min-w-0 gap-3 border-b border-rule py-2.5">
+            <span className="label w-12 shrink-0 text-fg-3">YOU</span>
+            <div className="min-w-0 flex-1 whitespace-pre-wrap break-words border-l-2 border-fg pl-3 text-[13px] text-fg">
+              {p.text}
+            </div>
           </div>
         );
       return null;
     case "assistant":
       return (
-        <div className="max-w-[90%] whitespace-pre-wrap rounded-2xl rounded-bl-sm bg-white/5 px-4 py-2.5 text-sm text-zinc-100">
-          {p.text}
+        <div className="flex min-w-0 gap-3 border-b border-rule py-2.5">
+          <span className="label w-12 shrink-0 text-fg-3">AGENT</span>
+          <div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[13px] text-fg">{p.text}</div>
         </div>
       );
     case "tool_use":
       return (
-        <div className="flex items-center gap-2 px-1 text-xs text-zinc-400">
-          <Wrench size={13} className="text-violet-300" />
-          <span className="font-medium text-violet-200">{p.name}</span>
-          <span className="mono truncate text-zinc-500">{summarizeToolInput(p.input)}</span>
+        <div className="flex min-w-0 items-center gap-3 py-1.5">
+          <span className="w-12 shrink-0 text-fg-3">
+            <Wrench size={14} strokeWidth={1.5} aria-label="Tool call" />
+          </span>
+          <span className="mono shrink-0 text-[11px] text-fg">{p.name}</span>
+          <span className="mono min-w-0 truncate text-[11px] text-fg-3">{summarizeToolInput(p.input)}</span>
         </div>
       );
     case "tool_result":
       return (
-        <div className="mono ml-5 max-w-[90%] truncate rounded-lg bg-black/30 px-3 py-1.5 text-xs text-zinc-500">
+        <div className="mono ml-[3.75rem] min-w-0 truncate border-l border-rule py-1 pl-3 text-[11px] text-fg-3">
           {String(typeof p.content === "string" ? p.content : JSON.stringify(p.content)).slice(0, 160)}
         </div>
       );
     case "result":
       return (
-        <div className="my-1 text-center text-xs text-zinc-500">
-          — turn complete · {p.numTurns} turns · {money(p.totalCostUsd)} —
+        <div className="label my-2 border-y border-rule py-1 text-center text-fg-3">
+          TURN COMPLETE · <span className="num">{p.numTurns}</span> TURNS · <span className="num">{money(p.totalCostUsd)}</span>
         </div>
       );
     case "status":
       return null;
     case "error":
       return (
-        <div className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">
-          {p.message || p.stderr || "error"}
+        <div role="alert" className="my-1 flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
+          <span className="label shrink-0 text-signal">[FAILED]</span>
+          <span className="mono min-w-0 whitespace-pre-wrap break-words text-[11px]">{p.message || p.stderr || "error"}</span>
         </div>
       );
     case "system":
       if (p.subtype === "init")
         return (
-          <div className="px-1 text-[11px] text-zinc-600">
-            session started · {p.model} · {p.tools} tools
+          <div className="mono py-1 text-[11px] text-fg-3">
+            SESSION STARTED · {p.model} · <span className="num">{p.tools}</span> TOOLS
           </div>
         );
-      if (p.note) return <div className="px-1 text-[11px] text-zinc-600">{p.note}</div>;
+      if (p.note) return <div className="mono py-1 text-[11px] text-fg-3">{p.note}</div>;
       return null;
     default:
       return null;
@@ -238,54 +285,61 @@ function DiffViewer({ files }: { files: JobDiffFile[] }) {
     });
 
   return (
-    <div className="mt-8">
-      <div className="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-        <FileDiff size={15} /> Changes
-        <span className="font-normal normal-case text-zinc-500">
-          {files.length} files · <span className="text-emerald-400">+{total.add}</span>{" "}
-          <span className="text-red-400">-{total.del}</span>
+    <section aria-labelledby="diff-heading" className="mt-10 min-w-0">
+      <div className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rule pb-2">
+        <Label as="h2" id="diff-heading" className="flex items-center gap-2 text-fg-2">
+          <FileDiff size={14} strokeWidth={1.5} aria-hidden /> Changes
+        </Label>
+        <span className="mono text-[11px] text-fg-3">
+          {files.length} FILES · <span className="text-fg">+{total.add}</span> <span className="text-fg-2">-{total.del}</span>
         </span>
       </div>
-      <div className="flex flex-col gap-2">
-        {files.map((f) => (
-          <Card key={f.filePath} className="overflow-hidden p-0">
-            <button
-              onClick={() => toggle(f.filePath)}
-              className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm hover:bg-white/5"
-            >
-              <ChevronRight
-                size={15}
-                className={`text-zinc-500 transition ${open.has(f.filePath) ? "rotate-90" : ""}`}
-              />
-              <span className="mono truncate text-zinc-200">{f.filePath}</span>
-              <span className="ml-auto shrink-0 text-xs">
-                <span className="text-emerald-400">+{f.additions}</span>{" "}
-                <span className="text-red-400">-{f.deletions}</span>
-              </span>
-            </button>
-            {open.has(f.filePath) && f.patch && (
-              <pre className="mono overflow-x-auto border-t border-white/5 bg-black/40 px-4 py-3 text-xs leading-relaxed">
-                {f.patch.split("\n").map((line, i) => (
-                  <div
-                    key={i}
-                    className={
-                      line.startsWith("+") && !line.startsWith("+++")
-                        ? "text-emerald-300"
-                        : line.startsWith("-") && !line.startsWith("---")
-                          ? "text-red-300"
-                          : line.startsWith("@@")
-                            ? "text-cyan-300"
-                            : "text-zinc-500"
-                    }
-                  >
-                    {line || " "}
-                  </div>
-                ))}
-              </pre>
-            )}
-          </Card>
-        ))}
-      </div>
-    </div>
+      <ul className="min-w-0">
+        {files.map((f) => {
+          const isOpen = open.has(f.filePath);
+          return (
+            <li key={f.filePath} className="min-w-0 border-b border-rule">
+              <button
+                type="button"
+                onClick={() => toggle(f.filePath)}
+                aria-expanded={isOpen}
+                className="flex min-h-10 w-full min-w-0 items-center gap-2 px-3 py-2 text-left transition-state hover:bg-bg-1"
+              >
+                <ChevronRight size={14} strokeWidth={1.5} aria-hidden className={cn("shrink-0 text-fg-3", isOpen && "rotate-90")} />
+                <span className="mono min-w-0 truncate text-[11px] text-fg">{f.filePath}</span>
+                <span className="mono ml-auto shrink-0 text-[11px]">
+                  <span className="text-fg">+{f.additions}</span> <span className="text-fg-2">-{f.deletions}</span>
+                </span>
+              </button>
+              {isOpen && f.patch && (
+                <pre
+                  tabIndex={0}
+                  aria-label={`Patch for ${f.filePath}`}
+                  className="mono overflow-x-auto border-t border-rule bg-bg py-2 text-[11px] leading-relaxed"
+                >
+                  {f.patch.split("\n").map((line, i) => (
+                    <div
+                      key={i}
+                      className={cn(
+                        "border-l-2 px-3",
+                        line.startsWith("+") && !line.startsWith("+++")
+                          ? "border-fg bg-bg-1 text-fg"
+                          : line.startsWith("-") && !line.startsWith("---")
+                            ? "border-rule-strong text-fg-3"
+                            : line.startsWith("@@")
+                              ? "mt-1 border-transparent text-fg-2"
+                              : "border-transparent text-fg-2",
+                      )}
+                    >
+                      {line || " "}
+                    </div>
+                  ))}
+                </pre>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

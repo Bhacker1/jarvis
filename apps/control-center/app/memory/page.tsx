@@ -1,12 +1,12 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { Brain, Search, Pin, PinOff, Pencil, Archive, ArchiveRestore, Trash2, Plus, Save, User, Sparkles, X, Library, RefreshCw, Moon, Network, FileText } from "lucide-react";
 import type { Memory, MemoryKind, MemoryProfile, MemoryStats } from "@jarvis/shared";
 import { MEMORY_KINDS } from "@jarvis/shared";
 import { api, ENTITY_KINDS } from "@/lib/api";
 import type { DreamRun, EntityKind, EntityLookupResult, KnowledgeEntity, KnowledgeHit, KnowledgeSourceInfo, KnowledgeStats } from "@/lib/api";
-import { Card, PageTitle, Button, Input, Select, Label, Empty, Textarea, cn } from "@/components/ui";
+import { PageTitle, Button, Empty } from "@/components/ui";
+import { Button as PButton, Input, Select, Label, Textarea, Tag, cn } from "@/components/primitives";
 import { Pill, Drawer, ErrorBox, LoadingRows, SectionTitle, AsyncButton, useAsync, useFlash, fmtDateTime, Segmented, StatePill } from "@/components/mk2";
 import { Markdown } from "@/components/Markdown";
 import { timeAgo } from "@/lib/format";
@@ -82,12 +82,12 @@ export default function MemoryPage() {
   const profileText = profile.data?.summary ?? profile.data?.profile ?? "";
 
   return (
-    <div className="mx-auto max-w-5xl">
+    <div className="mx-auto max-w-5xl min-w-0">
       <PageTitle
         title="Memory"
         subtitle="What JARVIS has learned about you and your world."
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {flashNode}
             <Segmented
               value={tab}
@@ -100,10 +100,15 @@ export default function MemoryPage() {
               ]}
             />
             {tab === "memories" && (
-              <Button size="sm" onClick={() => setAdding(true)}>
-                <Plus size={15} className="sm:mr-1" />
+              <PButton
+                variant="primary"
+                size="sm"
+                onClick={() => setAdding(true)}
+                aria-label="Add memory"
+                icon={<Plus size={14} strokeWidth={1.5} aria-hidden />}
+              >
                 <span className="hidden sm:inline">Add memory</span>
-              </Button>
+              </PButton>
             )}
           </div>
         }
@@ -113,26 +118,31 @@ export default function MemoryPage() {
 
       {/* Stats row */}
       <div className={cn(tab !== "memories" && "hidden")}>
-      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <dl className="mb-6 grid min-w-0 grid-cols-2 border border-rule sm:grid-cols-4">
         <Stat label="Memories" value={stats.data?.total ?? memories.length} />
-        <Stat label="Pinned" value={stats.data?.pinned ?? memories.filter((m) => m.pinned).length} accent="text-amber-300" />
-        <Stat label="Kinds" value={Object.keys(stats.data?.byKind ?? {}).length} accent="text-violet-300" />
-        <Card className="p-4">
-          <div className="text-sm font-medium text-zinc-200">{stats.data?.lastExtractedAt ? timeAgo(stats.data.lastExtractedAt) : "never"}</div>
-          <div className="mt-1 text-xs text-zinc-400">Last extraction</div>
-        </Card>
-      </div>
+        <Stat label="Pinned" value={stats.data?.pinned ?? memories.filter((m) => m.pinned).length} />
+        <Stat label="Kinds" value={Object.keys(stats.data?.byKind ?? {}).length} />
+        <div className="min-w-0 border-l border-rule px-3 py-2 max-sm:border-t">
+          <dt className="label text-fg-3">Last extraction</dt>
+          <dd className="mono truncate text-[15px] leading-[1.6] text-fg">{stats.data?.lastExtractedAt ? timeAgo(stats.data.lastExtractedAt) : "never"}</dd>
+        </div>
+      </dl>
 
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div className="grid min-w-0 gap-8 lg:grid-cols-3">
         {/* List */}
-        <div className="lg:col-span-2">
-          <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-            <div className="relative flex-1">
-              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search memories (full-text)…" className="pl-9" aria-label="Search memories" />
+        <div className="min-w-0 lg:col-span-2">
+          <div className="mb-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative min-w-0 flex-1">
+              <Search size={14} strokeWidth={1.5} aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 my-auto text-fg-3" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search memories (full-text)…" className="pl-8 pr-8" aria-label="Search memories" />
               {q && (
-                <button onClick={() => setQ("")} aria-label="Clear" className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200">
-                  <X size={14} />
+                <button
+                  type="button"
+                  onClick={() => setQ("")}
+                  aria-label="Clear search"
+                  className="absolute inset-y-0 right-1 my-auto inline-flex h-6 w-6 items-center justify-center text-fg-3 transition-state hover:text-fg"
+                >
+                  <X size={14} strokeWidth={1.5} aria-hidden />
                 </button>
               )}
             </div>
@@ -145,8 +155,8 @@ export default function MemoryPage() {
                 </option>
               ))}
             </Select>
-            <label className="flex items-center gap-1.5 text-xs text-zinc-400">
-              <input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} className="accent-indigo-500" />
+            <label className="label flex shrink-0 items-center gap-1.5 text-fg-2">
+              <input type="checkbox" checked={includeArchived} onChange={(e) => setIncludeArchived(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--fg)]" />
               archived
             </label>
           </div>
@@ -157,26 +167,24 @@ export default function MemoryPage() {
             </div>
           )}
           {list.loading && !list.data ? (
-            <LoadingRows n={5} h="h-20" />
+            <LoadingRows n={5} h="h-14" />
           ) : sorted.length === 0 ? (
             <Empty>
               {dq || kind ? "No memories match." : "Nothing remembered yet. JARVIS extracts facts after each conversation, or add one by hand."}
             </Empty>
           ) : (
-            <motion.div layout className="flex flex-col gap-2">
-              <AnimatePresence initial={false}>
-                {sorted.map((m) => (
-                  <motion.div key={m.id} layout initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.98 }}>
-                    <MemoryRow m={m} onPin={() => togglePin(m)} onEdit={() => setEditing(m)} onArchive={() => toggleArchive(m)} onDelete={() => remove(m)} />
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </motion.div>
+            <ul className="min-w-0 border-t border-rule">
+              {sorted.map((m) => (
+                <li key={m.id} className="enter-fade min-w-0">
+                  <MemoryRow m={m} onPin={() => togglePin(m)} onEdit={() => setEditing(m)} onArchive={() => toggleArchive(m)} onDelete={() => remove(m)} />
+                </li>
+              ))}
+            </ul>
           )}
         </div>
 
         {/* Profile */}
-        <div>
+        <div className="min-w-0">
           <SectionTitle
             action={
               <div className="flex items-center gap-1">
@@ -191,24 +199,31 @@ export default function MemoryPage() {
                   }}
                   onError={(m) => flash(m, "err")}
                 >
-                  <Sparkles size={13} />
+                  <Sparkles size={14} strokeWidth={1.5} aria-hidden />
+                  <span className="sr-only">Regenerate profile</span>
                 </AsyncButton>
-                <Button variant="ghost" size="sm" title="Edit" onClick={() => setProfileEdit(profileText)}>
-                  <Pencil size={13} />
-                </Button>
+                <PButton
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  title="Edit"
+                  aria-label="Edit profile"
+                  onClick={() => setProfileEdit(profileText)}
+                  icon={<Pencil size={14} strokeWidth={1.5} aria-hidden />}
+                />
               </div>
             }
           >
             Profile
           </SectionTitle>
-          <Card className="p-4">
+          <div className="min-w-0">
             {profile.loading && !profile.data ? (
               <LoadingRows n={3} h="h-6" />
             ) : profile.error ? (
               <ErrorBox onRetry={() => profile.refresh(false)}>{profile.error}</ErrorBox>
             ) : profileEdit !== null ? (
               <div className="flex flex-col gap-2">
-                <Textarea rows={14} value={profileEdit} onChange={(e) => setProfileEdit(e.target.value)} className="text-xs" />
+                <Textarea rows={14} value={profileEdit} onChange={(e) => setProfileEdit(e.target.value)} aria-label="Profile text" />
                 <div className="flex items-center justify-end gap-2">
                   <Button variant="ghost" size="sm" onClick={() => setProfileEdit(null)}>
                     Cancel
@@ -223,29 +238,29 @@ export default function MemoryPage() {
                     }}
                     onError={(m) => flash(m, "err")}
                   >
-                    <Save size={13} className="mr-1 inline" /> Save
+                    <Save size={14} strokeWidth={1.5} aria-hidden /> Save
                   </AsyncButton>
                 </div>
               </div>
             ) : profileText ? (
-              <div className="text-sm text-zinc-200">
+              <div className="min-w-0 break-words text-[13px] text-fg">
                 <Markdown text={profileText} />
               </div>
             ) : (
-              <div className="flex flex-col items-center gap-2 py-4 text-center text-xs text-zinc-500">
-                <User size={22} className="text-zinc-600" />
+              <div className="flex flex-col items-center gap-2 border border-dashed border-rule-strong py-6 text-center text-[13px] text-fg-3">
+                <User size={20} strokeWidth={1.5} aria-hidden />
                 No profile yet. It is generated once a few facts are known.
               </div>
             )}
             {profile.data && profileEdit === null && (
-              <div className="mt-3 flex flex-wrap gap-x-3 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
+              <div className="mono mt-3 flex flex-wrap gap-x-3 border-t border-rule pt-2 text-[11px] text-fg-3">
                 <span>{profile.data.updatedAt ? `updated ${timeAgo(profile.data.updatedAt)}` : "never generated"}</span>
                 {profile.data.factCount != null && <span>{profile.data.factCount} facts</span>}
-                {profile.data.staleCount ? <span className="text-amber-300">{profile.data.staleCount} new since</span> : null}
+                {profile.data.staleCount ? <span className="text-fg">{profile.data.staleCount} new since</span> : null}
                 {profile.data.generatedBy && <span>by {profile.data.generatedBy}</span>}
               </div>
             )}
-          </Card>
+          </div>
         </div>
       </div>
 
@@ -269,35 +284,30 @@ export default function MemoryPage() {
   );
 }
 
-function Stat({ label, value, accent = "text-indigo-300" }: { label: string; value: number; accent?: string }) {
+function Stat({ label, value }: { label: string; value: number }) {
   return (
-    <Card className="p-4">
-      <div className={cn("text-2xl font-semibold tabular-nums", accent)}>{value}</div>
-      <div className="mt-1 text-xs text-zinc-400">{label}</div>
-    </Card>
+    <div className="min-w-0 border-rule px-3 py-2 [&:not(:first-child)]:border-l max-sm:[&:nth-child(3)]:border-l-0 max-sm:[&:nth-child(n+3)]:border-t">
+      <dt className="label text-fg-3">{label}</dt>
+      <dd className="mono text-[20px] leading-[1.35] text-fg">{value}</dd>
+    </div>
   );
 }
 
 function MemoryRow({ m, onPin, onEdit, onArchive, onDelete }: { m: Memory; onPin: () => void; onEdit: () => void; onArchive: () => void; onDelete: () => void }) {
   return (
-    <Card className={cn("p-3.5", m.archived && "opacity-60", m.pinned && "border-amber-400/20")}>
-      <div className="flex items-start gap-3">
-        <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/5 text-zinc-400">
-          <Brain size={15} />
-        </div>
+    <div className="relative min-w-0 border-b border-rule px-3 py-2.5 transition-state hover:bg-bg-1">
+      {m.pinned && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-fg" />}
+      <div className="flex min-w-0 items-start gap-3">
+        <Brain size={16} strokeWidth={1.5} aria-hidden className="mt-0.5 shrink-0 text-fg-3" />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-medium text-zinc-100">{m.subject}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className={cn("min-w-0 break-words text-[13px] font-medium", m.archived ? "text-fg-2" : "text-fg")}>{m.subject}</span>
             <Pill tone={KIND_TONE[m.kind] ?? "zinc"}>{m.kind}</Pill>
-            {m.pinned && (
-              <Pill tone="amber">
-                <Pin size={10} /> pinned
-              </Pill>
-            )}
-            {m.archived && <Pill tone="zinc">archived</Pill>}
+            {m.pinned && <Tag tone="strong">pinned</Tag>}
+            {m.archived && <Tag tone="muted">archived</Tag>}
           </div>
-          <p className="mt-1 whitespace-pre-wrap text-sm text-zinc-300">{m.content}</p>
-          <div className="mt-1.5 flex flex-wrap gap-x-3 text-[10px] text-zinc-500">
+          <p className={cn("mt-1 whitespace-pre-wrap break-words text-[13px]", m.archived ? "text-fg-3" : "text-fg-2")}>{m.content}</p>
+          <div className="mono mt-1 flex flex-wrap gap-x-3 text-[11px] text-fg-3">
             <span title="confidence">{Math.round(m.confidence * 100)}% sure</span>
             <span>
               from {m.source}
@@ -307,31 +317,27 @@ function MemoryRow({ m, onPin, onEdit, onArchive, onDelete }: { m: Memory; onPin
             {m.lastUsedAt && <span>used {timeAgo(m.lastUsedAt)}</span>}
           </div>
         </div>
-        <div className="flex shrink-0 flex-col gap-1 sm:flex-row">
+        <div className="flex shrink-0 flex-col gap-0.5 sm:flex-row">
           <IconBtn title={m.pinned ? "Unpin" : "Pin"} onClick={onPin}>
-            {m.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+            {m.pinned ? <PinOff size={14} strokeWidth={1.5} aria-hidden /> : <Pin size={14} strokeWidth={1.5} aria-hidden />}
           </IconBtn>
           <IconBtn title="Edit" onClick={onEdit}>
-            <Pencil size={14} />
+            <Pencil size={14} strokeWidth={1.5} aria-hidden />
           </IconBtn>
           <IconBtn title={m.archived ? "Restore" : "Archive"} onClick={onArchive}>
-            {m.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+            {m.archived ? <ArchiveRestore size={14} strokeWidth={1.5} aria-hidden /> : <Archive size={14} strokeWidth={1.5} aria-hidden />}
           </IconBtn>
-          <IconBtn title="Forget" onClick={onDelete} danger>
-            <Trash2 size={14} />
+          <IconBtn title="Forget" onClick={onDelete}>
+            <Trash2 size={14} strokeWidth={1.5} aria-hidden />
           </IconBtn>
         </div>
       </div>
-    </Card>
+    </div>
   );
 }
 
-function IconBtn({ children, title, onClick, danger }: { children: React.ReactNode; title: string; onClick: () => void; danger?: boolean }) {
-  return (
-    <button onClick={onClick} title={title} aria-label={title} className={cn("grid h-7 w-7 place-items-center rounded-lg text-zinc-500 transition hover:bg-white/5", danger ? "hover:text-red-300" : "hover:text-zinc-200")}>
-      {children}
-    </button>
-  );
+function IconBtn({ children, title, onClick }: { children: React.ReactNode; title: string; onClick: () => void }) {
+  return <PButton variant="ghost" size="sm" iconOnly title={title} aria-label={title} onClick={onClick} icon={children} />;
 }
 
 function MemoryEditor({ memory, open, onClose, onSaved }: { memory: Memory | null; open: boolean; onClose: () => void; onSaved: (m: Memory, created: boolean) => void }) {
@@ -372,13 +378,19 @@ function MemoryEditor({ memory, open, onClose, onSaved }: { memory: Memory | nul
       subtitle={memory ? `${memory.source} · created ${fmtDateTime(memory.createdAt)}` : "Something JARVIS should always know."}
       footer={
         <div className="flex items-center justify-between gap-2">
-          {err ? <span className="truncate text-xs text-red-300">{err}</span> : <span />}
+          {err ? (
+            <span role="alert" className="mono min-w-0 truncate text-[11px] text-fg" title={err}>
+              <span className="text-signal">[FAILED]</span> {err}
+            </span>
+          ) : (
+            <span />
+          )}
           <div className="flex gap-2">
             <Button variant="ghost" onClick={onClose}>
               Cancel
             </Button>
             <AsyncButton onClick={save} onError={setErr} disabled={!subject.trim() || !content.trim()}>
-              <Save size={14} className="mr-1 inline" /> {memory ? "Save" : "Remember"}
+              <Save size={14} strokeWidth={1.5} aria-hidden /> {memory ? "Save" : "Remember"}
             </AsyncButton>
           </div>
         </div>
@@ -386,24 +398,26 @@ function MemoryEditor({ memory, open, onClose, onSaved }: { memory: Memory | nul
     >
       <div className="flex flex-col gap-3">
         <div>
-          <Label>Kind</Label>
-          <Segmented value={kind} onChange={setKind} size="sm" options={MEMORY_KINDS.map((k) => ({ value: k, label: k }))} />
+          <Label className="mb-1">Kind</Label>
+          <Segmented value={kind} onChange={setKind} size="sm" ariaLabel="Kind" options={MEMORY_KINDS.map((k) => ({ value: k, label: k }))} />
         </div>
         <div>
-          <Label>Subject</Label>
-          <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Beni's timezone" maxLength={200} />
+          <Label htmlFor="mem-subject" className="mb-1">Subject</Label>
+          <Input id="mem-subject" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Beni's timezone" maxLength={200} />
         </div>
         <div>
-          <Label>Content</Label>
-          <Textarea rows={5} value={content} onChange={(e) => setContent(e.target.value)} placeholder="America/New_York; prefers morning briefings before 8am." maxLength={4000} />
+          <Label htmlFor="mem-content" className="mb-1">Content</Label>
+          <Textarea id="mem-content" rows={5} value={content} onChange={(e) => setContent(e.target.value)} placeholder="America/New_York; prefers morning briefings before 8am." maxLength={4000} />
         </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <Label>Confidence ({Math.round(confidence * 100)}%)</Label>
-            <input type="range" min={0} max={1} step={0.05} value={confidence} onChange={(e) => setConfidence(Number(e.target.value))} className="w-full accent-indigo-500" aria-label="Confidence" />
+        <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="min-w-0">
+            <Label htmlFor="mem-confidence" className="mb-1">
+              Confidence <span className="num">({Math.round(confidence * 100)}%)</span>
+            </Label>
+            <input id="mem-confidence" type="range" min={0} max={1} step={0.05} value={confidence} onChange={(e) => setConfidence(Number(e.target.value))} className="w-full accent-[var(--signal)]" />
           </div>
-          <label className="flex items-center gap-2 self-end text-sm text-zinc-300">
-            <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} className="accent-indigo-500" /> Pinned (always in context)
+          <label className="flex items-center gap-2 self-end text-[13px] text-fg">
+            <input type="checkbox" checked={pinned} onChange={(e) => setPinned(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--fg)]" /> Pinned (always in context)
           </label>
         </div>
       </div>
@@ -469,17 +483,17 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
   return (
     <div className="flex flex-col gap-6">
       {/* Stats row */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <dl className="grid min-w-0 grid-cols-2 border border-rule sm:grid-cols-4">
         <Stat label="Chunks indexed" value={stats.data?.chunks ?? 0} />
-        <Stat label="Embedded" value={stats.data?.embedded ?? 0} accent="text-violet-300" />
-        <Stat label="Entities" value={stats.data?.entities ?? 0} accent="text-emerald-300" />
-        <Card className="p-4">
-          <div className="text-sm font-medium text-zinc-200">{stats.data?.lastDreamAt ? timeAgo(stats.data.lastDreamAt) : "never"}</div>
-          <div className="mt-1 text-xs text-zinc-400">Last dream</div>
-        </Card>
-      </div>
+        <Stat label="Embedded" value={stats.data?.embedded ?? 0} />
+        <Stat label="Entities" value={stats.data?.entities ?? 0} />
+        <div className="min-w-0 border-l border-rule px-3 py-2 max-sm:border-t">
+          <dt className="label text-fg-3">Last dream</dt>
+          <dd className="mono truncate text-[15px] leading-[1.6] text-fg">{stats.data?.lastDreamAt ? timeAgo(stats.data.lastDreamAt) : "never"}</dd>
+        </div>
+      </dl>
       {embedder && (
-        <div className="-mt-3 flex flex-wrap gap-x-3 text-[11px] text-zinc-500">
+        <div className="mono -mt-3 flex min-w-0 flex-wrap gap-x-3 text-[11px] text-fg-3">
           <span>
             embeddings: {embedder.model} {embedder.ready ? `ready${embedder.loadMs ? ` (${embedder.loadMs} ms)` : ""}` : embedder.loading ? "loading…" : embedder.error ? `failed — ${embedder.error}` : "loads on first use"}
           </span>
@@ -488,17 +502,22 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="flex flex-col gap-6 lg:col-span-2">
+      <div className="grid min-w-0 gap-8 lg:grid-cols-3">
+        <div className="flex min-w-0 flex-col gap-8 lg:col-span-2">
           {/* Search */}
-          <div>
-            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <div className="relative flex-1">
-                <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
-                <Input value={kq} onChange={(e) => setKq(e.target.value)} placeholder="Search knowledge (hybrid: full-text + semantic)…" className="pl-9" aria-label="Search knowledge" />
+          <div className="min-w-0">
+            <div className="mb-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="relative min-w-0 flex-1">
+                <Search size={14} strokeWidth={1.5} aria-hidden className="pointer-events-none absolute inset-y-0 left-2.5 my-auto text-fg-3" />
+                <Input value={kq} onChange={(e) => setKq(e.target.value)} placeholder="Search knowledge (hybrid: full-text + semantic)…" className="pl-8 pr-8" aria-label="Search knowledge" />
                 {kq && (
-                  <button onClick={() => setKq("")} aria-label="Clear" className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200">
-                    <X size={14} />
+                  <button
+                    type="button"
+                    onClick={() => setKq("")}
+                    aria-label="Clear search"
+                    className="absolute inset-y-0 right-1 my-auto inline-flex h-6 w-6 items-center justify-center text-fg-3 transition-state hover:text-fg"
+                  >
+                    <X size={14} strokeWidth={1.5} aria-hidden />
                   </button>
                 )}
               </div>
@@ -517,24 +536,22 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
             ) : dkq && (results.data?.length ?? 0) === 0 ? (
               <Empty>No knowledge matches.</Empty>
             ) : (
-              <div className="flex flex-col gap-2">
+              <ul className={cn("min-w-0", (results.data?.length ?? 0) > 0 && "border-t border-rule")}>
                 {(results.data ?? []).map((h) => (
-                  <Card key={h.id} className="p-3.5">
-                    <div className="flex items-start gap-3">
-                      <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/5 text-zinc-400">
-                        <FileText size={15} />
-                      </div>
+                  <li key={h.id} className="min-w-0 border-b border-rule px-3 py-2.5">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <FileText size={16} strokeWidth={1.5} aria-hidden className="mt-0.5 shrink-0 text-fg-3" />
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium text-zinc-100">{h.title}</span>
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="min-w-0 truncate text-[13px] font-medium text-fg">{h.title}</span>
                           <Pill tone={SOURCE_TONE[h.source] ?? "zinc"}>{h.source}</Pill>
                           <Pill tone="zinc" title="rankers that found this">
                             {h.via.join("+")}
                           </Pill>
                         </div>
-                        <p className="mt-1 text-sm text-zinc-300">{h.snippet}</p>
-                        <div className="mt-1.5 flex flex-wrap gap-x-3 text-[10px] text-zinc-500">
-                          <span className="truncate" title={h.sourceRef}>
+                        <p className="mt-1 break-words text-[13px] text-fg-2">{h.snippet}</p>
+                        <div className="mono mt-1 flex min-w-0 flex-wrap gap-x-3 text-[11px] text-fg-3">
+                          <span className="min-w-0 truncate" title={h.sourceRef}>
                             {h.sourceRef.length > 60 ? `…${h.sourceRef.slice(-58)}` : h.sourceRef}
                           </span>
                           <span title={fmtDateTime(h.updatedAt)}>{timeAgo(h.updatedAt)}</span>
@@ -542,20 +559,20 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
                         </div>
                       </div>
                     </div>
-                  </Card>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </div>
 
           {/* Entities */}
-          <div>
+          <div className="min-w-0">
             <SectionTitle>
               <span className="inline-flex items-center gap-1.5">
-                <Network size={14} /> Entities
+                <Network size={14} strokeWidth={1.5} aria-hidden /> Entities
               </span>
             </SectionTitle>
-            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="mb-3 flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
               <Input value={eq} onChange={(e) => setEq(e.target.value)} placeholder="Filter people, projects, orgs…" aria-label="Filter entities" className="flex-1" />
               <Select value={ekind} onChange={(e) => setEkind(e.target.value as EntityKind | "")} className="sm:w-36" aria-label="Entity kind">
                 <option value="">All kinds</option>
@@ -572,67 +589,79 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
             ) : (entities.data?.length ?? 0) === 0 ? (
               <Empty>{deq || ekind ? "No entities match." : "No entities yet. They are extracted from new knowledge after each ingest."}</Empty>
             ) : (
-              <div className="flex flex-wrap gap-2">
+              <ul className="grid min-w-0 grid-cols-1 border-t border-rule sm:grid-cols-2">
                 {(entities.data ?? []).map((e) => (
-                  <button key={e.id} onClick={() => setOpenEntity(e.id)} className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-left text-sm text-zinc-200 transition hover:bg-white/10" title={e.summary || e.name}>
-                    <span className="font-medium">{e.name}</span>
-                    <Pill tone={ENTITY_TONE[e.kind] ?? "zinc"}>{e.kind}</Pill>
-                  </button>
+                  <li key={e.id} className="min-w-0 border-b border-rule sm:odd:border-r">
+                    <button
+                      type="button"
+                      onClick={() => setOpenEntity(e.id)}
+                      className="flex min-h-8 w-full min-w-0 items-center justify-between gap-2 px-3 py-1 text-left text-[13px] text-fg transition-state hover:bg-bg-1"
+                      title={e.summary || e.name}
+                    >
+                      <span className="min-w-0 truncate">{e.name}</span>
+                      <Pill tone={ENTITY_TONE[e.kind] ?? "zinc"}>{e.kind}</Pill>
+                    </button>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </div>
         </div>
 
         {/* Sources + dreams */}
-        <div className="flex flex-col gap-6">
-          <div>
+        <div className="flex min-w-0 flex-col gap-8">
+          <div className="min-w-0">
             <SectionTitle
               action={
                 <AsyncButton variant="ghost" size="sm" title="Ingest every source now (full pass)" onClick={() => ingest()} onError={(m) => flash(m, "err")}>
-                  <RefreshCw size={13} className="mr-1 inline" /> Ingest all
+                  <RefreshCw size={14} strokeWidth={1.5} aria-hidden /> Ingest all
                 </AsyncButton>
               }
             >
               <span className="inline-flex items-center gap-1.5">
-                <Library size={14} /> Sources
+                <Library size={14} strokeWidth={1.5} aria-hidden /> Sources
               </span>
             </SectionTitle>
             {sources.error && <ErrorBox onRetry={() => sources.refresh(false)}>{sources.error}</ErrorBox>}
             {sources.loading && !sources.data ? (
               <LoadingRows n={4} h="h-14" />
             ) : (
-              <div className="flex flex-col gap-2">
+              <ul className="min-w-0 border-t border-rule">
                 {(sources.data ?? []).map((s) => (
-                  <Card key={s.id} className="p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-medium text-zinc-100">{s.label}</span>
+                  <li key={s.id} className={cn("min-w-0 border-b border-rule px-3 py-2", s.lastIngest?.error && "outline outline-1 -outline-offset-1 outline-signal")}>
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="min-w-0 truncate text-[13px] font-medium text-fg">{s.label}</span>
                           <StatePill state={s.status.state} />
                           {s.running && <Pill tone="indigo" live>running</Pill>}
                         </div>
-                        <div className="mt-1 flex flex-wrap gap-x-3 text-[10px] text-zinc-500">
+                        <div className="mono mt-1 flex flex-wrap gap-x-3 text-[11px] text-fg-3">
                           <span>{s.docs} docs</span>
                           <span>{s.chunks} chunks</span>
-                          {s.chunks > 0 && s.embedded < s.chunks && <span className="text-amber-300">{s.chunks - s.embedded} to embed</span>}
+                          {s.chunks > 0 && s.embedded < s.chunks && <span className="text-fg">{s.chunks - s.embedded} to embed</span>}
                           <span title={s.lastIngestAt ? fmtDateTime(s.lastIngestAt) : undefined}>{s.lastIngestAt ? `ingested ${timeAgo(s.lastIngestAt)}` : "never ingested"}</span>
                           <span>{s.cheap ? "hourly" : "nightly"}</span>
                         </div>
-                        {s.status.detail && <div className="mt-1 truncate text-[10px] text-zinc-500" title={s.status.detail}>{s.status.detail}</div>}
-                        {s.lastIngest?.error && <div className="mt-1 truncate text-[10px] text-red-300" title={s.lastIngest.error}>{s.lastIngest.error}</div>}
+                        {s.status.detail && <div className="mt-1 truncate text-[11px] text-fg-3" title={s.status.detail}>{s.status.detail}</div>}
+                        {s.lastIngest?.error && (
+                          <div className="mono mt-1 truncate text-[11px] text-fg" title={s.lastIngest.error}>
+                            <span className="text-signal">[FAILED]</span> {s.lastIngest.error}
+                          </div>
+                        )}
                       </div>
                       <AsyncButton variant="ghost" size="sm" title={`Ingest ${s.label} now`} onClick={() => ingest(s.id)} onError={(m) => flash(m, "err")} disabled={s.running}>
-                        <RefreshCw size={13} />
+                        <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
+                        <span className="sr-only">Ingest {s.label} now</span>
                       </AsyncButton>
                     </div>
-                  </Card>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </div>
 
-          <div>
+          <div className="min-w-0">
             <SectionTitle
               action={
                 <AsyncButton
@@ -647,12 +676,12 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
                   }}
                   onError={(m) => flash(m, "err")}
                 >
-                  <Moon size={13} className="mr-1 inline" /> Dream now
+                  <Moon size={14} strokeWidth={1.5} aria-hidden /> Dream now
                 </AsyncButton>
               }
             >
               <span className="inline-flex items-center gap-1.5">
-                <Moon size={14} /> Dreams
+                <Moon size={14} strokeWidth={1.5} aria-hidden /> Dreams
               </span>
             </SectionTitle>
             {dreams.error && <ErrorBox onRetry={() => dreams.refresh(false)}>{dreams.error}</ErrorBox>}
@@ -661,32 +690,32 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
             ) : (dreams.data?.length ?? 0) === 0 ? (
               <Empty>No dreams yet. JARVIS dreams nightly at 03:30.</Empty>
             ) : (
-              <div className="flex flex-col gap-2">
+              <ul className="min-w-0 border-t border-rule">
                 {(dreams.data ?? []).map((d) => (
-                  <Card key={d.id} className="p-3">
-                    <div className="flex items-center justify-between text-xs text-zinc-300">
+                  <li key={d.id} className="min-w-0 border-b border-rule px-3 py-2">
+                    <div className="mono flex min-w-0 items-center justify-between gap-2 text-[11px] text-fg">
                       <span title={fmtDateTime(d.startedAt)}>{timeAgo(d.startedAt)}</span>
-                      <span className="text-[10px] text-zinc-500">
+                      <span className="min-w-0 truncate text-fg-3">
                         {d.finishedAt ? `${Math.round((d.stats.durationMs ?? d.finishedAt - d.startedAt) / 1000)}s` : "running…"}
                         {d.stats.provider ? ` · ${d.stats.provider}` : " · no model"}
                       </span>
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-x-3 text-[10px] text-zinc-500">
+                    <div className="mono mt-1 flex flex-wrap gap-x-3 text-[11px] text-fg-3">
                       <span>{d.stats.conversationsRead ?? 0} conv</span>
                       <span>+{d.stats.factsInserted ?? 0} facts</span>
                       <span>{d.stats.memoriesMerged ?? 0} merged</span>
                       <span>{d.stats.memoriesDecayed ?? 0} decayed</span>
                       <span>{d.stats.briefsWritten ?? 0} briefs</span>
-                      {d.stats.profileRefreshed && <span className="text-emerald-300">profile</span>}
+                      {d.stats.profileRefreshed && <span className="text-fg">profile</span>}
                     </div>
                     {d.notes && (
-                      <div className="mt-1 truncate text-[10px] text-amber-300/80" title={d.notes}>
+                      <div className="mt-1 truncate text-[11px] text-fg-2" title={d.notes}>
                         {d.notes.split("\n")[0]}
                       </div>
                     )}
-                  </Card>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </div>
         </div>
@@ -698,21 +727,22 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
         ) : lookup.error ? (
           <ErrorBox onRetry={() => lookup.refresh(false)}>{lookup.error}</ErrorBox>
         ) : lookup.data ? (
-          <div className="flex flex-col gap-4 text-sm">
-            <p className="text-zinc-200">{lookup.data.entity.summary || <span className="text-zinc-500">No summary yet.</span>}</p>
+          <div className="flex min-w-0 flex-col gap-4 text-[13px]">
+            <p className="break-words text-fg">{lookup.data.entity.summary || <span className="text-fg-3">No summary yet.</span>}</p>
             {lookup.data.relations.length > 0 && (
               <div>
                 <Label>Relations</Label>
-                <ul className="mt-1 flex flex-col gap-1 text-zinc-300">
+                <ul className="mt-1 flex flex-col border-t border-rule text-fg-2">
                   {lookup.data.relations.map(({ relation, other }) => {
                     const outgoing = relation.fromId === lookup.data!.entity.id;
                     return (
-                      <li key={relation.id} className="text-xs">
-                        <span className="text-zinc-500">{outgoing ? lookup.data!.entity.name : other?.name ?? "?"}</span> <span className="text-indigo-300">{relation.kind.replace(/_/g, " ")}</span>{" "}
-                        <button className="text-zinc-200 underline-offset-2 hover:underline" onClick={() => other && setOpenEntity(other.id)}>
+                      <li key={relation.id} className="min-w-0 break-words border-b border-rule py-1.5 text-[13px]">
+                        <span className="text-fg-3">{outgoing ? lookup.data!.entity.name : other?.name ?? "?"}</span>{" "}
+                        <span className="mono text-[11px] uppercase text-fg-2">{relation.kind.replace(/_/g, " ")}</span>{" "}
+                        <button type="button" className="text-fg underline underline-offset-2 transition-state hover:text-signal" onClick={() => other && setOpenEntity(other.id)}>
                           {outgoing ? other?.name ?? "?" : lookup.data!.entity.name}
                         </button>
-                        {relation.note && <span className="text-zinc-500"> — {relation.note}</span>}
+                        {relation.note && <span className="text-fg-3"> — {relation.note}</span>}
                       </li>
                     );
                   })}
@@ -722,10 +752,10 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
             {lookup.data.memories.length > 0 && (
               <div>
                 <Label>Memories</Label>
-                <ul className="mt-1 flex flex-col gap-1 text-xs text-zinc-300">
+                <ul className="mt-1 flex flex-col border-t border-rule text-[13px] text-fg-2">
                   {lookup.data.memories.map((m) => (
-                    <li key={m.id}>
-                      <span className="text-zinc-500">[{m.kind}]</span> <span className="font-medium">{m.subject}</span>: {m.content}
+                    <li key={m.id} className="min-w-0 break-words border-b border-rule py-1.5">
+                      <span className="label text-fg-3">[{m.kind}]</span> <span className="font-medium text-fg">{m.subject}</span>: {m.content}
                     </li>
                   ))}
                 </ul>
@@ -734,11 +764,11 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
             {lookup.data.knowledge.length > 0 && (
               <div>
                 <Label>Knowledge</Label>
-                <ul className="mt-1 flex flex-col gap-1.5 text-xs text-zinc-300">
+                <ul className="mt-1 flex flex-col border-t border-rule text-[13px] text-fg-2">
                   {lookup.data.knowledge.map((h) => (
-                    <li key={h.id}>
-                      <Pill tone={SOURCE_TONE[h.source] ?? "zinc"}>{h.source}</Pill> <span className="font-medium">{h.title}</span>
-                      <div className="text-zinc-400">{h.text}</div>
+                    <li key={h.id} className="min-w-0 break-words border-b border-rule py-1.5">
+                      <Pill tone={SOURCE_TONE[h.source] ?? "zinc"}>{h.source}</Pill> <span className="font-medium text-fg">{h.title}</span>
+                      <div className="text-fg-2">{h.text}</div>
                     </li>
                   ))}
                 </ul>
@@ -758,7 +788,7 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
                 }}
                 onError={(m) => flash(m, "err")}
               >
-                <Trash2 size={13} className="mr-1 inline" /> Delete entity
+                <Trash2 size={14} strokeWidth={1.5} aria-hidden /> Delete entity
               </AsyncButton>
             </div>
           </div>

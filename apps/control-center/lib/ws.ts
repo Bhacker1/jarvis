@@ -234,3 +234,70 @@ export function useSocketOpen(): boolean {
 export function sendJobInput(jobId: string, text: string) {
   getSocket().input(jobId, text);
 }
+
+/** Every raw server message on the shared socket (job_event on any subscribed
+ *  channel + global events). Subscribes to the global stream. Additive helper
+ *  for the shell's agent-state header and trace rail. */
+export function useSocketMessages(onMessage: (m: any) => void) {
+  const cb = useRef(onMessage);
+  cb.current = onMessage;
+  useEffect(() => {
+    const s = getSocket();
+    const off = s.on((m) => cb.current(m));
+    s.subscribeGlobal();
+    return off;
+  }, []);
+}
+
+/** Subscribe to a channel for LIVE events only (no history replay). The events
+ *  reach every socket listener (e.g. the shell's agent-state header); nothing is
+ *  stored here. Additive helper for screens that only need the live state. */
+export function useChannelLive(channel: string | null) {
+  useEffect(() => {
+    if (!channel) return;
+    const s = getSocket();
+    s.subscribeJob(channel, Number.MAX_SAFE_INTEGER);
+    return () => s.unsubscribeJob(channel);
+  }, [channel]);
+}
+
+// ---- iMessage (docs/IMESSAGE.md §4) -------------------------------------------
+
+export type IMessageEventKind = "inbound" | "drafted" | "pending" | "sent" | "failed" | "denied" | "cancelled";
+export interface IMessageEvent {
+  kind: IMessageEventKind;
+  logId: string;
+  handle: string;
+}
+const IMESSAGE_EVENT_KINDS: IMessageEventKind[] = ["inbound", "drafted", "pending", "sent", "failed", "denied", "cancelled"];
+
+/** Validate the `data` of a global `{kind:"imessage"}` event. */
+export function unwrapIMessageEvent(data: unknown): IMessageEvent | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const d = data as Partial<IMessageEvent>;
+  if (typeof d.kind !== "string" || !IMESSAGE_EVENT_KINDS.includes(d.kind as IMessageEventKind)) return undefined;
+  if (typeof d.logId !== "string") return undefined;
+  return { kind: d.kind as IMessageEventKind, logId: d.logId, handle: typeof d.handle === "string" ? d.handle : "" };
+}
+
+/** Live iMessage events (global kind "imessage") and approval events, which the
+ *  MESSAGES screen uses to refetch. The callback always sees the latest closure. */
+export function useIMessageEvents(onEvent: (e: { type: "imessage"; event: IMessageEvent } | { type: "approval"; approval: Approval }) => void) {
+  const cb = useRef(onEvent);
+  cb.current = onEvent;
+  useEffect(() => {
+    const s = getSocket();
+    const off = s.on((m) => {
+      if (m?.type !== "global" || !m.event) return;
+      if (m.event.kind === "imessage") {
+        const ev = unwrapIMessageEvent(m.event.data);
+        if (ev) cb.current({ type: "imessage", event: ev });
+      } else if (m.event.kind === "approval") {
+        const a = unwrapApproval(m.event.data);
+        if (a) cb.current({ type: "approval", approval: a });
+      }
+    });
+    s.subscribeGlobal();
+    return off;
+  }, []);
+}

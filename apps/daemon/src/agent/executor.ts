@@ -49,6 +49,19 @@ export interface ExecuteToolOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Tools that apply their own "send" policy after resolving what they act on
+ * (text_contact files ONE approval naming the resolved recipient). For these an
+ * `ask` override must not also prompt in the executor / agent loop, or the owner
+ * approves twice; `deny` still blocks them here.
+ */
+export const SELF_GATED_TOOLS: ReadonlySet<string> = new Set(["text_contact"]);
+
+/** The override the executor / turn loop should apply (ask → auto for self-gated tools). */
+export function gatedOverride(toolName: string, override: PolicyDecision | undefined): PolicyDecision | undefined {
+  return override === "ask" && SELF_GATED_TOOLS.has(toolName) ? "auto" : override;
+}
+
 /** Record view that `policy.ts` can index by tool name, reading settings lazily. */
 export function overridesView(getOverride: (name: string) => PolicyDecision | undefined): Record<string, PolicyDecision | undefined> {
   return new Proxy({} as Record<string, PolicyDecision | undefined>, {

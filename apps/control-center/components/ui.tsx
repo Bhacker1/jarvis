@@ -1,15 +1,25 @@
 "use client";
+// Legacy UI exports (names + props unchanged) rendered through the brutalist
+// primitives in components/primitives. New code should import primitives directly.
 import React, { type ReactNode } from "react";
 import type { JobStatus } from "@jarvis/shared";
+import {
+  cn,
+  Button as PButton,
+  Input as PInput,
+  Textarea as PTextarea,
+  Select as PSelect,
+  Label as PLabel,
+  Tag,
+  StateLabel,
+  Spinner as PSpinner,
+} from "./primitives";
 
-export function cn(...c: (string | false | null | undefined)[]) {
-  return c.filter(Boolean).join(" ");
-}
+export { cn };
 
+/** A ruled region: 1px rule, square, flat. */
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn("glass rounded-2xl p-5 shadow-lg shadow-black/20", className)}>{children}</div>
-  );
+  return <div className={cn("min-w-0 border border-rule bg-bg p-4", className)}>{children}</div>;
 }
 
 type BtnProps = {
@@ -21,141 +31,78 @@ type BtnProps = {
   type?: "button" | "submit";
   className?: string;
   title?: string;
+  "aria-label"?: string;
+  "aria-pressed"?: boolean;
+  "aria-expanded"?: boolean;
+  "aria-controls"?: string;
 };
-export function Button({
-  children,
-  onClick,
-  variant = "primary",
-  size = "md",
-  disabled,
-  type = "button",
-  className,
-  title,
-}: BtnProps) {
-  const variants = {
-    primary: "bg-indigo-500 hover:bg-indigo-400 text-white shadow shadow-indigo-500/20",
-    ghost: "bg-white/5 hover:bg-white/10 text-zinc-200 border border-white/10",
-    danger: "bg-red-500/90 hover:bg-red-500 text-white",
-    success: "bg-emerald-500 hover:bg-emerald-400 text-white",
-  };
-  const sizes = { sm: "px-2.5 py-1 text-xs", md: "px-3.5 py-2 text-sm", lg: "px-5 py-2.5 text-base" };
+const LEGACY_VARIANT = { primary: "primary", ghost: "ghost", danger: "danger", success: "secondary" } as const;
+export function Button({ children, onClick, variant = "primary", size = "md", disabled, type = "button", className, title, "aria-label": ariaLabel, ...aria }: BtnProps) {
   return (
-    <button
+    <PButton
       type={type}
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={cn(
-        "rounded-xl font-medium transition active:scale-[.98] disabled:opacity-40 disabled:cursor-not-allowed",
-        variants[variant],
-        sizes[size],
-        className,
-      )}
+      aria-label={ariaLabel}
+      {...aria}
+      variant={LEGACY_VARIANT[variant]}
+      size={size}
+      className={className}
     >
       {children}
-    </button>
+    </PButton>
   );
 }
 
-const STATUS: Record<string, { label: string; cls: string }> = {
-  queued: { label: "Queued", cls: "bg-zinc-500/20 text-zinc-300" },
-  running: { label: "Running", cls: "bg-blue-500/20 text-blue-300" },
-  needs_input: { label: "Needs input", cls: "bg-amber-500/20 text-amber-300" },
-  succeeded: { label: "Succeeded", cls: "bg-emerald-500/20 text-emerald-300" },
-  failed: { label: "Failed", cls: "bg-red-500/20 text-red-300" },
-  cancelled: { label: "Cancelled", cls: "bg-zinc-600/30 text-zinc-400" },
-};
+/** Job status → bracketed state label. Alias of StateLabel. */
 export function StatusPill({ status }: { status: JobStatus | string }) {
-  const s = STATUS[status] ?? STATUS.queued;
-  const live = status === "running";
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium", s.cls)}>
-      {live && <span className="h-1.5 w-1.5 rounded-full bg-current pulse-dot" />}
-      {s.label}
-    </span>
-  );
+  return <StateLabel state={status} />;
 }
 
+/** Neutral bracketed label. Alias of Tag. */
 export function Badge({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <span className={cn("inline-flex items-center rounded-md bg-white/5 px-2 py-0.5 text-xs text-zinc-300", className)}>
-      {children}
-    </span>
-  );
+  return <Tag className={className}>{children}</Tag>;
 }
 
 export function Spinner({ className }: { className?: string }) {
-  return (
-    <span
-      className={cn(
-        "inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white/80",
-        className,
-      )}
-    />
-  );
+  return <PSpinner className={className} />;
 }
 
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      {...props}
-      className={cn(
-        "w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-400/60",
-        props.className,
-      )}
-    />
-  );
+  return <PInput {...props} />;
 }
 export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return (
-    <textarea
-      {...props}
-      className={cn(
-        "w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition focus:border-indigo-400/60",
-        props.className,
-      )}
-    />
-  );
+  return <PTextarea {...props} />;
 }
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return (
-    <select
-      {...props}
-      className={cn(
-        "w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 outline-none transition focus:border-indigo-400/60",
-        props.className,
-      )}
-    />
-  );
+  return <PSelect {...props} />;
 }
 export function Label({ children }: { children: ReactNode }) {
-  return <label className="mb-1 block text-xs font-medium text-zinc-400">{children}</label>;
+  return (
+    <PLabel as="label" className="mb-1">
+      {children}
+    </PLabel>
+  );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-sm text-zinc-500">
+    <div className="border border-dashed border-rule-strong px-4 py-8 text-center text-[13px] text-fg-3">
+      <div className="label mb-1 text-fg-3">[EMPTY]</div>
       {children}
     </div>
   );
 }
 
-export function PageTitle({
-  title,
-  subtitle,
-  action,
-}: {
-  title: string;
-  subtitle?: string;
-  action?: ReactNode;
-}) {
+export function PageTitle({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
   return (
-    <div className="mb-6 flex items-start justify-between gap-4">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-zinc-400">{subtitle}</p>}
+    <div className="mb-6 flex min-w-0 flex-wrap items-end justify-between gap-4 border-b border-rule pb-4">
+      <div className="min-w-0">
+        <h1 className="text-[28px] font-semibold leading-[1.2] tracking-tight text-fg">{title}</h1>
+        {subtitle && <p className="mt-1 text-[13px] text-fg-2">{subtitle}</p>}
       </div>
-      {action}
+      {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }

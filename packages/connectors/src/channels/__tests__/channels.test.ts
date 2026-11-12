@@ -159,14 +159,20 @@ describe("imessage", () => {
     expect(att.text).toBe("[attachment]");
     expect(att.attachments!.length).toBe(1);
     expect(rowToInbound({ rowid: 13, date: 0, is_from_me: 0, handle: "+1555", chat_name: "", chat_identifier: "", text: null, body_hex: null, has_attachments: 0, service: "SMS" })).toBeNull();
-    const group = rowToInbound({ rowid: 14, date: 0, is_from_me: 0, handle: "+1555", chat_name: "Fam", chat_identifier: "chat123456", text: "hi all", body_hex: null, has_attachments: 0, service: "iMessage" })!;
-    expect((group.raw as { isGroup: boolean }).isGroup).toBe(true);
-    expect(group.threadKey).toBe("chat123456");
+    // Group-ness comes from chat.style = 43, not the "chat…" identifier prefix.
+    const group = rowToInbound({ rowid: 14, date: 0, is_from_me: 0, handle: "5550001234", chat_name: "Fam", chat_identifier: "chat123456", chat_guid: "iMessage;+;chat123456", chat_style: 43, text: "hi all", body_hex: null, has_attachments: 0, service: "iMessage" })!;
+    expect(group.raw).toMatchObject({ isGroup: true, chatGuid: "iMessage;+;chat123456", handleNorm: "+15550001234", groupName: "Fam", isFromMe: false });
+    expect(group.threadKey).toBe("iMessage;+;chat123456");
+    expect(group.senderId).toBe("+15550001234");
+    expect(group.senderName).toBeUndefined(); // the group's name is not the person's name
+    const prefixOnly = rowToInbound({ rowid: 15, date: 0, is_from_me: 0, handle: "+1555", chat_name: "", chat_identifier: "chat999", chat_style: 45, text: "x", body_hex: null, has_attachments: 0, service: "iMessage" })!;
+    expect((prefixOnly.raw as { isGroup: boolean }).isGroup).toBe(false);
   });
-  test("inbound SQL filters incoming rows after a ROWID, oldest first", () => {
+  test("inbound SQL reads every row after a ROWID, oldest first (classification happens in JS)", () => {
     const sql = buildInboundSql(500, 20);
     expect(sql).toContain("m.ROWID > 500");
-    expect(sql).toContain("m.is_from_me = 0");
+    expect(sql).toContain("c.style");
+    expect(sql).toContain("c.guid");
     expect(sql).toContain("ORDER BY m.ROWID ASC");
     expect(sql).toContain("LIMIT 20");
     expect(buildInboundSql(-5, 9999)).toContain("m.ROWID > 0");
@@ -176,6 +182,9 @@ describe("imessage", () => {
     const s = buildIMessageSendScript("+15551234567", 'He said "hi" \\ bye');
     expect(s).toContain('send "He said \\"hi\\" \\\\ bye" to theBuddy');
     expect(s).toContain('participant "+15551234567"');
+    expect(s).toContain("service type = iMessage");
+    expect(buildIMessageSendScript("+15551234567", "x", "sms")).toContain("service type = SMS");
+    expect(buildIMessageSendScript("", "x", "imessage", "iMessage;+;chat1")).toContain('chat id "iMessage;+;chat1"');
     expect(normalizeHandle("(555) 123-4567")).toBe("+15551234567");
     expect(normalizeHandle("+44 20 7946 0958")).toBe("+442079460958");
     expect(normalizeHandle("Tony@Stark.com")).toBe("tony@stark.com");
@@ -202,7 +211,7 @@ describe("imessage", () => {
     const sent: { handle: string; text: string }[] = [];
     const ch = new IMessageChannel({ dbPath, send: async (handle, text) => {
       sent.push({ handle, text });
-      return "iMessage";
+      return { ok: true, service: "imessage", status: "delivered", target: handle };
     } });
     const got: InboundMessage[] = [];
     // Mimic start()'s high-water mark without the macOS/FDA gate.

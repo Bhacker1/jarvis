@@ -6,8 +6,6 @@ import type {
   Task,
   SystemInfo,
   CreateJobRequest,
-  ChatSession,
-  ChatMessage,
   Contact,
   Deal,
   GoogleStatus,
@@ -155,17 +153,6 @@ export const api = {
     if (!r.ok) throw new Error(await errorMessage(r, r.statusText));
     return (await r.json()) as { ok: boolean };
   },
-
-  chatSessions: () => http<ChatSession[]>("/api/chat/sessions"),
-  createChatSession: () => http<ChatSession>("/api/chat/sessions", { method: "POST" }),
-  chatSession: (id: string) =>
-    http<{ session: ChatSession; messages: ChatMessage[]; busy: boolean }>(`/api/chat/${id}`),
-  sendChatMessage: (id: string, text: string) =>
-    http(`/api/chat/${id}/message`, { method: "POST", body: JSON.stringify({ text }) }),
-  cancelChat: (id: string) => http(`/api/chat/${id}/cancel`, { method: "POST" }),
-  renameChatSession: (id: string, title: string) =>
-    http<ChatSession>(`/api/chat/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
-  deleteChatSession: (id: string) => http(`/api/chat/${id}`, { method: "DELETE" }),
 
   vapid: () => http<{ publicKey: string }>("/api/push/vapid"),
   subscribePush: (b: { endpoint: string; keys: { p256dh: string; auth: string }; deviceLabel?: string }) =>
@@ -879,3 +866,260 @@ export async function downscaleImage(src: Blob | HTMLVideoElement | HTMLCanvasEl
   }
   throw new Error("unreachable");
 }
+
+// ---- /api/imessage (docs/IMESSAGE.md §3) -------------------------------------
+// Additive section for the MESSAGES screen. Errors keep the HTTP status so the
+// UI can tell "not authorised" (401/403) from a server message.
+
+export type IMessagePolicy = "auto" | "draft" | "ignore";
+export type IMessageVoice = "owner" | "jarvis";
+export type IMessageLogStatus = "drafted" | "pending" | "sent" | "failed" | "delivered" | "denied" | "cancelled" | "ignored" | "sending" | "unconfirmed";
+export const IMESSAGE_LOG_STATUSES: IMessageLogStatus[] = ["drafted", "pending", "sending", "sent", "delivered", "unconfirmed", "failed", "denied", "cancelled", "ignored"];
+
+export interface IMessageContact {
+  handleNorm: string;
+  displayName: string | null;
+  contactRef: string | null;
+  policy: IMessagePolicy;
+  voice: IMessageVoice;
+  allowGroup: boolean;
+  notes: string | null;
+  styleOverrides: string | null;
+  updatedAt: number;
+}
+export type IMessageContactPatch = Partial<{
+  displayName: string | null;
+  contactRef: string | null;
+  policy: IMessagePolicy;
+  voice: IMessageVoice;
+  allowGroup: boolean;
+  notes: string | null;
+  styleOverrides: string | null;
+}>;
+
+export interface IMessageLogEntry {
+  id: string;
+  direction: "in" | "out";
+  handleNorm: string;
+  chatGuid: string | null;
+  text: string;
+  status: IMessageLogStatus;
+  voice: IMessageVoice | null;
+  approvalId: string | null;
+  chatRowid: number | null;
+  reason: string | null;
+  at: number;
+  /** Pending auto-sends: when the daemon's timer fires (epoch ms). Null otherwise (and on rows queued before this field existed). */
+  dueAt: number | null;
+}
+
+export interface IMessageThreadMessage {
+  rowid: number;
+  fromMe: boolean;
+  text: string;
+  at: string | null;
+  sender: string;
+  service: string;
+  chatGuid: string;
+  isGroup: boolean;
+}
+
+export interface IMessageThreadSummary {
+  id: string;
+  isGroup: boolean;
+  handleNorm: string;
+  chatGuid: string | null;
+  last: IMessageLogEntry;
+  unread: number;
+  pending: number;
+  contact: { displayName: string | null; policy: IMessagePolicy; voice: IMessageVoice; allowGroup: boolean } | null;
+}
+
+export interface IMessageThreadDetail {
+  id: string;
+  isGroup: boolean;
+  contact: IMessageContact | null;
+  messages: IMessageThreadMessage[];
+  log: IMessageLogEntry[];
+  messagesError?: string;
+}
+
+export interface IMessageQuietHours {
+  start: string;
+  end: string;
+  timezone: string | null;
+  until: number | null;
+  source: "imessage" | "pulse";
+}
+export type IMessageReadBack = "always" | "ambiguous" | "never";
+
+export interface IMessageSettings {
+  enabled: boolean;
+  defaultPolicy: IMessagePolicy;
+  allowGroups: boolean;
+  allowUnknown: boolean;
+  allowShortCodes: boolean;
+  quietHours: IMessageQuietHours;
+  rate: { perContactPerHour: number; globalPerHour: number };
+  /** Caps on responder model calls (drafts) per hour; over them the inbound is logged ignored. */
+  modelCalls: { perContactPerHour: number; globalPerHour: number };
+  minGapSec: number;
+  contextMessages: number;
+  styleProfile: string;
+  readBack: IMessageReadBack;
+  autoSendDelaySec: number;
+  defaultVoice: IMessageVoice;
+  /** The editable `imessage.ownerHandles` list only. */
+  ownerHandles: string[];
+  /** `channels.imessage.owner` (read-only here; set in Connectors → Channels → iMessage). */
+  pairedOwner: string | null;
+}
+export type IMessageSettingsPatch = Partial<{
+  enabled: boolean;
+  defaultPolicy: IMessagePolicy;
+  allowGroups: boolean;
+  allowUnknown: boolean;
+  allowShortCodes: boolean;
+  quietHours: { start: string; end: string } | null;
+  rate: { perContactPerHour?: number; globalPerHour?: number };
+  modelCalls: { perContactPerHour?: number; globalPerHour?: number };
+  minGapSec: number;
+  contextMessages: number;
+  styleProfile: string;
+  readBack: IMessageReadBack;
+  autoSendDelaySec: number;
+  defaultVoice: IMessageVoice;
+  ownerHandles: string[];
+}>;
+/** `defaults` is keyed by setting name (`"imessage.minGapSec"`, …), per the route. */
+export interface IMessageSettingsResponse {
+  settings: IMessageSettings;
+  defaults: Record<string, unknown>;
+}
+
+export interface IMessageStatus {
+  enabled: boolean;
+  inbound: boolean;
+  ownerHandlesConfigured: number;
+  platform: string;
+  fullDiskAccess: { ok: boolean; reason: string };
+  messagesRunning: boolean | null;
+  counts: { contacts: number; pending: number; drafted: number; sentLastHour: number; inboundLastHour: number; failedLastHour: number; sentToday: number };
+  pendingTimers: number;
+}
+
+export interface IMessageRecipient {
+  name: string;
+  maskedHandle: string;
+}
+export type TextContactResult =
+  | { status: "needs_disambiguation"; choices: { n: number; name: string; maskedHandle: string }[]; message: string }
+  | { status: "awaiting_approval"; logId: string; approvalId: string; code: string; recipient: IMessageRecipient; effect: string }
+  | { status: "sent" | "delivered" | "failed"; logId: string; recipient: IMessageRecipient; error?: string }
+  | { status: "refused"; reason: string };
+
+export type IMessageSendBody =
+  | { who: string; text: string; service?: "auto" | "imessage" | "sms" }
+  | { handle: string; text: string; service?: "auto" | "imessage" | "sms" }
+  | { chatGuid: string; text: string; service?: "auto" | "imessage" | "sms" };
+
+/** WS `global` event `{kind:"imessage", data}` payload. */
+export interface IMessageWsEvent {
+  kind: "inbound" | "drafted" | "pending" | "sent" | "failed" | "denied" | "cancelled";
+  logId: string;
+  handle: string;
+}
+
+/** HTTP error that keeps the status and the route's `issues`. */
+export class ApiError extends Error {
+  status: number;
+  issues?: { path: string; message: string }[];
+  body?: unknown;
+  constructor(message: string, status: number, issues?: { path: string; message: string }[], body?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.issues = issues;
+    this.body = body;
+  }
+}
+
+/** 401/403 from the daemon: the browser session is not the owner/UI session. */
+export function isAuthError(e: unknown): boolean {
+  return e instanceof ApiError && (e.status === 401 || e.status === 403);
+}
+
+/** Human text for an error: auth failures say so; otherwise the server message
+ *  (plus the first validation issue when present). */
+export function apiErrorText(e: unknown): string {
+  if (isAuthError(e)) return `This session is not authorised for iMessage (HTTP ${(e as ApiError).status}). ${(e as ApiError).message}`;
+  if (e instanceof ApiError && e.issues?.length) {
+    const i = e.issues[0];
+    return `${e.message}: ${i.path ? `${i.path} ` : ""}${i.message}`;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
+async function imHttp<T>(path: string, opts?: RequestInit, okStatuses: number[] = []): Promise<T> {
+  const r = await fetch(DAEMON_BASE + "/api/imessage" + path, {
+    headers: { "content-type": "application/json" },
+    ...opts,
+  });
+  let j: unknown = null;
+  try {
+    j = await r.json();
+  } catch {
+    j = null;
+  }
+  if (!r.ok && !okStatuses.includes(r.status)) {
+    const o = (j && typeof j === "object" ? j : {}) as { error?: unknown; issues?: { path: string; message: string }[] };
+    const msg = typeof o.error === "string" ? o.error : o.error ? JSON.stringify(o.error) : r.statusText || `HTTP ${r.status}`;
+    throw new ApiError(msg, r.status, Array.isArray(o.issues) ? o.issues : undefined, j);
+  }
+  return j as T;
+}
+
+const enc = encodeURIComponent;
+const jsonBody = (method: string, b: unknown): RequestInit => ({ method, body: JSON.stringify(b) });
+
+export const imessageApi = {
+  contacts: () => imHttp<{ contacts: IMessageContact[] }>("/contacts").then((r) => r.contacts ?? []),
+  saveContact: (handle: string, patch: IMessageContactPatch) =>
+    imHttp<IMessageContact>(`/contacts/${enc(handle)}`, jsonBody("PUT", patch)),
+  removeContact: (handle: string) =>
+    imHttp<{ ok: true; handle: string }>(`/contacts/${enc(handle)}`, { method: "DELETE" }),
+
+  threads: (limit = 50) =>
+    imHttp<{ threads: IMessageThreadSummary[] }>(`/threads?limit=${limit}`).then((r) => r.threads ?? []),
+  thread: (id: string, limit?: number) =>
+    imHttp<IMessageThreadDetail>(`/threads/${enc(id)}${limit ? `?limit=${limit}` : ""}`),
+
+  log: (opts: { status?: IMessageLogStatus[]; handle?: string; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.status?.length) q.set("status", opts.status.join(","));
+    if (opts.handle) q.set("handle", opts.handle);
+    if (opts.limit) q.set("limit", String(opts.limit));
+    const qs = q.toString();
+    return imHttp<{ entries: IMessageLogEntry[] }>(`/log${qs ? `?${qs}` : ""}`).then((r) => r.entries ?? []);
+  },
+
+  settings: () => imHttp<IMessageSettingsResponse>("/settings"),
+  saveSettings: (patch: IMessageSettingsPatch) => imHttp<IMessageSettingsResponse>("/settings", jsonBody("PUT", patch)),
+
+  /** Kill switch: `enabled:false` engages it (stops everything). */
+  setEnabled: (enabled: boolean) => imHttp<{ enabled: boolean; cancelled: number }>("/kill", jsonBody("POST", { enabled })),
+
+  cancelPending: (logId: string) =>
+    imHttp<{ ok: true; entry: IMessageLogEntry }>(`/pending/${enc(logId)}/cancel`, { method: "POST" }),
+  /** Approve a queued auto-send: send it now (the daemon re-checks the kill switch). */
+  sendNow: (logId: string) =>
+    imHttp<{ ok: true; entry: IMessageLogEntry }>(`/pending/${enc(logId)}/send-now`, { method: "POST" }),
+
+  /** Owner-initiated text. A 409 `refused` is a normal result, not a throw. */
+  send: (b: IMessageSendBody) => imHttp<TextContactResult>("/send", jsonBody("POST", b), [409]).then((r) => {
+    if (!r || typeof r !== "object" || !("status" in r)) throw new ApiError("send: unexpected response", 409, undefined, r);
+    return r;
+  }),
+
+  status: () => imHttp<IMessageStatus>("/status"),
+};

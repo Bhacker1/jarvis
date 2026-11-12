@@ -7,6 +7,8 @@
 //   a full typedstream parser. Returns null when the layout is not recognised.
 // - buildRecentMessagesSql: the query used against a temp copy of the DB.
 
+import { tryNormalizeHandle } from "./imessage-handle";
+
 const APPLE_EPOCH_OFFSET_S = 978_307_200; // 2001-01-01T00:00:00Z in unix seconds
 
 /** Convert a chat.db `date` value (ns or s since 2001-01-01) to a JS Date. */
@@ -104,7 +106,11 @@ export function buildRecentMessagesSql(q: RecentMessagesQuery): string {
   }
   if (q.contact) {
     const like = sqlQuote(`%${q.contact.replace(/[%_]/g, "")}%`);
-    where.push(`(h.id LIKE ${like} OR c.display_name LIKE ${like} OR c.chat_identifier LIKE ${like})`);
+    // Handles compare by identity: "5551234567" must find "+15551234567" (and vice versa),
+    // so phone filters match on the national digits and emails on the lowercased address.
+    const key = tryNormalizeHandle(q.contact);
+    const handleLike = key ? sqlQuote(`%${(key.includes("@") ? key : key.replace(/^\+1(?=\d{10}$)/, "").replace(/^\+/, "")).replace(/[%_]/g, "")}%`) : like;
+    where.push(`(h.id LIKE ${handleLike} OR c.display_name LIKE ${like} OR c.chat_identifier LIKE ${handleLike})`);
   }
   const limit = Math.max(1, Math.min(500, Math.floor(q.limit)));
   return `

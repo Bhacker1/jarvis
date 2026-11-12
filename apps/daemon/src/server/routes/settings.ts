@@ -4,6 +4,7 @@
 // shell allowlist, approvals timeout, timezone. Flat dotted keys in `settings`.
 import { Hono } from "hono";
 import { z } from "zod";
+import { DEFAULT_FAST_MODEL, DEFAULT_MODEL } from "@jarvis/shared";
 import { DEFAULT_CONCURRENCY } from "../../config";
 import * as repo from "../../db/repo";
 import { getSecret, setSecret } from "../../secrets";
@@ -29,8 +30,8 @@ function systemTimezone(): string {
 
 export const MK2_SETTING_DEFAULTS = {
   "provider.preferred": "auto" as "auto" | "anthropic" | "claude-cli",
-  "agent.model": "claude-opus-5-5",
-  "agent.fastModel": "claude-haiku-4-5",
+  "agent.model": DEFAULT_MODEL as string,
+  "agent.fastModel": DEFAULT_FAST_MODEL as string,
   "agent.effort": "medium" as "low" | "medium" | "high" | "xhigh" | "max",
   "agent.maxIterations": 40,
   "persona.address": "sir",

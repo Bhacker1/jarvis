@@ -1,6 +1,7 @@
 // synthesizeToOggOpus without a model or ffmpeg: a fake Kokoro + a stubbed ffmpeg child
 // (captures stdin PCM, emits fake ogg bytes). Text capping and markdown stripping.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { _resetAckWarmForTests, warmAcks } from "../ack";
 import { _setKokoroForTests } from "../kokoro";
 import { _setEncoderForTests, capForVoiceNote, encodeOggOpus, synthesizeToOggOpus, TTS_EXPORT_MAX_CHARS, type EncoderChild } from "../tts-export";
 
@@ -71,8 +72,15 @@ describe("synthesizeToOggOpus", () => {
   let lastBin = "";
   let lastArgs: string[] = [];
   let next: () => EncoderChild = () => fakeChild().child;
-  beforeAll(() => {
+  /** Last synthesis of exactly `text` (ignores any ack warm-up phrases in `calls`). */
+  const lastCallFor = (text: string) => tts.calls.filter((c) => c.text === text).at(-1);
+  beforeAll(async () => {
     _setKokoroForTests(tts as never);
+    // preload() fires warmAcks() in the background once Kokoro is "ready"; run it to
+    // completion here so the fallback phrases never interleave with recorded calls.
+    _resetAckWarmForTests();
+    await warmAcks();
+    tts.calls.length = 0;
     restore = _setEncoderForTests({
       ffmpeg: () => "/fake/ffmpeg",
       spawn: (bin, args) => {
@@ -85,6 +93,7 @@ describe("synthesizeToOggOpus", () => {
   afterAll(() => {
     restore();
     _setKokoroForTests(null);
+    _resetAckWarmForTests();
   });
 
   test("pipes f32le PCM through ffmpeg and returns the ogg bytes + duration", async () => {
@@ -106,7 +115,7 @@ describe("synthesizeToOggOpus", () => {
     expect(fc.isEnded()).toBe(true);
     expect(fc.isKilled()).toBe(false);
     // default voice/speed from settings
-    expect(tts.calls.at(-1)).toMatchObject({ text: "Good evening, sir.", voice: "bm_fable", speed: 0.95 });
+    expect(lastCallFor("Good evening, sir.")).toMatchObject({ text: "Good evening, sir.", voice: "bm_fable", speed: 0.95 });
   });
 
   test("markdown, links and emoji are stripped before synthesis; voice/speed overrides pass through", async () => {
@@ -114,7 +123,7 @@ describe("synthesizeToOggOpus", () => {
     const r = await synthesizeToOggOpus("## Status\n\n**All systems** nominal 🚀 — see [the dashboard](https://example.com/x) or https://example.com/y.", { voice: "bm_george", speed: 1.2 });
     // (speakableText's bare-URL rule also eats punctuation glued to the URL — existing behaviour)
     expect(r.text).toBe("Status All systems nominal — see the dashboard or a link");
-    expect(tts.calls.at(-1)).toMatchObject({ text: r.text, voice: "bm_george", speed: 1.2 });
+    expect(lastCallFor(r.text)).toMatchObject({ text: r.text, voice: "bm_george", speed: 1.2 });
   });
 
   test("text over the cap is cut at a sentence boundary (nothing appended)", async () => {

@@ -9,7 +9,7 @@ import { cleanLabel, parseHits } from "../contacts";
 import { buildCreateScript as buildReminderScript } from "../reminders";
 import { buildCreateScript as buildEventScript } from "../calendar_app";
 import { buildSendScript as buildMailSend } from "../mail";
-import { buildSendScript as buildMsgSend } from "../messages";
+import { buildIMessageSendScript as buildMsgSend } from "../../_util/imessage-send";
 
 const { connectorCtx, toolCtx } = makeTestCtx();
 
@@ -36,7 +36,7 @@ describe("apple connector status (this Mac)", () => {
 
 describe("script escaping", () => {
   test("quotes and backslashes in user text are escaped in generated scripts", () => {
-    const s = buildMsgSend("+1555", 'say "hi" \\ bye', "iMessage");
+    const s = buildMsgSend("+1555", 'say "hi" \\ bye', "imessage");
     expect(s).toContain('send "say \\"hi\\" \\\\ bye" to theBuddy');
     const m = buildMailSend({ to: ["a@b.com"], subject: 'Re: "quote"', body: "x" });
     expect(m).toContain('subject:"Re: \\"quote\\""');
@@ -74,6 +74,11 @@ describe("input guards (no osascript executed)", () => {
     const r = await tool("send_imessage").run(toolCtx, { to: "Mom", text: "hi" });
     expect(r.isError).toBe(true);
     expect(resultText(r)).toContain("contacts_search");
+  });
+  test("verifier: send_imessage refuses while the imessage.enabled kill switch is off (default)", async () => {
+    const r = await tool("send_imessage").run(toolCtx, { to: "+15551234567", text: "hi" });
+    expect(r.isError).toBe(true);
+    expect(resultText(r)).toContain("kill switch");
   });
   test("reminders_create rejects an unparseable due date", async () => {
     const r = await tool("reminders_create").run(toolCtx, { name: "x", due: "whenever" });

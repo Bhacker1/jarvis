@@ -35,6 +35,7 @@ beforeAll(() => {
   repo.setSetting("pulse.quietUntil", null);
   repo.setSetting("timezone", "UTC");
   repo.setSetting("agent.model", "test-model");
+  repo.setSetting("agent.fastModel", "test-fast-model");
 });
 
 afterAll(() => {
@@ -73,6 +74,14 @@ describe("runPulseTurn", () => {
     expect(await engine.runPulseTurn({ reason: "events" })).toBeNull();
   });
 
+  test("pulse model defaults to the fast model; an explicit pulse.model wins", () => {
+    expect(engine.pulseSettings().model).toBe("test-fast-model");
+    repo.setSetting("pulse.model", "explicit-pulse-model");
+    expect(engine.pulseSettings().model).toBe("explicit-pulse-model");
+    repo.setSetting("pulse.model", null);
+    expect(engine.pulseSettings().model).toBe("test-fast-model");
+  });
+
   test("notify path: events handled, pulse row written, WS/bus notified", async () => {
     sent.length = 0;
     const e1 = host.emitEvent({ type: "gmail.new", title: "Invoice from Acme", source: "gmail", urgency: "normal", data: { from: "acme" } })!;
@@ -86,7 +95,7 @@ describe("runPulseTurn", () => {
       expect(req.channel).toBe("pulse");
       expect(req.actor.kind).toBe("pulse");
       expect(req.maxIterations).toBe(8);
-      expect(req.model).toBe("test-model");
+      expect(req.model).toBe("test-fast-model"); // pulse.model unset → fast model
       expect(req.contextExtra).toContain("gmail.new — Invoice from Acme");
       expect(req.extraGuidance).toContain("PULSE TURN");
       const ctx = host.makeToolContext(req.actor, "pulse");
@@ -105,7 +114,7 @@ describe("runPulseTurn", () => {
     expect(pulse!.decision).toBe("notify");
     expect(pulse!.text).toBe("Acme sent an invoice; standup in 20 minutes.");
     expect(pulse!.channel!.split(",").sort()).toEqual(["push", "web"]);
-    expect(pulse!.model).toBe("test-model");
+    expect(pulse!.model).toBe("test-fast-model");
     expect(pulse!.events.map((e) => e.id).sort()).toEqual([e1.id, e2.id].sort());
     expect(mk2.countUnhandledEvents()).toBe(0);
     expect(mk2.getEvent(e1.id)!.handledAt).not.toBeNull();
@@ -271,11 +280,26 @@ describe("heartbeat + notify outside a pulse", () => {
     expect(pulse.decision).toBe("stay_quiet");
     const hb = pulse.events.find((e) => e.type === "pulse.heartbeat")!;
     expect(hb.fingerprint).toMatch(/^heartbeat-\d{4}-\d{2}-\d{2}T\d{2}$/);
-    // a second scheduled heartbeat in the same hour is deduped as an event, but the turn still runs
+    // a second scheduled heartbeat in the same hour is deduped and nothing else is pending → no model turn
+    let turns = 0;
+    engine.setRunTurnForTests(async (req) => {
+      turns += 1;
+      const ctx = host.makeToolContext(req.actor, "pulse");
+      await tool("stay_quiet").run(ctx, { reason: "Heartbeat only." });
+      return { status: "succeeded" };
+    });
+    const pulsesBefore = mk2.listPulses(500).length;
+    expect(mk2.countUnhandledEvents()).toBe(0);
     const res2 = await engine.runHeartbeat("heartbeat");
-    expect(res2).not.toBeNull();
-    expect(mk2.getPulse(res2!.pulseId)!.events.length).toBe(0);
-    expect(mk2.getPulse(res2!.pulseId)!.decision).toBe("stay_quiet");
+    expect(res2).toBeNull();
+    expect(turns).toBe(0);
+    expect(mk2.listPulses(500).length).toBe(pulsesBefore);
+    // …but a deduped heartbeat with other unhandled events still runs the turn
+    host.emitEvent({ type: "gmail.new", title: "Late mail", source: "gmail" });
+    const res2b = await engine.runHeartbeat("heartbeat");
+    expect(res2b).not.toBeNull();
+    expect(turns).toBe(1);
+    expect(mk2.getPulse(res2b!.pulseId)!.events.map((e) => e.type)).toEqual(["gmail.new"]);
     // manual triggers always carry a fresh fingerprint
     const res3 = await engine.runHeartbeat("manual");
     const hb3 = mk2.getPulse(res3!.pulseId)!.events.find((e) => e.type === "pulse.heartbeat")!;

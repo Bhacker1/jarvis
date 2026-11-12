@@ -25,7 +25,13 @@ export function escapeAppleScript(s: string): string {
 
 /** A complete AppleScript string literal, e.g. asString('say "hi"') → "say \"hi\"". */
 export function asString(s: string): string {
-  return `"${escapeAppleScript(s)}"`;
+  const str = String(s ?? "");
+  // Defence in depth: never emit typographic double quotes inside a literal (some
+  // AppleScript versions treat “ ” as string delimiters). Splice them in by code
+  // point instead; the parenthesised concatenation is valid wherever a literal is.
+  if (!/[\u201C\u201D]/.test(str)) return `"${escapeAppleScript(str)}"`;
+  const parts = str.split(/([\u201C\u201D])/).map((p) => (p === "\u201C" ? "(character id 8220)" : p === "\u201D" ? "(character id 8221)" : `"${escapeAppleScript(p)}"`));
+  return `(${parts.join(" & ")})`;
 }
 
 /** AppleScript list literal of string items: {"a", "b"}. */

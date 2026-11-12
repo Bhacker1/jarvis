@@ -1,61 +1,31 @@
 "use client";
-import { useEffect, useState } from "react";
+// App shell: 56px nav rail | header + main | 360px collapsible trace rail.
+// Mobile: four bottom tabs + More. Cmd/Ctrl+K opens the command bar.
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
-import {
-  LayoutDashboard,
-  TerminalSquare,
-  Sparkles,
-  Activity,
-  Workflow,
-  Plug,
-  Brain,
-  Briefcase,
-  HeartPulse,
-  ListChecks,
-  Settings,
-  Cpu,
-  MoreHorizontal,
-  ShieldAlert,
-  X,
-} from "lucide-react";
+import { Command, PanelRightOpen } from "lucide-react";
 import type { SystemInfo } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
 import { registerSW } from "@/lib/push";
-import { cn } from "./ui";
+import { useAgentState } from "@/lib/agent-state";
+import { cn, Kbd } from "./primitives";
+import { NavRail, MobileTabs } from "./shell/NavRail";
+import { AgentState } from "./shell/AgentState";
+import { CommandBar } from "./shell/CommandBar";
+import { TraceRail } from "./shell/TraceRail";
 
-type NavItem = { href: string; label: string; short?: string; icon: React.ComponentType<{ size?: number; className?: string }> };
-
-const NAV: NavItem[] = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/jarvis", label: "JARVIS", icon: Sparkles },
-  { href: "/pulse", label: "Pulse", icon: Activity },
-  { href: "/protocols", label: "Protocols", icon: Workflow },
-  { href: "/connectors", label: "Connectors", icon: Plug },
-  { href: "/memory", label: "Memory", icon: Brain },
-  { href: "/code", label: "Claude Code", short: "Code", icon: TerminalSquare },
-  { href: "/business", label: "Business", icon: Briefcase },
-  { href: "/health", label: "Health", icon: HeartPulse },
-  { href: "/tasks", label: "Tasks", icon: ListChecks },
-  { href: "/settings", label: "Settings", icon: Settings },
-];
-
-/** Mobile bottom tabs: JARVIS · Pulse · Protocols · Connectors · Dashboard; "More" opens the rest. */
-const MOBILE_TABS = ["/jarvis", "/pulse", "/protocols", "/connectors", "/"];
-
-function isActive(pathname: string, href: string) {
-  if (href === "/") return pathname === "/";
-  // /chat is the Mark I page; keep it under the JARVIS tab visually.
-  if (href === "/jarvis" && pathname.startsWith("/chat")) return true;
-  return pathname.startsWith(href);
-}
+const TRACE_KEY = "jarvis.traceOpen";
+const WIDE = "(min-width: 1280px)";
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/";
   const [sys, setSys] = useState<SystemInfo | null>(null);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
+  const [traceOpen, setTraceOpen] = useState(false);
+  const agent = useAgentState();
 
   useEffect(() => {
     registerSW();
@@ -81,199 +51,113 @@ export function Shell({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   });
 
+  // Trace rail: remembered on wide screens; always starts closed on narrow ones.
   useEffect(() => {
-    setMoreOpen(false);
+    const wide = window.matchMedia(WIDE).matches;
+    const pref = localStorage.getItem(TRACE_KEY);
+    setTraceOpen(wide && pref !== "0");
+  }, []);
+  const toggleTrace = useCallback((v?: boolean) => {
+    setTraceOpen((cur) => {
+      const next = v ?? !cur;
+      if (window.matchMedia(WIDE).matches) localStorage.setItem(TRACE_KEY, next ? "1" : "0");
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    if (!window.matchMedia(WIDE).matches) setTraceOpen(false);
   }, [pathname]);
 
-  const pending = sys?.pendingApprovals ?? 0;
-  const mobileTabs = MOBILE_TABS.map((h) => NAV.find((n) => n.href === h)!).filter(Boolean);
-  const moreItems = NAV.filter((n) => !MOBILE_TABS.includes(n.href));
-  const moreActive = moreItems.some((n) => isActive(pathname, n.href));
+  const openCommand = useCallback((q = "") => {
+    setCmdQuery(q);
+    setCmdOpen(true);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdQuery("");
+        setCmdOpen((v) => !v);
+      } else if (e.key === "Escape" && traceOpen && !cmdOpen && !window.matchMedia(WIDE).matches) {
+        setTraceOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [traceOpen, cmdOpen]);
+
+  // Prefer the live WS-derived count; fall back to the polled system count.
+  const pending = Math.max(agent.pendingCount, agent.pending.length ? 0 : sys?.pendingApprovals ?? 0);
 
   return (
-    <div className="flex min-h-screen">
-      {/* Desktop sidebar */}
-      <aside className="safe-top hidden w-60 shrink-0 flex-col border-r border-white/5 px-3 py-5 md:flex">
-        <Link href="/jarvis" className="mb-8 flex items-center gap-2 px-2">
-          <Logo />
-          <div>
-            <div className="text-sm font-semibold leading-tight text-white">JARVIS</div>
-            <div className="text-[10px] uppercase tracking-widest text-zinc-500">Mark II</div>
-          </div>
-        </Link>
-        <nav className="flex flex-col gap-1">
-          {NAV.map((n) => {
-            const active = isActive(pathname, n.href);
-            return (
-              <Link
-                key={n.href}
-                href={n.href}
-                className={cn(
-                  "flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition",
-                  active ? "bg-white/10 text-white" : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200",
-                )}
-              >
-                <n.icon size={18} className={active ? "text-indigo-300" : ""} />
-                <span className="flex-1">{n.label}</span>
-                {n.href === "/jarvis" && pending > 0 && <ApprovalsBadge n={pending} />}
-              </Link>
-            );
-          })}
-        </nav>
-        <div className="mt-auto px-2 pt-6">
-          <SystemBadge sys={sys} />
-        </div>
-      </aside>
+    <div className="flex min-h-dvh w-full min-w-0">
+      <NavRail pathname={pathname} pending={pending} />
 
-      {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="safe-top sticky top-0 z-20 flex items-center justify-between border-b border-white/5 bg-[#0b0f17]/70 px-4 py-3 backdrop-blur md:px-8">
-          <Link href="/jarvis" className="flex items-center gap-2 md:hidden">
-            <Logo small />
-            <span className="font-semibold text-white">JARVIS</span>
-          </Link>
-          <div className="hidden md:block" />
-          <div className="flex items-center gap-3">
-            {pending > 0 && (
-              <Link
-                href="/jarvis"
-                className="flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs text-amber-200 md:hidden"
-              >
-                <ShieldAlert size={13} /> {pending}
-              </Link>
-            )}
-            <SystemBadge sys={sys} compact />
+        <header className="safe-top sticky top-0 z-20 border-b border-rule bg-bg">
+          <div className="flex h-10 min-w-0 items-center gap-3 px-3 md:px-4">
+            <Link href="/" className="mono shrink-0 text-[13px] font-semibold text-fg md:hidden" aria-label="JARVIS home">
+              J/2
+            </Link>
+            <div className="min-w-0 flex-1">
+              <AgentState
+                phase={pending > 0 ? "waiting" : agent.phase}
+                label={pending > 0 && agent.phase !== "waiting" ? `WAITING FOR APPROVAL (${pending})` : agent.label}
+                elapsedMs={agent.elapsedMs}
+                onOpenApprovals={() => openCommand("")}
+              />
+            </div>
+            <SystemBadge sys={sys} />
+            <button
+              type="button"
+              onClick={() => openCommand("")}
+              aria-label="Open command bar"
+              aria-keyshortcuts="Meta+K Control+K"
+              className="flex h-8 shrink-0 items-center gap-2 border border-rule-strong px-2 text-fg-2 transition-state hover:bg-bg-1 hover:text-fg"
+            >
+              <Command size={16} strokeWidth={1.5} aria-hidden />
+              <span className="hidden items-center gap-1 sm:flex">
+                <Kbd>⌘</Kbd>
+                <Kbd>K</Kbd>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleTrace()}
+              aria-label={traceOpen ? "Hide trace" : "Show trace"}
+              aria-pressed={traceOpen}
+              title="Trace"
+              className={cn(
+                "flex h-8 shrink-0 items-center gap-2 border px-2 transition-state hover:bg-bg-1",
+                traceOpen ? "border-fg-3 text-fg" : "border-rule-strong text-fg-2",
+              )}
+            >
+              <PanelRightOpen size={16} strokeWidth={1.5} aria-hidden />
+              <span className="label hidden lg:inline">Trace</span>
+            </button>
           </div>
         </header>
 
-        <main className="flex-1 px-4 py-6 pb-24 md:px-8 md:pb-10">{children}</main>
+        <main className="min-w-0 flex-1 px-4 py-6 pb-24 md:px-8 md:pb-10">{children}</main>
       </div>
 
-      {/* Mobile bottom tabs */}
-      <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 flex items-stretch justify-around border-t border-white/10 bg-[#0b0f17]/90 backdrop-blur md:hidden">
-        {mobileTabs.map((n) => {
-          const active = isActive(pathname, n.href);
-          return (
-            <Link
-              key={n.href}
-              href={n.href}
-              className={cn(
-                "relative flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[10px]",
-                active ? "text-indigo-300" : "text-zinc-500",
-              )}
-            >
-              <n.icon size={20} />
-              {n.short ?? n.label}
-              {n.href === "/jarvis" && pending > 0 && (
-                <span className="absolute right-1/2 top-1.5 -mr-5 grid h-4 min-w-4 place-items-center rounded-full bg-amber-400 px-1 text-[9px] font-bold text-black">
-                  {pending}
-                </span>
-              )}
-            </Link>
-          );
-        })}
-        <button
-          onClick={() => setMoreOpen(true)}
-          aria-label="More"
-          className={cn(
-            "flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[10px]",
-            moreActive ? "text-indigo-300" : "text-zinc-500",
-          )}
-        >
-          <MoreHorizontal size={20} />
-          More
-        </button>
-      </nav>
+      <TraceRail open={traceOpen} onClose={() => toggleTrace(false)} overlay />
 
-      {/* Mobile "More" sheet */}
-      <AnimatePresence>
-        {moreOpen && (
-          <>
-            <motion.div
-              className="fixed inset-0 z-40 bg-black/60 md:hidden"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setMoreOpen(false)}
-            />
-            <motion.div
-              role="dialog"
-              aria-label="More sections"
-              className="safe-bottom fixed inset-x-0 bottom-0 z-50 rounded-t-3xl border-t border-white/10 bg-[#0e131d] px-4 pb-6 pt-3 md:hidden"
-              initial={{ y: 60, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 60, opacity: 0 }}
-              transition={{ type: "spring", stiffness: 380, damping: 34 }}
-            >
-              <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">More</span>
-                <button onClick={() => setMoreOpen(false)} aria-label="Close" className="rounded-lg p-1 text-zinc-400">
-                  <X size={16} />
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {moreItems.map((n) => {
-                  const active = isActive(pathname, n.href);
-                  return (
-                    <Link
-                      key={n.href}
-                      href={n.href}
-                      className={cn(
-                        "flex flex-col items-center gap-1.5 rounded-2xl border px-2 py-3 text-xs",
-                        active
-                          ? "border-indigo-400/30 bg-indigo-500/10 text-indigo-200"
-                          : "border-white/5 bg-white/[0.03] text-zinc-300",
-                      )}
-                    >
-                      <n.icon size={20} />
-                      {n.label}
-                    </Link>
-                  );
-                })}
-              </div>
-              <div className="mt-4 px-1">
-                <SystemBadge sys={sys} />
-              </div>
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      <MobileTabs pathname={pathname} pending={pending} />
+
+      <CommandBar open={cmdOpen} onClose={() => setCmdOpen(false)} pending={agent.pending} initialQuery={cmdQuery} />
     </div>
   );
 }
 
-function Logo({ small }: { small?: boolean }) {
-  return (
-    <div
-      className={cn(
-        "grid place-items-center rounded-xl bg-gradient-to-br from-indigo-400 to-violet-600 font-bold text-white shadow-lg shadow-indigo-500/30",
-        small ? "h-7 w-7 rounded-lg text-xs" : "h-9 w-9",
-      )}
-    >
-      J
-    </div>
-  );
-}
-
-function ApprovalsBadge({ n }: { n: number }) {
-  return (
-    <span
-      title={`${n} pending approval${n === 1 ? "" : "s"}`}
-      className="grid h-5 min-w-5 place-items-center rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-black"
-    >
-      {n}
-    </span>
-  );
-}
-
-function SystemBadge({ sys, compact }: { sys: SystemInfo | null; compact?: boolean }) {
+function SystemBadge({ sys }: { sys: SystemInfo | null }) {
   if (!sys)
     return (
-      <span className="flex items-center gap-2 text-xs text-zinc-500">
-        <span className="h-2 w-2 rounded-full bg-zinc-600" /> connecting…
+      <span className="label hidden shrink-0 text-fg-3 sm:inline" role="status">
+        [CONNECTING]
       </span>
     );
-  const memGb = (sys.freeMemBytes / 1e9).toFixed(1);
   const provider = sys.provider;
   const ready = provider ? provider.ready : sys.claudeOk;
   const label = provider
@@ -281,30 +165,25 @@ function SystemBadge({ sys, compact }: { sys: SystemInfo | null; compact?: boole
       ? `${provider.label}${provider.model ? ` · ${shortModel(provider.model)}` : ""}`
       : "No provider"
     : sys.claudeOk
-      ? "Claude Code ready"
+      ? "Claude Code"
       : "Claude offline";
-  const title = provider?.detail ?? provider?.reason ?? "";
+  const title = [provider?.detail ?? provider?.reason ?? "", `${(sys.freeMemBytes / 1e9).toFixed(1)} GB free`, `${sys.runningJobs} running · ${sys.queuedJobs} queued`]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <div className={cn("flex items-center gap-3 text-xs text-zinc-400", compact ? "" : "flex-col items-start gap-2")}>
-      <Link href="/settings" className="flex items-center gap-1.5 hover:text-zinc-200" title={title}>
-        <span className={cn("h-2 w-2 rounded-full", ready ? "bg-emerald-400" : "bg-red-400")} />
-        <span className={compact ? "hidden sm:inline" : ""}>{label}</span>
-      </Link>
-      {!compact && (
-        <>
-          <span className="flex items-center gap-1.5">
-            <Cpu size={13} /> {sys.runningJobs} running · {sys.queuedJobs} queued
-          </span>
-          {sys.connectorsTotal != null && (
-            <Link href="/connectors" className="hover:text-zinc-200">
-              {sys.connectorsReady ?? 0}/{sys.connectorsTotal} connectors ready
-            </Link>
-          )}
-          <span className="text-zinc-500">{memGb} GB free</span>
-        </>
+    <Link
+      href="/settings/#agent"
+      title={title}
+      aria-label={`Provider: ${label}${ready ? "" : " (not ready)"}. Open settings.`}
+      className={cn(
+        "label hidden h-8 min-w-0 max-w-[260px] shrink items-center gap-2 px-2 transition-state hover:bg-bg-1 sm:flex",
+        ready ? "text-fg-2" : "text-fg outline outline-1 -outline-offset-1 outline-signal",
       )}
-      {compact && <span className="hidden text-zinc-500 md:inline">{memGb} GB free</span>}
-    </div>
+    >
+      <span aria-hidden className={cn("inline-block h-2 w-2 shrink-0", ready ? "bg-fg-2" : "bg-signal")} />
+      <span className="min-w-0 truncate">{label}</span>
+      <span className="hidden shrink-0 text-fg-3 lg:inline">{(sys.freeMemBytes / 1e9).toFixed(1)}GB</span>
+    </Link>
   );
 }
 

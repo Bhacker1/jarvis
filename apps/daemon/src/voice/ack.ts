@@ -5,7 +5,7 @@
 // WAVs are cached in memory (text+voice+speed → bytes), so common acks are
 // instant after the first time; the fallback phrases are pre-warmed once Kokoro
 // is ready.
-import { ACK_FALLBACKS, applyAddress, pickFallbackAck, sanitizeAck } from "@jarvis/shared";
+import { ACK_FALLBACKS, DEFAULT_FAST_MODEL, applyAddress, pickFallbackAck, sanitizeAck } from "@jarvis/shared";
 import * as repo from "../db/repo";
 import { log, warn } from "../util/log";
 import { isKokoroReady } from "./kokoro";
@@ -56,7 +56,7 @@ const defaultDeps: AckDeps = {
       return null;
     }
   },
-  fastModel: () => String(setting<string>("agent.fastModel", "claude-haiku-4-5")),
+  fastModel: () => String(setting<string>("agent.fastModel", DEFAULT_FAST_MODEL)),
   address: () => String(setting<string>("persona.address", "sir") ?? ""),
   now: () => Date.now(),
   budgetMs: ACK_MODEL_BUDGET_MS,
