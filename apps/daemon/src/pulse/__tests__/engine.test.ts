@@ -371,3 +371,56 @@ describe("start/stop lifecycle", () => {
     expect(mk2.countUnhandledEvents()).toBe(1);
   });
 });
+
+describe("scheduled heartbeats stand down when a turn would be wasted", () => {
+  test("quiet hours with nothing waiting: no turn; a manual trigger and a waiting event still run", async () => {
+    let turns = 0;
+    engine.setRunTurnForTests(async (req) => {
+      turns += 1;
+      await tool("stay_quiet").run(host.makeToolContext(req.actor, "pulse"), { reason: "Nothing." });
+      return { status: "succeeded" };
+    });
+    client.sqlite.exec("UPDATE events SET handled_at = 1 WHERE handled_at IS NULL");
+    repo.setSetting("pulse.quietStart", "00:00");
+    repo.setSetting("pulse.quietEnd", "23:59");
+    try {
+      expect(engine.isQuietHours()).toBe(true);
+      expect(await engine.runHeartbeat("heartbeat")).toBeNull();
+      expect(turns).toBe(0);
+      expect(await engine.runHeartbeat("manual")).not.toBeNull();
+      expect(turns).toBe(1);
+      host.emitEvent({ type: "gmail.new", title: "Night mail", source: "gmail", fingerprint: `night-${Date.now()}` });
+      expect(await engine.runHeartbeat("heartbeat")).not.toBeNull();
+      expect(turns).toBe(2);
+    } finally {
+      repo.setSetting("pulse.quietStart", "23:00");
+      repo.setSetting("pulse.quietEnd", "23:00");
+    }
+  });
+
+  test("subscription window above 90%: no background turn until it resets", async () => {
+    const { setCliRateLimit } = await import("@jarvis/core");
+    let turns = 0;
+    engine.setRunTurnForTests(async (req) => {
+      turns += 1;
+      await tool("stay_quiet").run(host.makeToolContext(req.actor, "pulse"), { reason: "Nothing." });
+      return { status: "succeeded" };
+    });
+    client.sqlite.exec("UPDATE events SET handled_at = 1 WHERE handled_at IS NULL");
+    const now = Date.now();
+    const limit = (utilization: number, resetsAt: number) => ({ status: "allowed", type: "five_hour", resetsAt, windows: { five_hour: { utilization, resetsAt, status: "allowed" } }, observedAt: now });
+    try {
+      setCliRateLimit(limit(0.93, now + 3_600_000));
+      expect(engine.subscriptionNearlySpent(now)).toBe(true);
+      expect(await engine.runHeartbeat("heartbeat")).toBeNull();
+      expect(turns).toBe(0);
+      // The window has reset since the reading was taken: the stale number no longer counts.
+      setCliRateLimit(limit(0.93, now - 1_000));
+      expect(engine.subscriptionNearlySpent(now)).toBe(false);
+      setCliRateLimit(limit(0.4, now + 3_600_000));
+      expect(engine.subscriptionNearlySpent(now)).toBe(false);
+    } finally {
+      setCliRateLimit(null);
+    }
+  });
+});

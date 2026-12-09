@@ -64,15 +64,19 @@ function GeneralSettings() {
   const [defaultPermissionMode, setDefaultPermissionMode] = useState("bypassPermissions");
   const [pushMsg, setPushMsg] = useState("");
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [google, setGoogle] = useState<GoogleStatus | null>(null);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
 
   useEffect(() => {
-    api.system().then((s) => {
-      setSys(s);
-      setConcurrency(s.concurrency);
-    });
+    api
+      .system()
+      .then((s) => {
+        setSys(s);
+        setConcurrency(s.concurrency);
+      })
+      .catch(() => {});
     api
       .settings()
       .then((s) => {
@@ -85,21 +89,35 @@ function GeneralSettings() {
   }, []);
 
   async function save() {
-    await api
-      .updateSettings({ concurrency, briefingHour, defaultModel: defaultModel || null, defaultPermissionMode })
-      .catch(() => {});
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
+    setSaveError(null);
+    try {
+      await api.updateSettings({ concurrency, briefingHour, defaultModel: defaultModel || null, defaultPermissionMode });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    } catch (e) {
+      setSaved(false);
+      setSaveError(`Not saved: ${(e as Error).message}`);
+    }
   }
 
   async function saveGoogleConfig() {
     if (!clientId.trim() || !clientSecret.trim()) return;
-    setGoogle(await api.setGoogleConfig(clientId.trim(), clientSecret.trim()));
-    setClientId("");
-    setClientSecret("");
+    try {
+      setGoogle(await api.setGoogleConfig(clientId.trim(), clientSecret.trim()));
+      setClientId("");
+      setClientSecret("");
+      setSaveError(null);
+    } catch (e) {
+      setSaveError(`Google settings not saved: ${(e as Error).message}`);
+    }
   }
   async function disconnectGoogle() {
-    setGoogle(await api.disconnectGoogle());
+    try {
+      setGoogle(await api.disconnectGoogle());
+      setSaveError(null);
+    } catch (e) {
+      setSaveError(`Google not disconnected: ${(e as Error).message}`);
+    }
   }
 
   async function doEnablePush() {
@@ -171,6 +189,11 @@ function GeneralSettings() {
             {saved ? "Saved" : "Save"}
           </Button>
         </div>
+        {saveError && (
+          <p role="alert" className="mt-2 border-l-2 border-signal bg-bg-1 px-3 py-2 text-[13px] text-fg">
+            {saveError}
+          </p>
+        )}
       </section>
 
       {/* Google (business module) */}

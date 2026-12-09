@@ -24,6 +24,7 @@ export function googleConnectorStatus(): ConnectorStatus {
   const s = google.googleStatus();
   if (!s.configured) return needsSetup(`Google OAuth client not configured. ${GOOGLE_HELP.client}`, ["google_client_id", "google_client_secret"]);
   if (!s.connected) return needsSetup(`Google account not connected. ${GOOGLE_HELP.connect}`, ["google_refresh_token"]);
+  if (s.authError) return needsSetup(`Google access expired or was revoked (${s.authError}). Open ${SETTINGS_HINT} and press Connect again.`, ["google_refresh_token"]);
   return ready(`${s.email ?? "Connected"}${s.needsReconsent ? " — reconnect to grant the new Gmail/Calendar/Drive/Sheets scopes" : ""}`);
 }
 

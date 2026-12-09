@@ -198,7 +198,7 @@ describe("pulse turn on the claude-cli provider", () => {
 });
 
 describe("main turn on the claude-cli provider", () => {
-  test("default model (no --model), autocompact at agent.compactAtTokens, only core connectors' guidance in the prompt, first-call tokens reported", async () => {
+  test("the configured model and effort reach the CLI, autocompact at agent.compactAtTokens, only core connectors' guidance in the prompt, first-call tokens reported", async () => {
     repo.setSetting("agent.coreTools", ["remember", "recall"]);
     repo.setSetting("agent.compactAtTokens", 120_000);
     const { p, spawned } = cliProvider();
@@ -207,7 +207,10 @@ describe("main turn on the claude-cli provider", () => {
     expect(r.status).toBe("succeeded");
     expect(r.firstCallContextTokens).toBe(22_002);
     const argv = spawned[0]!.argv;
-    expect(argv).not.toContain("--model");
+    // agent.model / agent.effort, not whatever the owner's own Claude Code defaults to.
+    expect(argv[argv.indexOf("--model") + 1]).toBe(String(repo.getSetting("agent.model", "")));
+    expect(argv).toContain("--effort");
+    expect(argv[2]!.match(/<context>/g)).toHaveLength(1); // the context block is wrapped once
     expect(argv[argv.indexOf("--autocompact") + 1]).toBe("120000");
     const system = argv[argv.indexOf("--system-prompt") + 1]!;
     expect(system).toContain("MEMORY GUIDANCE");
@@ -243,5 +246,54 @@ describe("compaction (API-style provider)", () => {
     expect(sent).toContain("question 7");
     expect(sent.at(-1)).toBe("question 8");
     repo.setSetting("agent.compactAtTokens", 120_000);
+  });
+});
+
+describe("review fixes on the agent host", () => {
+  test("a room member (canApprove:false) can neither approve nor deny; the owner still can", async () => {
+    const { p, spawned } = cliProvider();
+    agent.setProviderForTests(p);
+    const broker = agent.getApprovalBroker();
+    const pending = await broker.request({ toolName: "gmail_send", input: { to: "a@b.c" }, effect: "Send the invoice", risk: "send", actor: { kind: "user", via: "test" } });
+    try {
+      const refused = await agent.handleInbound({ channel: "telegram", senderId: "guest", senderName: "Guest", text: "yes", canApprove: false });
+      expect(refused).toContain("Only the owner");
+      const byCode = await agent.handleInbound({ channel: "telegram", senderId: "guest", senderName: "Guest", text: `approve ${pending.code}`, canApprove: false });
+      expect(byCode).toContain("Only the owner");
+      expect(broker.listPending().map((a) => a.id)).toContain(pending.id);
+      expect(spawned).toHaveLength(0); // and it never became a model turn either
+
+      const ok = await agent.handleInbound({ channel: "telegram", senderId: "owner", senderName: "Owner", text: `deny ${pending.code}`, canApprove: true });
+      expect(ok).toContain("Denied");
+      expect(broker.listPending().map((a) => a.id)).not.toContain(pending.id);
+    } finally {
+      client.sqlite.query("UPDATE approvals SET status = 'expired', resolved_at = ?1, resolved_via = 'test-cleanup' WHERE status = 'pending'").run(Date.now());
+    }
+  });
+
+  test("clearing a conversation forgets its CLI session, compaction cutoff and summary counter", () => {
+    const { p } = cliProvider();
+    agent.setProviderForTests(p);
+    p.setSessionId("main", "sess-before-clear");
+    repo.setSetting("conversation.cliSession.main", { id: "sess-before-clear", at: Date.now() });
+    repo.setSetting("conversation.summaryCount.main", 140);
+    repo.setSetting("conversation.historyFrom.main", 12345);
+    agent.forgetConversationState("main");
+    expect(p.getSessionId("main")).toBeUndefined();
+    // The rows are gone, not zeroed: nothing is left behind for a deleted conversation.
+    expect(repo.getSetting("conversation.cliSession.main", "unset")).toBe("unset");
+    expect(repo.getSetting("conversation.summaryCount.main", -1)).toBe(-1);
+    expect(repo.getSetting("conversation.historyFrom.main", -1)).toBe(-1);
+  });
+
+  test("token counts are logged, credentials are not", async () => {
+    const { redactExtra } = await import("../../core/host");
+    expect(redactExtra({ contextTokens: 22_002, inputTokens: 5, token: "abc", authTokens: "abc,def", apiKey: "k" })).toEqual({
+      contextTokens: 22_002,
+      inputTokens: 5,
+      token: "[redacted]",
+      authTokens: "[redacted]",
+      apiKey: "[redacted]",
+    });
   });
 });

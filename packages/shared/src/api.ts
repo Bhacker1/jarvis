@@ -21,6 +21,25 @@ export const RegisterProjectRequest = z.object({
 });
 export type RegisterProjectRequest = z.infer<typeof RegisterProjectRequest>;
 
+/** One allowance window of the Claude subscription. */
+export const SubscriptionWindow = z.object({
+  /** Share already used, 0–1. */
+  utilization: z.number(),
+  /** Epoch ms when the window resets, if known. */
+  resetsAt: z.number().nullable(),
+  status: z.string(),
+});
+export const SubscriptionUsage = z.object({
+  status: z.string(),
+  /** The window that currently binds, e.g. "five_hour". */
+  type: z.string().nullable(),
+  resetsAt: z.number().nullable(),
+  /** Keyed by window name: "five_hour", "seven_day", … */
+  windows: z.record(z.string(), SubscriptionWindow),
+  observedAt: z.number(),
+});
+export type SubscriptionUsage = z.infer<typeof SubscriptionUsage>;
+
 export const SystemInfo = z.object({
   version: z.string(),
   claudeBin: z.string(),
@@ -36,6 +55,8 @@ export const SystemInfo = z.object({
   // ---- Mark II (optional so Mark I clients keep compiling) ----
   /** Active model provider and whether it is usable. */
   provider: ProviderInfo.optional(),
+  /** Claude subscription usage as last reported by the CLI (claude-cli provider only; null until a turn ran). */
+  subscriptionUsage: SubscriptionUsage.nullable().optional(),
   connectorsReady: z.number().optional(),
   connectorsTotal: z.number().optional(),
   pendingApprovals: z.number().optional(),

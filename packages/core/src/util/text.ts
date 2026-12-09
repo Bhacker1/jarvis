@@ -16,7 +16,18 @@ export interface FlattenOptions {
   maxChars?: number;
 }
 
-const CONTEXT_RE = /^\s*<context>[\s\S]*?<\/context>\s*/;
+// Also consumes the extra closing tags of the doubly wrapped blocks older builds stored.
+const CONTEXT_RE = /^\s*<context>[\s\S]*?<\/context>\s*(?:<\/context>\s*)*/;
+
+/**
+ * The per-turn context as one `<context>…</context>` block. Idempotent: the persona
+ * renderer already returns a wrapped block, and wrapping it again left a stray closing
+ * tag in every place that strips the block (history replay, search text, summaries).
+ */
+export function wrapContext(ctx: string): string {
+  const t = ctx.trim();
+  return /^<context>[\s\S]*<\/context>$/.test(t) ? t : `<context>\n${t}\n</context>`;
+}
 
 /** Turn an Anthropic content value (string or block array) into readable text. */
 export function flattenText(content: unknown, opts: FlattenOptions = {}): string {

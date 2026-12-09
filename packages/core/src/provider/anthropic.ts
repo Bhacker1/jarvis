@@ -21,7 +21,7 @@ import type {
   ToolResult,
   ToolResultContent,
 } from "../types";
-import { extractFirstJson, flattenText, textOnly, truncate } from "../util/text";
+import { extractFirstJson, flattenText, textOnly, truncate, wrapContext } from "../util/text";
 import { ProviderError, asProviderError } from "./errors";
 
 type BetaMessageParam = Anthropic.Beta.BetaMessageParam;
@@ -61,6 +61,18 @@ export function supportsEffort(model: string): boolean {
   if (major === 4) return family === "opus" ? minor >= 5 : minor >= 6;
   return false;
 }
+/** Does the server-side refusal fallback (`fallbacks`) exist for this model? Never for Haiku. */
+export function supportsFallbacks(model: string): boolean {
+  const known = findModel(model);
+  if (known) return known.supportsFallbacks;
+  return supportsEffort(model) && !/haiku/i.test(model);
+}
+/**
+ * Room added to a utility completion's `max_tokens` on models that think by default:
+ * thinking counts toward the cap, so a cap sized for a two-line answer can be spent
+ * before any text is written.
+ */
+export const THINKING_HEADROOM_TOKENS = 2_048;
 const SERVER_TOOL_MAX_USES = 5;
 /** Tool result text beyond this is truncated (spec: keep under ~20k chars). */
 const TOOL_RESULT_MAX_CHARS = 60_000;
@@ -203,9 +215,16 @@ export function prepareMessages(messages: StoredMessage[], _model: string): Beta
     out.push({ role: m.role, content: [...content] });
   }
 
-  // Strip <context> blocks from every user message except the last user message.
+  // Strip <context> blocks from every user message except the one that opened the current
+  // turn. During a tool loop the newest `user` message is a tool_result carrier: counting
+  // that as "the last user message" took the context away from the model mid-turn and
+  // rewrote the turn's own prefix between rounds (a cache miss, and dropped thinking).
   let lastUser = -1;
-  for (let i = out.length - 1; i >= 0; i--) if (out[i]!.role === "user") { lastUser = i; break; }
+  for (let i = out.length - 1; i >= 0; i--) {
+    const c = out[i]!.content;
+    const toolResultsOnly = Array.isArray(c) && c.length > 0 && c.every((b) => b.type === "tool_result");
+    if (out[i]!.role === "user" && !toolResultsOnly) { lastUser = i; break; }
+  }
   for (let i = 0; i < out.length; i++) {
     const msg = out[i]!;
     if (i === lastUser || msg.role !== "user" || !Array.isArray(msg.content)) continue;
@@ -262,7 +281,7 @@ export function buildUserContent(
 ): BetaContentBlockParam[] {
   const blocks: BetaContentBlockParam[] = [];
   const ctx = extra?.contextBlock?.trim();
-  if (ctx) blocks.push({ type: "text", text: `<context>\n${ctx}\n</context>` });
+  if (ctx) blocks.push({ type: "text", text: wrapContext(ctx) });
   for (const img of extra?.images ?? []) {
     const media = normaliseImageMedia(img.mediaType);
     if (!media) continue;
@@ -273,7 +292,7 @@ export function buildUserContent(
   return blocks;
 }
 
-function normaliseImageMedia(m: string): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
+export function normaliseImageMedia(m: string): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
   const t = m.toLowerCase();
   if (t === "image/jpg") return "image/jpeg";
   if (t === "image/png" || t === "image/jpeg" || t === "image/gif" || t === "image/webp") return t;
@@ -394,8 +413,13 @@ export class AnthropicProvider implements Provider {
     if (supportsEffort(model)) {
       params.output_config = { effort: req.effort ?? this.effort };
       params.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
-      params.betas = [FALLBACK_BETA, THINKING_BINDING_BETA];
-      params.fallbacks = "default";
+      params.betas = [THINKING_BINDING_BETA];
+      // A declined request is retried server-side on the model Anthropic recommends —
+      // except on Haiku, which has no server-side fallback.
+      if (supportsFallbacks(model)) {
+        params.betas.push(FALLBACK_BETA);
+        params.fallbacks = "default";
+      }
     }
     const tools = buildTools(req.tools, req.serverTools);
     if (tools.length) params.tools = tools;
@@ -473,14 +497,18 @@ export class AnthropicProvider implements Provider {
     prompt: string;
     jsonSchema?: Record<string, unknown>;
     maxTokens?: number;
+    effort?: ProviderTurnRequest["effort"];
     signal?: AbortSignal;
   }): Promise<{ text: string; json?: unknown }> {
     const model = opts.model || this.fastModel;
+    const thinks = supportsEffort(model);
     const base: BetaCreateParams = {
       model,
-      max_tokens: opts.maxTokens ?? DEFAULT_FAST_MAX_TOKENS,
+      max_tokens: (opts.maxTokens ?? DEFAULT_FAST_MAX_TOKENS) + (thinks ? THINKING_HEADROOM_TOKENS : 0),
       messages: [{ role: "user", content: opts.prompt }],
     };
+    // Summaries, extraction and acks need speed, not deliberation.
+    if (thinks) base.output_config = { effort: opts.effort ?? "low" };
     if (opts.system?.trim()) base.system = opts.system;
     const reqOpts = opts.signal ? { signal: opts.signal } : undefined;
 
@@ -496,7 +524,7 @@ export class AnthropicProvider implements Provider {
       }
       let text: string;
       try {
-        text = await run({ ...base, output_config: { format: { type: "json_schema", schema: opts.jsonSchema } } });
+        text = await run({ ...base, output_config: { ...base.output_config, format: { type: "json_schema", schema: opts.jsonSchema } } });
       } catch (e) {
         // Structured output unsupported for this model/schema → ask for JSON in the prompt.
         if (!(e instanceof Anthropic.BadRequestError)) throw e;

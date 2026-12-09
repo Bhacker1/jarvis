@@ -34,7 +34,7 @@ import {
   type Approval,
 } from "@jarvis/shared";
 import { api, downscaleImage } from "@/lib/api";
-import { useChannelEvents, useGlobalEvents, unwrapApproval } from "@/lib/ws";
+import { useChannelEvents, useGlobalEvents, useSocketOpen, unwrapApproval } from "@/lib/ws";
 import {
   speechInputSupported,
   speechOutputSupported,
@@ -59,6 +59,8 @@ import { timeAgo } from "@/lib/format";
 import {
   EMPTY_TRANSCRIPT,
   reduceJobEvent,
+  pendingApprovals,
+  settleTranscript,
   buildTranscript,
   addPendingUser,
   type TranscriptState,
@@ -105,6 +107,11 @@ export default function JarvisPage() {
   const [speakOn, setSpeakOn] = useState(false);
   const [listening, setListening] = useState(false);
   const [pending, setPending] = useState<{ text: string; at: number } | null>(null);
+  /** A message typed while a turn was running: sent automatically when the turn ends. */
+  const [queued, setQueued] = useState<{ text: string; voice?: boolean } | null>(null);
+  /** `base.turns` at the moment the daemon said no turn was running (see the stale-busy check). */
+  const [idleAtTurn, setIdleAtTurn] = useState<number | null>(null);
+  const socketOpen = useSocketOpen();
   const [convMenu, setConvMenu] = useState(false);
   // Speech APIs only exist in the browser; gate on mount to keep the static
   // export's hydration consistent.
@@ -153,6 +160,11 @@ export default function JarvisPage() {
   }
   const autoSentRef = useRef(false);
   const spokenRef = useRef<string | null>(null);
+  /** True once a turn has run while this page was watching the current conversation. */
+  const liveTurnRef = useRef(false);
+  /** Follow the stream: true while the reader is at the bottom of the transcript. */
+  const stickRef = useRef(true);
+  const lastSendRef = useRef(0);
 
   // Presence: instant ack, barge-in, phone ears ("Listen for 'Jarvis'").
   const [earsOn, setEarsOn] = useState(false);
@@ -174,7 +186,12 @@ export default function JarvisPage() {
 
   const channel = agentChannel(activeId);
   const events = useChannelEvents(channel, 0);
-  const base = useTranscript(events);
+  const streamed = useTranscript(events);
+  // The stream can miss `turn_end` (the socket dropped while the phone was locked). Once
+  // the daemon confirms nothing is running, settle the transcript until a new turn starts.
+  const base = useMemo(() => (idleAtTurn !== null && idleAtTurn === streamed.turns ? settleTranscript(streamed) : streamed), [streamed, idleAtTurn]);
+  const turnsRef = useRef(0);
+  turnsRef.current = streamed.turns;
 
   // Optimistic user bubble until the daemon echoes it back as user_message.
   const transcript = useMemo(() => {
@@ -182,6 +199,7 @@ export default function JarvisPage() {
     const echoed = base.items.some((it) => it.kind === "user" && !it.pending && it.text === pending.text && it.at >= pending.at - 60_000);
     return echoed ? base : addPendingUser(base, pending.text, pending.at);
   }, [base, pending]);
+  const awaitingApproval = useMemo(() => pendingApprovals(transcript)[0] ?? null, [transcript]);
 
   const busy = transcript.busy || sending || serverBusy;
   busyRef.current = busy;
@@ -231,6 +249,11 @@ export default function JarvisPage() {
     setPending(null);
     setSendError(null);
     setServerBusy(false);
+    setQueued(null);
+    setIdleAtTurn(null);
+    liveTurnRef.current = false;
+    spokenRef.current = null;
+    stickRef.current = true;
     let alive = true;
     api
       .agentConversation(activeId, 1)
@@ -258,10 +281,29 @@ export default function JarvisPage() {
     prevBusy.current = base.busy;
   }, [base.busy, loadConversations]);
 
+  useEffect(() => {
+    if (base.busy) liveTurnRef.current = true;
+  }, [base.busy]);
+
+  // The queued follow-up goes out as soon as the running turn is over.
+  useEffect(() => {
+    if (busy || !queued) return;
+    const q = queued;
+    setQueued(null);
+    void sendRef.current?.(q.text, q.voice ? { voice: true } : {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, queued]);
+
   // Voice out. A voice-initiated turn (mic button, phone ears) is always answered aloud.
   useEffect(() => {
     const t = base.lastFinalText;
     if (!t || base.busy) return;
+    // Only a reply that arrived while this page was watching is read out. Opening the
+    // page or switching conversation replays history, and that is not news.
+    if (!liveTurnRef.current && base.turns === 0) {
+      spokenRef.current = t;
+      return;
+    }
     if (!speakOn && !speakNextRef.current) return;
     if (spokenRef.current === t) return;
     spokenRef.current = t;
@@ -316,20 +358,68 @@ export default function JarvisPage() {
     }
   }, []);
 
-  // Autoscroll when near the bottom.
-  const lastLen = useRef(0);
+  // Follow the stream while the reader is at the bottom; never pull them back down once
+  // they scroll up. "At the bottom" is decided when the reader scrolls, not after the
+  // content has already grown past the threshold.
+  const onListScroll = useCallback(() => {
+    const el = listRef.current;
+    if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
   useEffect(() => {
     const el = listRef.current;
-    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-    if (nearBottom || transcript.items.length !== lastLen.current) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    lastLen.current = transcript.items.length;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [transcript]);
+
+  // Stale-busy check: ask the daemon whether a turn is really running — when the socket
+  // (re)connects, when the tab becomes visible again, and every 15 s while busy.
+  useEffect(() => {
+    if (!socketOpen) return;
+    let alive = true;
+    const check = () => {
+      // A message sent moments ago may not have started its turn yet: that is not a stale flag.
+      if (!busyRef.current || document.visibilityState !== "visible" || Date.now() - lastSendRef.current < 10_000) return;
+      const id = activeIdRef.current;
+      const turnsAtAsk = turnsRef.current;
+      api
+        .agentConversation(id, 1)
+        .then((d) => {
+          if (!alive || d.busy || id !== activeIdRef.current || turnsAtAsk !== turnsRef.current) return;
+          setIdleAtTurn(turnsAtAsk);
+          setServerBusy(false);
+          setSending(false);
+        })
+        .catch(() => {});
+    };
+    // Let the reconnect replay land first, so a finished reply closes its own bubble.
+    const first = setTimeout(check, 1500);
+    const every = setInterval(check, 15_000);
+    const onVisible = () => setTimeout(check, 1500);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      clearTimeout(first);
+      clearInterval(every);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [socketOpen, activeId]);
 
   // ---- actions -------------------------------------------------------------
   const send = useCallback(
     async (override?: string, opts: { voice?: boolean } = {}) => {
       const text = (override ?? input).trim();
-      if ((!text && images.length === 0) || busy) return;
+      if (!text && images.length === 0) return;
+      if (busy) {
+        // One follow-up can wait in line; it goes out the moment this turn ends.
+        if (text && images.length === 0) {
+          setQueued({ text, ...(opts.voice ? { voice: true } : {}) });
+          if (override === undefined) setInput("");
+          if (taRef.current) taRef.current.style.height = "";
+        }
+        return;
+      }
+      stickRef.current = true;
+      lastSendRef.current = Date.now();
+      setIdleAtTurn(null);
       const payloadText = text || "(image)";
       // Voice-initiated (mic button dictation or the phone ears): acknowledge instantly,
       // in parallel with the real turn, and speak the reply when it lands.
@@ -747,7 +837,7 @@ export default function JarvisPage() {
         )}
 
         {/* Transcript */}
-        <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1" aria-live="polite">
+        <div ref={listRef} onScroll={onListScroll} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {standaloneApprovals.length > 0 && (
             <div className="space-y-2">
               <div className="px-1 label text-signal">Needs your decision</div>
@@ -765,12 +855,22 @@ export default function JarvisPage() {
           {transcript.items.map((it) => (
             <TranscriptRow key={it.id} item={it} />
           ))}
-          {busy && !transcript.inFlightId && (
-            <div className="flex items-center gap-2 text-sm text-fg-3">
-              <Spinner /> JARVIS is thinking…
-            </div>
-          )}
+          {busy && !transcript.inFlightId &&
+            (awaitingApproval ? (
+              <div className="flex items-center gap-2 text-sm text-signal">
+                <span className="label">Waiting for your approval</span>
+                <span className="mono text-fg-2">{awaitingApproval.code}</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-sm text-fg-3">
+                <Spinner /> JARVIS is thinking…
+              </div>
+            ))}
           <div ref={endRef} />
+        </div>
+        {/* One announcement per finished reply, instead of every streamed token. */}
+        <div className="sr-only" aria-live="polite">
+          {!busy && (liveTurnRef.current || transcript.turns > 0) && transcript.lastFinalText ? `JARVIS replied: ${transcript.lastFinalText.slice(0, 240)}` : ""}
         </div>
 
         {/* Composer */}
@@ -779,6 +879,23 @@ export default function JarvisPage() {
             <div className="mb-2 flex items-center justify-between gap-2 border border-signal px-3 py-2 text-xs text-fg">
               <span className="min-w-0 flex-1 break-words">{sendError}</span>
               <button onClick={() => setSendError(null)} aria-label="Dismiss" className="shrink-0">
+                <X size={16} strokeWidth={1.5} />
+              </button>
+            </div>
+          )}
+          {queued && (
+            <div className="mb-2 flex items-center gap-2 border border-rule-strong px-3 py-2 text-xs text-fg-2">
+              <span className="label shrink-0 text-fg-3">Queued</span>
+              <span className="min-w-0 flex-1 truncate">{queued.text}</span>
+              <button
+                onClick={() => {
+                  setInput((cur) => cur || queued.text);
+                  setQueued(null);
+                }}
+                aria-label="Remove the queued message and put it back in the box"
+                title="Remove from queue"
+                className="shrink-0 text-fg-3 hover:text-fg"
+              >
                 <X size={16} strokeWidth={1.5} />
               </button>
             </div>
@@ -854,7 +971,7 @@ export default function JarvisPage() {
                 }
               }}
               onPaste={onPaste}
-              placeholder={listening ? "Listening…" : busy ? "JARVIS is working… (you can queue a message)" : earsOn ? `Message JARVIS… or say “${presenceRef.current.wakeWord}”` : "Message JARVIS…"}
+              placeholder={listening ? "Listening…" : busy ? (queued ? "JARVIS is working… one message queued" : "JARVIS is working… Enter queues your next message") : earsOn ? `Message JARVIS… or say “${presenceRef.current.wakeWord}”` : "Message JARVIS…"}
               aria-label="Message JARVIS"
               className="max-h-40 min-h-[40px] w-full flex-1 resize-none border border-rule bg-bg px-3 py-2 rounded-[2px] text-sm text-fg placeholder:text-fg-3 transition-state hover:border-rule-strong focus-visible:border-signal"
             />

@@ -7,6 +7,7 @@ import {
   buildTranscript,
   addPendingUser,
   pendingApprovals,
+  settleTranscript,
 } from "../transcript";
 
 let seq = 0;
@@ -161,5 +162,73 @@ describe("transcript reducer", () => {
     const a = st.items[0];
     if (a.kind !== "assistant") throw new Error();
     expect(a.usage).toEqual({ inputTokens: 30, outputTokens: 10, cacheReadTokens: 100, cacheWriteTokens: 0, costUsd: 0.03 });
+  });
+});
+
+describe("transcript reducer: multi-step turns and dropped connections", () => {
+  const fold = (events: Array<[string, Record<string, unknown>?]>) => buildTranscript(events.map(([t, p]) => ev(t, p ?? {})));
+  const lastAssistant = (st: ReturnType<typeof buildTranscript>) => [...st.items].reverse().find((it) => it.kind === "assistant") as Extract<(typeof st.items)[number], { kind: "assistant" }>;
+
+  test("text after a tool call starts a new paragraph, and the final message does not erase what came before it", () => {
+    const st = fold([
+      ["turn_start"],
+      ["text_delta", { text: "I'll check your calendar." }],
+      ["tool_use_start", { toolUseId: "t1", name: "gcal_list", input: {} }],
+      ["tool_result", { toolUseId: "t1", name: "gcal_list", isError: false, summary: "3 events", durationMs: 40 }],
+      ["text_delta", { text: "You have three meetings." }],
+      ["assistant_message", { text: "You have three meetings." }], // API provider: the last round only
+      ["turn_end", { status: "succeeded" }],
+    ]);
+    expect(lastAssistant(st).text).toBe("I'll check your calendar.\n\nYou have three meetings.");
+    expect(st.busy).toBe(false);
+    expect(st.turns).toBe(1);
+  });
+
+  test("a provider that already separated the blocks is not double-spaced; a different final text still wins", () => {
+    const st = fold([
+      ["turn_start"],
+      ["text_delta", { text: "Checking." }],
+      ["tool_use_start", { toolUseId: "t1", name: "recall", input: {} }],
+      ["text_delta", { text: "\n\nDone." }],
+      ["assistant_message", { text: "Something else entirely." }],
+      ["turn_end", { status: "succeeded" }],
+    ]);
+    expect(lastAssistant(st).text).toBe("Something else entirely.");
+    const kept = fold([["turn_start"], ["text_delta", { text: "Checking." }], ["tool_use_start", { toolUseId: "t1", name: "recall", input: {} }], ["text_delta", { text: "\n\nDone." }]]);
+    expect(lastAssistant(kept).text).toBe("Checking.\n\nDone.");
+  });
+
+  test("a turn cancelled before any output does not stamp the previous reply", () => {
+    const st = fold([
+      ["user_message", { text: "first" }],
+      ["assistant_message", { text: "An older answer." }],
+      ["user_message", { text: "second" }],
+      ["turn_start"],
+      ["turn_end", { status: "cancelled" }],
+    ]);
+    expect(lastAssistant(st).status).toBeUndefined();
+    expect(st.items.at(-1)).toMatchObject({ kind: "error", message: "Cancelled before a reply." });
+    expect(st.busy).toBe(false);
+  });
+
+  test("settleTranscript clears a busy flag the stream never cleared, and keeps lastSeq so later events still fold", () => {
+    const stuck = fold([
+      ["user_message", { text: "go" }],
+      ["turn_start"],
+      ["tool_use_start", { toolUseId: "t1", name: "shell_run", input: {} }],
+      ["text_delta", { text: "Working" }],
+      // socket drops here: no assistant_message, no turn_end
+    ]);
+    expect(stuck.busy).toBe(true);
+    const settled = settleTranscript(stuck);
+    expect(settled.busy).toBe(false);
+    expect(settled.inFlightId).toBeNull();
+    expect(settled.lastSeq).toBe(stuck.lastSeq);
+    expect(lastAssistant(settled)).toMatchObject({ streaming: false, text: "Working", tools: [] }); // the unresolved chip is not shown as done
+    expect(settleTranscript(settled)).toBe(settled);
+    // The reply then arrives by replay: it completes the cut-off bubble rather than adding a second one.
+    const next = reduceJobEvent(settled, ev("assistant_message", { text: "Working through it. Finished." }));
+    expect(next.items.filter((it) => it.kind === "assistant")).toHaveLength(1);
+    expect(next.items.at(-1)).toMatchObject({ kind: "assistant", text: "Working through it. Finished.", cutOff: false });
   });
 });

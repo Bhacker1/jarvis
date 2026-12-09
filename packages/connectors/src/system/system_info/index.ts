@@ -166,7 +166,7 @@ export const systemInfoConnector: Connector = {
             } else lastBatteryLow = false;
             const root = s.disk?.find((d) => d.mountedOn === "/" || d.mountedOn === "/System/Volumes/Data");
             if (root?.availBytes !== null && root?.availBytes !== undefined && root.availBytes < LOW_DISK_BYTES) {
-              emit(ev("system.disk_low", `Only ${root.avail} free on the boot disk`, { avail: root.avail, availBytes: root.availBytes, mountedOn: root.mountedOn }, "normal", `disk_low:${root.avail}`));
+              emit(ev("system.disk_low", `Only ${root.avail} free on the boot disk`, { avail: root.avail, availBytes: root.availBytes, mountedOn: root.mountedOn }, "normal", `disk_low:${Math.floor(root.availBytes / 1e9)}`)); // one event per whole GB lost, not per 0.1 GiB
             }
             if (s.memory && s.memory.pressure !== "normal") {
               emit(ev("system.memory_pressure", `Memory pressure ${s.memory.pressure} (${formatBytes(s.memory.availableBytes)} available)`, { pressure: s.memory.pressure, availableBytes: s.memory.availableBytes }, s.memory.pressure === "critical" ? "high" : "low", `mem_pressure:${s.memory.pressure}`));

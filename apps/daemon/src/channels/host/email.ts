@@ -23,6 +23,7 @@ export interface EmailGoogleStatus {
   connected: boolean;
   email?: string | null;
   needsReconsent?: boolean;
+  authError?: string;
 }
 
 export interface EmailSummaryLike {
@@ -164,6 +165,7 @@ export class EmailChannel implements Channel {
     }
     if (!s.configured) return { state: "needs_setup", detail: "Google OAuth client is not configured — add it under Settings → Google.", missing: ["google"] };
     if (!s.connected) return { state: "needs_setup", detail: "Google is not connected — connect it under Settings → Google.", missing: ["google"] };
+    if (s.authError) return { state: "needs_setup", detail: "Google access expired or was revoked — reconnect under Settings → Google.", missing: ["google"] };
     if (s.needsReconsent) return { state: "needs_setup", detail: "Google needs re-consent to grant the Gmail send scope — reconnect under Settings → Google.", missing: ["google"] };
     const allow = this.allow(ctx);
     const who = s.email ? `Connected as ${s.email}` : "Connected";
@@ -263,13 +265,14 @@ export class EmailChannel implements Channel {
     }
   }
 
-  /** Allowlisted address, the inbound we reply to, the first paired address or the owner's own mailbox. */
+  /** The inbound we reply to when its sender is allowed, else the owner's own mailbox, else the first allowed address. */
   private resolveTarget(ctx: ConnectorContext, target: string | undefined, msg: OutboundMessage, ownerEmail: string | null | undefined): string {
     const allow = this.allow(ctx);
     const owner = ownerEmail ? ownerEmail.trim().toLowerCase() : "";
     const replySender = msg.replyTo?.channel === this.id ? String(msg.replyTo.senderId).trim().toLowerCase() : "";
     if (target === undefined || target === "") {
-      const t = (replySender && allow.includes(replySender) ? replySender : "") || allow[0] || owner;
+      // A notification with no explicit recipient is for the owner, not for whoever was allowlisted first.
+      const t = (replySender && allow.includes(replySender) ? replySender : "") || owner || allow[0];
       if (!t) throw new Error("No e-mail recipient available: add an allowed sender or connect Google.");
       return t;
     }

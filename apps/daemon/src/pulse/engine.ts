@@ -7,7 +7,7 @@
 //   ../agent    → runAgentTurn(opts)                       (pulse turns)
 //   ../channels → sendToChannel(channelId, target, msg)    (delivery)
 //   ../connectors → getEventSourceStatuses()/listEventSources() (optional, feed)
-import type { Actor, JarvisEventInput, Tool } from "@jarvis/core";
+import { getCliRateLimit, type Actor, type JarvisEventInput, type Tool } from "@jarvis/core";
 import type { JarvisEvent, Pulse, PulseSourceStatus } from "@jarvis/shared";
 import { bus } from "../core/bus";
 import { emitEvent, hostLog, setEventListener, trackedSetInterval } from "../core/host";
@@ -523,6 +523,16 @@ let heartbeatStop: (() => void) | null = null;
 let briefingStop: (() => void) | null = null;
 let briefingFiredDay = "";
 
+/** Share of a subscription window above which background heartbeats stand down. */
+export const USAGE_STAND_DOWN = 0.9;
+
+/** Has any still-open window of the Claude subscription passed USAGE_STAND_DOWN (claude-cli only)? */
+export function subscriptionNearlySpent(now: number = nowMs()): boolean {
+  const limit = getCliRateLimit();
+  if (!limit) return false;
+  return Object.values(limit.windows).some((w) => (w.resetsAt === null || w.resetsAt > now) && w.utilization >= USAGE_STAND_DOWN);
+}
+
 export function nextHeartbeatAt(): number | null {
   if (!heartbeatStop) return null;
   const s = pulseSettings();
@@ -539,6 +549,18 @@ export async function runHeartbeat(reason = "heartbeat"): Promise<{ pulseId: str
   const s = pulseSettings();
   const scheduled = reason === "heartbeat" || reason === "interval";
   const fingerprint = scheduled ? `heartbeat-${hourBucket(now, s.timezone)}` : `heartbeat-${reason}-${now}`;
+  // A scheduled heartbeat with nothing waiting is skipped outright in two cases: during
+  // quiet hours (only "high" urgency may speak then, and events that matter wake the pulse
+  // themselves), and when the Claude subscription window is nearly spent (the remaining
+  // allowance is the user's, not the background loop's). Manual triggers always run.
+  if (scheduled && safe(() => mk2.countUnhandledEvents(), 1) === 0) {
+    const why = getQuietStatus(now).quiet ? "quiet hours" : subscriptionNearlySpent(now) ? "subscription usage above 90%" : null;
+    if (why) {
+      lastHeartbeatAt = now;
+      hostLog(SCOPE, "debug", `scheduled heartbeat skipped: ${why}`, { reason });
+      return null;
+    }
+  }
   lastHeartbeatAt = now;
   suppressScheduleOnce = true;
   let emitted: ReturnType<typeof emitEvent> = null;

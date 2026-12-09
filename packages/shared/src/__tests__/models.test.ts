@@ -38,9 +38,15 @@ describe("model catalog", () => {
     expect(ids).toContain(DEFAULT_FAST_MODEL);
     expect(ids).toContain("claude-sonnet-5-5");
     expect(DEFAULT_MODEL).toBe("claude-opus-5-5");
-    expect(DEFAULT_FAST_MODEL).toBe("claude-haiku-4-5");
-    expect(findModel(DEFAULT_FAST_MODEL)?.supportsEffort).toBe(false);
+    expect(DEFAULT_FAST_MODEL).toBe("claude-haiku-5-5");
+    expect(findModel(DEFAULT_FAST_MODEL)?.supportsEffort).toBe(true);
+    // Haiku has no server-side refusal fallback: the provider must not send `fallbacks` for it.
+    expect(findModel(DEFAULT_FAST_MODEL)?.supportsFallbacks).toBe(false);
     expect(findModel(DEFAULT_MODEL)?.supportsEffort).toBe(true);
+    expect(findModel(DEFAULT_MODEL)?.supportsFallbacks).toBe(true);
+    expect(findModel("claude-fable-5-2")?.tier).toBe("frontier");
+    expect(findModel("claude-haiku-4-5")?.supportsEffort).toBe(false);
+    expect(MODEL_CATALOG.every((m) => m.note.length > 0)).toBe(true);
     expect(findModel("claude-unknown-9")).toBeUndefined();
   });
 

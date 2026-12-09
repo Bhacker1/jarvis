@@ -59,6 +59,9 @@ export function setGoogleConfig(clientId: string, clientSecret: string) {
   setSecret("google_client_secret", clientSecret.trim());
 }
 
+/** Setting that holds Google's last permanent refusal of the refresh token (null when healthy). */
+const AUTH_ERROR_SETTING = "google_auth_error";
+
 function grantedScopes(): string[] {
   const v = getSetting<unknown>("google_scopes", null);
   return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
@@ -68,7 +71,11 @@ export function googleStatus(): GoogleStatus {
   const connected = !!secretOr("google_refresh_token");
   const granted = grantedScopes();
   // Only judge re-consent when we actually recorded the grant (Mark I never did).
-  const needsReconsent = connected && granted.length > 0 ? SCOPES.some((s) => !granted.includes(s)) : connected && granted.length === 0 ? true : false;
+  const scopesShort = connected && granted.length > 0 ? SCOPES.some((s) => !granted.includes(s)) : connected && granted.length === 0 ? true : false;
+  // Google rejected the stored refresh token (access revoked, or the weekly expiry of an
+  // OAuth client left in "Testing"): nothing works until the user connects again.
+  const authError = connected ? getSetting<string | null>(AUTH_ERROR_SETTING, null) : null;
+  const needsReconsent = scopesShort || !!authError;
   return {
     configured: !!secretOr("google_client_id") && !!secretOr("google_client_secret"),
     connected,
@@ -76,6 +83,7 @@ export function googleStatus(): GoogleStatus {
     scopes: SCOPES,
     grantedScopes: granted,
     needsReconsent,
+    ...(authError ? { authError } : {}),
   };
 }
 
@@ -114,6 +122,7 @@ export async function exchangeCode(code: string) {
   const j: any = await r.json();
   if (!r.ok) throw new Error(j.error_description || j.error || "token exchange failed");
   if (j.refresh_token) setSecret("google_refresh_token", j.refresh_token);
+  setSetting(AUTH_ERROR_SETTING, null);
   if (typeof j.scope === "string") setSetting("google_scopes", j.scope.split(/\s+/).filter(Boolean));
   accessToken = j.access_token;
   accessExpiry = expiryFrom(j.expires_in);
@@ -131,6 +140,7 @@ export function disconnectGoogle() {
   setSecret("google_refresh_token", "");
   setSetting("google_email", null);
   setSetting("google_scopes", null);
+  setSetting(AUTH_ERROR_SETTING, null);
   accessToken = null;
   accessExpiry = 0;
   refreshing = null;
@@ -163,8 +173,14 @@ async function refreshAccessToken(): Promise<string> {
     body,
   });
   const j: any = await r.json();
-  if (!r.ok) throw new Error(j.error_description || "token refresh failed");
+  if (!r.ok) {
+    // invalid_grant is permanent: record it so the connector and the e-mail channel stop
+    // reporting "ready" while every Gmail/Calendar call fails.
+    if (j?.error === "invalid_grant") setSetting(AUTH_ERROR_SETTING, String(j.error_description || "invalid_grant").slice(0, 200));
+    throw new Error(j.error_description || "token refresh failed");
+  }
   if (typeof j.access_token !== "string" || !j.access_token) throw new Error("token refresh returned no access_token");
+  if (getSetting<string | null>(AUTH_ERROR_SETTING, null)) setSetting(AUTH_ERROR_SETTING, null);
   accessToken = j.access_token;
   accessExpiry = expiryFrom(j.expires_in);
   if (typeof j.scope === "string") setSetting("google_scopes", j.scope.split(/\s+/).filter(Boolean));

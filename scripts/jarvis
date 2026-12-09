@@ -1,0 +1,293 @@
+#!/bin/zsh
+# jarvis: start JARVIS if it isn't running, then open it full screen in the default browser.
+#
+#   jarvis          start the daemon if needed and open the Control Center full screen
+#   jarvis stop     shut the daemon down
+#   jarvis restart  restart the daemon (after an update) without touching the browser
+#   jarvis status   report whether it is running
+#   jarvis logs     follow the daemon log
+#
+# The daemon is started the way scripts/restart-daemon.sh starts it (same folder, same
+# command line), so JARVIS's own self-restart still finds it. It runs detached from the
+# terminal: closing the window leaves JARVIS up, and `jarvis stop` ends it.
+
+set -u
+REPO="${JARVIS_HOME:-$HOME/jarvis}"
+PORT="${JARVIS_PORT:-4321}"
+URL="http://127.0.0.1:$PORT/"
+ENTRY="apps/daemon/src/index.ts"
+LOG_DIR="$REPO/scripts/logs"
+LOG="$LOG_DIR/daemon.log"
+export PATH="$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+info() { print -r -- "jarvis: $*"; }
+die() { print -r -u2 -- "jarvis: $*"; exit 1; }
+
+usage() {
+  print -r -- "usage: jarvis [stop | restart | status | logs]"
+  print -r -- "  jarvis          start JARVIS if needed and open it full screen in the browser"
+  print -r -- "  jarvis stop     shut the daemon down"
+  print -r -- "  jarvis restart  restart the daemon (after an update) without touching the browser"
+  print -r -- "  jarvis status   report whether it is running"
+  print -r -- "  jarvis logs     follow the daemon log"
+}
+
+healthy() {
+  [[ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/health" 2>/dev/null)" == 200 ]]
+}
+
+# Whatever listens on the port, as long as it really is the JARVIS daemon.
+daemon_pids() {
+  local p
+  for p in $(lsof -nP -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null); do
+    [[ "$(ps -o command= -p "$p" 2>/dev/null)" == *daemon/src/index.ts* ]] && print -r -- "$p"
+  done
+}
+
+# True when the built interface is missing or older than its sources.
+ui_stale() {
+  local out=apps/control-center/out/index.html
+  [[ -f $out ]] || return 0
+  [[ -n "$(find apps/control-center/app apps/control-center/components apps/control-center/lib \
+    apps/control-center/public apps/control-center/package.json apps/control-center/next.config.ts \
+    packages/shared/src -type f -newer $out -print -quit 2>/dev/null)" ]]
+}
+
+start_daemon() {
+  cd "$REPO" 2>/dev/null || die "can't find JARVIS at $REPO"
+  command -v bun >/dev/null || die "bun isn't installed (https://bun.sh)"
+  command -v pnpm >/dev/null || pnpm() { bunx pnpm "$@"; }
+  if [[ ! -d node_modules/hono ]]; then
+    info "installing dependencies..."
+    pnpm install || die "pnpm install failed"
+  fi
+  if ui_stale; then
+    info "building the interface..."
+    pnpm ui:build || die "the interface build failed"
+  fi
+  mkdir -p "$LOG_DIR"
+
+  # Started from inside a Claude Code session: drop that session's variables, so the
+  # `claude` processes JARVIS launches itself don't inherit someone else's session.
+  if [[ -n "${CLAUDECODE:-}" ]]; then
+    local v
+    for v in ${(k)parameters[(I)CLAUDE*]}; do
+      [[ $v == (CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR) ]] || unset $v
+    done
+  fi
+
+  # A new session (setsid) leaves the daemon with no controlling terminal, so closing
+  # the terminal window neither kills it nor asks about it.
+  local bun
+  bun="$(command -v bun)"
+  if [[ -x /usr/bin/perl ]]; then
+    nohup /usr/bin/perl -MPOSIX=setsid -e \
+      'my $pid = fork; die "fork: $!" unless defined $pid; exit 0 if $pid; setsid(); exec { $ARGV[0] } @ARGV; die "exec: $!"' \
+      "$bun" run "$ENTRY" </dev/null >>"$LOG" 2>&1 &!
+  else
+    nohup "$bun" run "$ENTRY" </dev/null >>"$LOG" 2>&1 &!
+  fi
+}
+
+wait_healthy() {
+  local i
+  for i in {1..120}; do
+    healthy && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+stop_daemon() {
+  local -a pids
+  pids=($(daemon_pids))
+  if (( ${#pids} == 0 )); then
+    info "not running"
+    return 0
+  fi
+  kill -TERM $pids 2>/dev/null
+  local i p alive
+  for i in {1..24}; do
+    alive=0
+    for p in $pids; do kill -0 $p 2>/dev/null && alive=1; done
+    if (( ! alive )); then
+      info "stopped"
+      return 0
+    fi
+    sleep 0.5
+  done
+  kill -KILL $pids 2>/dev/null
+  info "stopped (it ignored the polite request for 12 s, so it was forced)"
+}
+
+# Path and bundle id of the default browser, as "path|id".
+default_browser() {
+  osascript -l JavaScript -e 'ObjC.import("AppKit");
+    var u = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("http://127.0.0.1/"));
+    u.path.js + "|" + $.NSBundle.bundleWithURL(u).bundleIdentifier.js' 2>/dev/null
+}
+
+# Safari: reuse the JARVIS tab if one is open (reloading it when asked), otherwise open
+# a window of its own, then put that window in full screen.
+open_safari() {
+  osascript - "$URL" "$1" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set base to item 1 of argv
+  set doReload to (item 2 of argv is "1")
+  set madeNew to false
+  tell application "Safari"
+    set foundWin to missing value
+    set foundTab to 0
+    repeat with w in (get windows)
+      try
+        set wid to id of w
+        repeat with i from 1 to (count of tabs of window id wid)
+          set u to URL of tab i of window id wid
+          if u is not missing value and u starts with base then
+            set foundWin to wid
+            set foundTab to i
+            exit repeat
+          end if
+        end repeat
+      end try
+      if foundWin is not missing value then exit repeat
+    end repeat
+    if foundWin is missing value then
+      make new document with properties {URL:base}
+      set madeNew to true
+    else
+      set t to tab foundTab of window id foundWin
+      if doReload or (name of t) starts with "Failed to open" then set URL of t to base
+      if miniaturized of window id foundWin then set miniaturized of window id foundWin to false
+      set current tab of window id foundWin to t
+      set index of window id foundWin to 1
+    end if
+    activate
+  end tell
+
+  tell application "System Events"
+    if not (UI elements enabled) then return "denied"
+  end tell
+  -- Match the window by title, so a different Safari window is never the one resized.
+  repeat with attempt from 1 to 60
+    set nm to missing value
+    try
+      tell application "Safari" to set nm to name of window 1
+    end try
+    try
+      tell application "System Events"
+        tell (first application process whose bundle identifier is "com.apple.Safari")
+          set candidates to {}
+          if nm is not missing value then set candidates to (windows whose name is nm)
+          if (count of candidates) is 0 and madeNew and attempt > 30 then set candidates to {window 1}
+          if (count of candidates) > 0 then
+            set axw to item 1 of candidates
+            if value of attribute "AXFullScreen" of axw is false then set value of attribute "AXFullScreen" of axw to true
+            return "ok"
+          end if
+        end tell
+      end tell
+    end try
+    delay 0.1
+  end repeat
+  return "no-window"
+end run
+APPLESCRIPT
+}
+
+# Any other browser: open the page, then put that browser's front window in full screen.
+open_other() {
+  open -a "$1" "$URL" || return 1
+  osascript - "$2" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set bid to item 1 of argv
+  tell application "System Events"
+    if not (UI elements enabled) then return "denied"
+    repeat 60 times
+      try
+        tell (first application process whose bundle identifier is bid)
+          if frontmost then
+            set axw to window 1
+            if value of attribute "AXFullScreen" of axw is false then set value of attribute "AXFullScreen" of axw to true
+            return "ok"
+          end if
+        end tell
+      end try
+      delay 0.1
+    end repeat
+  end tell
+  return "no-window"
+end run
+APPLESCRIPT
+}
+
+open_fullscreen() {
+  local reload="$1" found app bid result
+  found="$(default_browser)"
+  app="${found%%|*}"
+  bid="${found##*|}"
+  if [[ "$bid" == com.apple.Safari ]]; then
+    result="$(open_safari "$reload")"
+  elif [[ -n "$app" && -n "$bid" ]]; then
+    result="$(open_other "$app" "$bid")"
+  else
+    open "$URL"
+    result="no-window"
+  fi
+  case "$result" in
+    ok) ;;
+    denied)
+      info "opened, but not full screen: allow your terminal app under"
+      info "System Settings > Privacy & Security > Accessibility, then run jarvis again"
+      ;;
+    *) info "opened, but couldn't switch the window to full screen" ;;
+  esac
+}
+
+case "${1:-open}" in
+  open | start)
+    started=0
+    if ! healthy; then
+      # A daemon that is already booting gets waited for, not started twice.
+      if [[ -z "$(pgrep -f 'bun run .*daemon/src/index\.ts' 2>/dev/null)" ]]; then
+        info "starting..."
+        start_daemon
+      fi
+      started=1
+      if ! wait_healthy; then
+        tail -n 15 "$LOG" >&2 2>/dev/null
+        die "the daemon didn't come up; the log is $LOG"
+      fi
+    fi
+    open_fullscreen "$started"
+    info "running at $URL (jarvis stop shuts it down)"
+    ;;
+  stop) stop_daemon ;;
+  restart)
+    stop_daemon
+    info "starting..."
+    start_daemon
+    if ! wait_healthy; then
+      tail -n 15 "$LOG" >&2 2>/dev/null
+      die "the daemon didn't come up; the log is $LOG"
+    fi
+    info "running at $URL (reload the page to pick up interface changes)"
+    ;;
+  status)
+    if healthy; then
+      info "running at $URL (pid $(daemon_pids | tr '\n' ' '))"
+    else
+      info "not running"
+      exit 1
+    fi
+    ;;
+  logs)
+    [[ -f "$LOG" ]] || die "no log yet at $LOG"
+    exec tail -n 40 -f "$LOG"
+    ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

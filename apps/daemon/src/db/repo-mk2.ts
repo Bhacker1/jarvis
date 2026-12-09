@@ -179,13 +179,26 @@ function toConversation(r: ConversationRow): AgentConversation {
   };
 }
 
+/**
+ * Replies saved before text blocks were separated have the text before a tool call and
+ * the text after it run together ("…the answer.Correct, sir."). The blocks themselves are
+ * intact, so the readable text is rebuilt from them on the way out; nothing stored changes.
+ */
+export function unglueText(text: string, content: unknown): string {
+  if (!text || !Array.isArray(content)) return text;
+  const parts = content.flatMap((b) => (b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string" ? [(b as { text: string }).text] : []));
+  if (parts.length < 2 || parts.join("") !== text) return text;
+  return parts.reduce((out, part) => (!out ? part : /\s$/.test(out) || /^\s/.test(part) ? out + part : `${out}\n\n${part}`), "");
+}
+
 function toMessage(r: MessageRow): AgentMessage {
+  const content = fromJson<unknown>(r.contentJson, r.text);
   return {
     id: r.id,
     conversationId: r.conversationId,
     role: r.role as AgentMessage["role"],
-    content: fromJson<unknown>(r.contentJson, r.text),
-    text: r.text,
+    content,
+    text: r.role === "assistant" ? unglueText(r.text, content) : r.text,
     model: r.model ?? null,
     provider: (r.provider ?? null) as AgentMessage["provider"],
     createdAt: r.createdAt,
@@ -233,26 +246,44 @@ export function getOrCreatePulseConversation(): AgentConversation {
   );
 }
 
+/** A working title from what the user first said, for conversations nobody named: one line, cut at a word. */
+export function deriveConversationTitle(firstUserText: string | null | undefined, max = 48): string | null {
+  const line = (firstUserText ?? "").replace(/\s+/g, " ").trim();
+  if (!line || line === "(image)") return null;
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max);
+  const atWord = cut.lastIndexOf(" ");
+  return `${(atWord > max * 0.6 ? cut.slice(0, atWord) : cut).replace(/[\s.,;:!?-]+$/, "")}…`;
+}
+
+/** Conversations by recency. One without a stored title is listed under its first user message. */
 export function listConversations(limit = 50): AgentConversation[] {
   const rows = sqlite
     .query<
-      ConversationRow & { message_count: number; last_message_at: number | null },
+      ConversationRow & { message_count: number; last_message_at: number | null; first_text: string | null },
       [number]
     >(
       `SELECT c.id, c.title, c.channel_origin AS channelOrigin, c.summary,
               c.created_at AS createdAt, c.updated_at AS updatedAt,
               (SELECT count(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count,
-              (SELECT max(created_at) FROM messages m WHERE m.conversation_id = c.id) AS last_message_at
+              (SELECT max(created_at) FROM messages m WHERE m.conversation_id = c.id) AS last_message_at,
+              CASE WHEN c.title IS NULL THEN
+                (SELECT m.text FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user' AND m.text != '' ORDER BY m.created_at ASC LIMIT 1)
+              END AS first_text
        FROM conversations c
        ORDER BY c.updated_at DESC
        LIMIT ?`,
     )
     .all(limit);
-  return rows.map((r) => ({
-    ...toConversation(r),
-    messageCount: r.message_count,
-    lastMessageAt: r.last_message_at ?? null,
-  }));
+  return rows.map((r) => {
+    const conv = toConversation(r);
+    return {
+      ...conv,
+      title: conv.title ?? deriveConversationTitle(r.first_text),
+      messageCount: r.message_count,
+      lastMessageAt: r.last_message_at ?? null,
+    };
+  });
 }
 
 export function setConversationSummary(id: string, summary: string | null) {

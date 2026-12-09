@@ -7,9 +7,14 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   clampAutocompact,
+  getCliRateLimit,
   runTurn,
+  setCliRateLimit,
   selectProviderWithReason,
   trimOldToolResults,
+  type CliRateLimit,
+  type CliSessionRecord,
+  type CliSessionStore,
   type CliStreamOptions,
   type Actor,
   type Approval,
@@ -66,6 +71,50 @@ export const MCP_CONFIG_PATH = path.join(DATA_DIR, "jarvis-mk2-mcp.json");
 export const CLI_CWD = path.join(DATA_DIR, "brain");
 const BRIDGE_PATH = path.resolve(import.meta.dir, "../mcp-bridge.ts");
 const HISTORY_LIMIT = 60;
+/**
+ * claude-cli: how long a conversation's CLI session stays resumable. Within this window
+ * a turn continues the session (full tool history, warm prompt cache). Past it the next
+ * turn starts a new session seeded with the rolling summary and the recent messages —
+ * a few thousand tokens instead of re-reading a cold session of up to
+ * `agent.compactAtTokens`.
+ */
+export const CLI_SESSION_MAX_IDLE_MS = 6 * 60 * 60_000;
+
+function cliSessionKey(conversationId: string) {
+  return `conversation.cliSession.${conversationId}`;
+}
+
+/** CLI session ids live in the settings table, so `--resume` survives restarts and provider rebuilds. */
+const cliSessionStore: CliSessionStore = {
+  load(conversationId) {
+    const v = repo.getSetting<CliSessionRecord | null>(cliSessionKey(conversationId), null);
+    return v && typeof v === "object" && typeof v.id === "string" && typeof v.at === "number" ? v : undefined;
+  },
+  save(conversationId, record) {
+    if (record) repo.setSetting(cliSessionKey(conversationId), record);
+    else repo.deleteSetting(cliSessionKey(conversationId));
+  },
+};
+
+/**
+ * Drop everything the agent keeps per conversation outside the messages table: the CLI
+ * session (a cleared conversation must not be resumed with its old memory intact), the
+ * compaction cutoff and the summary counter (which otherwise blocks new summaries until
+ * the message count passes its old value).
+ */
+export function forgetConversationState(conversationId: string): void {
+  try {
+    const p = provider as (Provider & { setSessionId?: (key: string, id: string | null) => void }) | null;
+    if (p?.id === "claude-cli" && typeof p.setSessionId === "function") p.setSessionId(conversationId, null);
+    // Rows are removed, not zeroed: every reader falls back to the same defaults, and a
+    // deleted conversation should leave nothing behind.
+    repo.deleteSetting(cliSessionKey(conversationId));
+    repo.deleteSetting(historyFromKey(conversationId));
+    repo.deleteSetting(`conversation.summaryCount.${conversationId}`);
+  } catch (e) {
+    hostLog(SCOPE, "warn", "could not reset conversation state", { error: e, conversationId });
+  }
+}
 const SUMMARY_THRESHOLD = 80;
 const SUMMARY_STEP = 20;
 const DEFAULT_CAPABILITIES: ChannelCapabilities = { markdown: "light", maxLength: 20_000, images: true, inbound: true };
@@ -224,7 +273,19 @@ export function isBillingOrAuthFailure(error: string | undefined): boolean {
 
 function subscriptionProvider(): Provider | null {
   try {
-    const sel = selectProviderWithReason({ preferred: "claude-cli", claudeBin: CLAUDE_BIN, mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined, cliCwd: CLI_CWD, cliDeferTools: cliDeferTools() });
+    const s = readSettingsSafe();
+    const sel = selectProviderWithReason({
+      preferred: "claude-cli",
+      claudeBin: CLAUDE_BIN,
+      model: s.agent.model,
+      fastModel: s.agent.fastModel,
+      effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
+      mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined,
+      cliCwd: CLI_CWD,
+      cliDeferTools: cliDeferTools(),
+      cliSessionStore,
+      cliSessionMaxIdleMs: CLI_SESSION_MAX_IDLE_MS,
+    });
     return sel.provider.id === "claude-cli" ? sel.provider : null;
   } catch {
     return null;
@@ -258,8 +319,38 @@ function readSettingsSafe() {
   }
 }
 
+const USAGE_SETTING = "subscription.usage";
+let usageSavedAt = 0;
+
+/** After a restart, show the last known subscription usage until a turn reports a newer one. */
+function restoreSubscriptionUsage(): void {
+  if (getCliRateLimit()) return;
+  try {
+    const v = repo.getSetting<CliRateLimit | null>(USAGE_SETTING, null);
+    if (v && typeof v === "object" && typeof v.observedAt === "number" && v.windows && typeof v.windows === "object") {
+      setCliRateLimit(v);
+      usageSavedAt = v.observedAt;
+    }
+  } catch {
+    /* the meter simply starts empty */
+  }
+}
+
+/** Keep the newest usage reading across restarts (one small settings write per turn). */
+function saveSubscriptionUsage(): void {
+  const v = getCliRateLimit();
+  if (!v || v.observedAt === usageSavedAt) return;
+  try {
+    repo.setSetting(USAGE_SETTING, v);
+    usageSavedAt = v.observedAt;
+  } catch {
+    /* non-fatal */
+  }
+}
+
 /** Re-run provider selection from settings + secrets; publishes `provider.id` for web_search. */
 export function rebuildProvider(): Provider {
+  restoreSubscriptionUsage();
   const apiKey = getSecretSafe("anthropic.apiKey");
   const s = readSettingsSafe();
   const nextFp = providerOptionsFingerprint(apiKey);
@@ -276,6 +367,8 @@ export function rebuildProvider(): Provider {
       mcpConfigPath: fs.existsSync(MCP_CONFIG_PATH) ? MCP_CONFIG_PATH : undefined,
       cliCwd: CLI_CWD,
       cliDeferTools: cliDeferTools(),
+      cliSessionStore,
+      cliSessionMaxIdleMs: CLI_SESSION_MAX_IDLE_MS,
     });
     provider = sel.provider;
     selectionReason = billingFallback ? `API key out of credits/rejected — using the Claude Code subscription (${sel.reason})` : sel.reason;
@@ -710,8 +803,9 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
     const base = getProvider();
     const fresh = opts.freshSession === true;
     const compactAt = compactAtTokens();
-    // claude-cli: an explicit per-turn model (pulse.model) becomes `--model`; ordinary turns keep
-    // the CLI's configured default. The CLI compacts its own session at `agent.compactAtTokens`.
+    // claude-cli: the turn's model and effort go to the CLI as `--model` / `--effort` (an explicit
+    // per-turn model such as pulse.model wins). The CLI compacts its own session at
+    // `agent.compactAtTokens`.
     const p = providerForConversation(base, conversationId, {
       ...(fresh ? { freshSession: true } : {}),
       ...(opts.model ? { model: opts.model } : {}),
@@ -843,9 +937,9 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       // Token diet: the fixed context every turn starts with (system + tool schemas + context block).
       hostLog(SCOPE, "info", "first-call context", {
         conversationId,
-        tokens: result2.firstCallContextTokens,
+        contextTokens: result2.firstCallContextTokens,
         provider: usedProvider.id,
-        model: opts.model ?? (usedProvider.id === "claude-cli" ? "cli-default" : model),
+        model,
         fresh,
         historyMessages: history.length,
       });
@@ -911,6 +1005,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
   } finally {
     if (running.get(conversationId)?.turnId === turnId) running.delete(conversationId);
     release();
+    saveSubscriptionUsage();
   }
 }
 
@@ -1053,6 +1148,13 @@ export async function handleInbound(msg: InboundMessage): Promise<string> {
     case "deny": {
       const decision: ApprovalResolution = cmd.kind === "approve" ? "approved" : "denied";
       const pending = getApprovalBroker().listPending();
+      // Someone who is only a member of a paired room (a Discord channel, a Telegram group)
+      // may talk to JARVIS but never decides an approval — the channel marks them
+      // canApprove:false. Their bare "yes"/"no" with nothing pending is conversation.
+      if (msg.canApprove === false) {
+        if (!cmd.code && pending.length === 0) return runInboundTurn(msg, channel, msg.text);
+        return "Only the owner can approve or deny an action. That takes a direct message from a paired account, or the Control Center.";
+      }
       let target: string | null = cmd.code;
       if (!target) {
         if (pending.length === 1) target = pending[0]!.id;

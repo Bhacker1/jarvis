@@ -2,12 +2,12 @@
 import fs from "node:fs";
 import type { Provider, ProviderId, ProviderTurnRequest } from "../types";
 import { AnthropicProvider, DEFAULT_FAST_MODEL, DEFAULT_MODEL, detectAnthropicCredentials } from "./anthropic";
-import { ClaudeCliProvider, DEFAULT_CLAUDE_BIN } from "./claude-cli";
+import { ClaudeCliProvider, type CliSessionStore, DEFAULT_CLAUDE_BIN } from "./claude-cli";
 import { NoneProvider } from "./none";
 
 export { AnthropicProvider, ClaudeCliProvider, NoneProvider, DEFAULT_MODEL, DEFAULT_FAST_MODEL, DEFAULT_CLAUDE_BIN, detectAnthropicCredentials };
 export type { AnthropicProviderOptions, CredentialSource } from "./anthropic";
-export type { ClaudeCliProviderOptions, CliLine, CliProcess, SpawnFn } from "./claude-cli";
+export type { ClaudeCliProviderOptions, CliLine, CliProcess, CliRateLimit, CliRateLimitWindow, CliSessionRecord, CliSessionStore, SpawnFn } from "./claude-cli";
 // NOTE: `buildSystemBlocks` (Anthropic cache-block mapper) is intentionally NOT re-exported
 // here: @jarvis/core exports the persona builder under that name. Import it from
 // "./provider/anthropic" when you need the API-shaped one.
@@ -18,7 +18,7 @@ export {
   prepareMessages,
   toolResultBlock,
 } from "./anthropic";
-export { deriveConversationKey, parseCliLine, renderHistory, stopReasonFor, stripMcpPrefix, clampAutocompact, MCP_TOOL_PREFIX, TOOL_SEARCH_TOOL, CLI_ISOLATION_SETTINGS } from "./claude-cli";
+export { deriveConversationKey, parseCliLine, renderHistory, stopReasonFor, stripMcpPrefix, clampAutocompact, getCliRateLimit, setCliRateLimit, MCP_TOOL_PREFIX, TOOL_SEARCH_TOOL, CLI_ISOLATION_SETTINGS } from "./claude-cli";
 export type { CliStreamOptions } from "./claude-cli";
 export { SETUP_INSTRUCTIONS } from "./none";
 export { ProviderError, asProviderError, isProviderError } from "./errors";
@@ -40,6 +40,10 @@ export interface SelectProviderOptions {
   cliCwd?: string;
   /** CLI provider: defer non-core MCP tools behind ToolSearch (default true). */
   cliDeferTools?: boolean;
+  /** CLI provider: durable store for session ids, so `--resume` survives a restart. */
+  cliSessionStore?: CliSessionStore;
+  /** CLI provider: sessions idle longer than this start over (default: never). */
+  cliSessionMaxIdleMs?: number;
   /** Test seams. */
   env?: NodeJS.ProcessEnv;
   configDir?: string;
@@ -110,7 +114,21 @@ export function selectProviderWithReason(opts: SelectProviderOptions = {}): Prov
       env: opts.env,
       configDir: opts.configDir,
     });
-  const cli = () => new ClaudeCliProvider({ claudeBin, mcpConfigPath: opts.mcpConfigPath, cwd: opts.cliCwd, fileExists, ...(opts.cliDeferTools !== undefined ? { deferTools: opts.cliDeferTools } : {}) });
+  const cli = () =>
+    new ClaudeCliProvider({
+      claudeBin,
+      mcpConfigPath: opts.mcpConfigPath,
+      cwd: opts.cliCwd,
+      fileExists,
+      // The chosen model and effort are passed to the CLI (`--model`, `--effort`): without
+      // them every turn ran on whatever the owner's own Claude Code happened to default to.
+      model: opts.model,
+      fastModel: opts.fastModel,
+      effort: opts.effort,
+      ...(opts.cliDeferTools !== undefined ? { deferTools: opts.cliDeferTools } : {}),
+      ...(opts.cliSessionStore ? { sessionStore: opts.cliSessionStore } : {}),
+      ...(opts.cliSessionMaxIdleMs ? { sessionMaxIdleMs: opts.cliSessionMaxIdleMs } : {}),
+    });
 
   const preferred = opts.preferred ?? "auto";
   if (preferred === "claude-cli") {

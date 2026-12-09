@@ -33,6 +33,17 @@ function mainModel(): string {
   return DEFAULT_MODEL;
 }
 
+/** Drafts go to real people: they get the same thinking effort as chat, not the utility default. */
+function mainEffort(): "low" | "medium" | "high" | "xhigh" | "max" | undefined {
+  try {
+    const v = repo.getSetting<unknown>("agent.effort", null);
+    if (v === "low" || v === "medium" || v === "high" || v === "xhigh" || v === "max") return v;
+  } catch {
+    /* default */
+  }
+  return undefined;
+}
+
 export function emitIMessageEvent(ev: IMessageWsEvent): void {
   try {
     hub.global(IMESSAGE_WS_KIND, ev);
@@ -63,7 +74,7 @@ export function realResponderDeps(): ResponderDeps {
       const mod = await agent();
       const getProvider = mod.getProvider as (() => { complete: (o: unknown) => Promise<{ text: string; json?: unknown }> }) | undefined;
       if (typeof getProvider !== "function") throw new Error("agent provider not available");
-      return getProvider().complete({ model: mainModel(), system: opts.system, prompt: opts.prompt, jsonSchema: opts.jsonSchema, maxTokens: opts.maxTokens });
+      return getProvider().complete({ model: mainModel(), effort: mainEffort() ?? "medium", system: opts.system, prompt: opts.prompt, jsonSchema: opts.jsonSchema, maxTokens: opts.maxTokens });
     },
     requestApproval: async (req) => {
       const mod = await agent();

@@ -244,6 +244,11 @@ export function getSetting<T = unknown>(key: string, fallback: T): T {
   return row ? (row.value as T) : fallback;
 }
 
+/** Remove a setting row outright (per-conversation state of a conversation that no longer exists). */
+export function deleteSetting(key: string) {
+  db.delete(settings).where(eq(settings.key, key)).run();
+}
+
 export function setSetting(key: string, value: unknown) {
   const existing = db.select().from(settings).where(eq(settings.key, key)).get();
   if (existing) {

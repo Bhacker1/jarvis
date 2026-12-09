@@ -8,6 +8,7 @@ import { hostLog } from "../../core/host";
 import {
   ConversationBusyError,
   cancelTurn,
+  forgetConversationState,
   getProvider,
   getProviderInfo,
   isBusy,
@@ -39,10 +40,18 @@ function invalid(c: import("hono").Context, err: z.ZodError) {
 // conversations
 // ---------------------------------------------------------------------------
 
+/** How long an unused, unnamed conversation stays in the list after it was created. */
+const EMPTY_SHELL_GRACE_MS = 10 * 60_000;
+
 r.get("/conversations", (c) => {
   mk2.getOrCreateMain();
   const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") ?? 50) || 50));
-  const list = mk2.listConversations(limit);
+  // "New" creates a conversation at once; one that was never used is an empty shell. It is
+  // listed while fresh (so the click shows something), then left out. Nothing is deleted.
+  const freshSince = Date.now() - EMPTY_SHELL_GRACE_MS;
+  const list = mk2
+    .listConversations(limit)
+    .filter((cv) => cv.id === MAIN_CONVERSATION_ID || cv.id === PULSE_CONVERSATION_ID || (cv.messageCount ?? 0) > 0 || !!cv.title || cv.createdAt >= freshSince);
   // main first, then pulse, then by recency (listConversations already sorts by updatedAt).
   const rank = (id: string) => (id === MAIN_CONVERSATION_ID ? 0 : id === PULSE_CONVERSATION_ID ? 1 : 2);
   list.sort((a, b) => rank(a.id) - rank(b.id) || b.updatedAt - a.updatedAt);
@@ -102,6 +111,7 @@ r.delete("/conversations/:id", (c) => {
   if (!mk2.getConversation(id)) return c.json({ error: "conversation not found" }, 404);
   cancelTurn(id);
   const ok = mk2.deleteConversation(id); // main/pulse are cleared, not deleted
+  if (ok) forgetConversationState(id);
   return c.json({ ok });
 });
 

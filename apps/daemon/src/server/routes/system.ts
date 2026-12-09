@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import { Hono } from "hono";
+import { getCliRateLimit } from "@jarvis/core";
 import type { SystemInfo } from "@jarvis/shared";
 import { CLAUDE_BIN, DATA_DIR, DEFAULT_CONCURRENCY, VERSION } from "../../config";
 import * as repo from "../../db/repo";
@@ -43,6 +44,7 @@ r.get("/", async (c) => {
     dataDir: DATA_DIR,
     // ---- Mark II ----
     provider,
+    subscriptionUsage: provider?.id === "claude-cli" ? getCliRateLimit() : null,
     connectorsReady: connectors.ready,
     connectorsTotal: connectors.total,
     pendingApprovals: safePendingApprovals(),

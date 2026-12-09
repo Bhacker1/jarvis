@@ -152,13 +152,14 @@ describe("email channel outbound", () => {
     expect(s.missing).toEqual(["google"]);
   });
 
-  test("send resolves targets: reply sender → first allowlisted → owner mailbox; rejects strangers", async () => {
+  test("send resolves targets: reply sender → owner mailbox → first allowlisted; rejects strangers", async () => {
     const { d, sent } = deps(() => []);
     const ch = new EmailChannel(d);
     const ctx = fakeCtx({ settings: { "channels.email.allowlist": ["pal@x.com", "two@x.com"] } });
     await ch.start(ctx, () => {});
     await ch.send(undefined, { text: "Plan\n\n- **one**\n- two" });
-    expect(sent[0]).toEqual({ to: "pal@x.com", subject: "Plan", body: "Plan\n\n• one\n• two" });
+    // No explicit recipient: the owner's own mailbox, never whoever was allowlisted first.
+    expect(sent[0]).toEqual({ to: "owner@gmail.com", subject: "Plan", body: "Plan\n\n• one\n• two" });
     await ch.send(undefined, { text: "Done.", replyTo: { channel: "email", senderId: "Two@x.com", text: "do it", raw: { subject: "Task" } } });
     expect(sent[1]).toEqual({ to: "two@x.com", subject: "Re: Task", body: "Done." });
     await ch.send("OWNER@gmail.com", { text: "to myself" });

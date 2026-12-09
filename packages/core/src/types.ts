@@ -370,7 +370,16 @@ export interface Provider {
   /** Build a native user message. */
   userMessage(text: string, extra?: { images?: { mediaType: string; dataBase64: string }[]; contextBlock?: string }): StoredMessage;
   /** Cheap utility completion (structured JSON) on the fast model. */
-  complete(opts: { model?: string; system?: string; prompt: string; jsonSchema?: Record<string, unknown>; maxTokens?: number; signal?: AbortSignal }): Promise<{ text: string; json?: unknown }>;
+  complete(opts: {
+    model?: string;
+    system?: string;
+    prompt: string;
+    jsonSchema?: Record<string, unknown>;
+    maxTokens?: number;
+    /** Thinking effort where the model has one. Default: low (these are summaries, extraction, acks). */
+    effort?: ProviderTurnRequest["effort"];
+    signal?: AbortSignal;
+  }): Promise<{ text: string; json?: unknown }>;
   /** True when the provider runs tools itself (e.g. the `claude` CLI executing registry
    *  tools through the MCP bridge). The agent loop must then treat `tool_use` stream events
    *  as informational only — never execute them again or send tool_result messages. */

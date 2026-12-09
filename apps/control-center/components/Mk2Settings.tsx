@@ -3,7 +3,7 @@
 // allowlist, Approvals). Rendered as the SYSTEM › AGENT tab (app/settings/page.tsx, #agent).
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { FlaskConical, Check, Eye, EyeOff, Trash2, PhoneCall, Mic, RefreshCw } from "lucide-react";
-import { MODEL_CATALOG, type ProviderInfo, type PresenceStatus, type PresenceState, type PresenceTestResult, type PermissionState } from "@jarvis/shared";
+import { MODEL_CATALOG, findModel, modelOptionLabel, type ProviderInfo, type PresenceStatus, type PresenceState, type PresenceTestResult, type PermissionState } from "@jarvis/shared";
 import { api, DEFAULT_CALLS_SETTINGS, type Mk2Settings, type Mk2SettingsUpdate, type ProviderPreferred, type AgentEffort, type CallsSettings } from "@/lib/api";
 import { presenceApi } from "@/lib/ears";
 import { useGlobalEvents } from "@/lib/ws";
@@ -12,7 +12,7 @@ import { Toggle, AsyncButton, ErrorBox, LoadingRows, Segmented, useFlash } from 
 import { ResultLine } from "@/app/system/SystemTabs";
 import { VoiceSettingsCard } from "@/components/VoiceSettings";
 
-const MODEL_PRESETS = MODEL_CATALOG.map((m) => ({ value: m.id, label: `${m.label} — ${m.tier}` }));
+const MODEL_PRESETS = MODEL_CATALOG.map((m) => ({ value: m.id, label: modelOptionLabel(m.id) }));
 const EFFORTS: AgentEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const CHANNEL_OPTIONS = ["web", "macos-notify", "push", "telegram", "discord", "slack", "imessage", "email", "sms"];
 
@@ -260,27 +260,32 @@ function ProviderCard({ s, provider, put, onError }: CardProps & { provider: Pro
         </Field>
         <Field label="Fast model (memory, pulse triage, titles)">
           {(p) => (
-            <>
-              <Input {...p} value={fastModel} onChange={(e) => setFastModel(e.target.value)} className="mono" list="fast-models" />
-              <datalist id="fast-models">
-                {MODEL_PRESETS.map((m) => (
-                  <option key={m.value} value={m.value} />
-                ))}
-              </datalist>
-            </>
+            <Select {...p} value={fastModel} onChange={(e) => setFastModel(e.target.value)}>
+              {/* A stored id that is not in the catalog stays selectable instead of being silently replaced. */}
+              {!findModel(fastModel) && fastModel && <option value={fastModel}>{fastModel}</option>}
+              {MODEL_PRESETS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </Select>
           )}
         </Field>
         <div className="min-w-0">
           <Label as="div" className="mb-1">
             Effort
           </Label>
-          <Segmented<AgentEffort>
-            size="sm"
-            ariaLabel="Effort"
-            value={s.agent.effort}
-            onChange={(v) => put({ agent: { effort: v } }, `Effort: ${v}`).catch((e) => onError(e.message))}
-            options={EFFORTS.map((e) => ({ value: e, label: e }))}
-          />
+          {findModel(model)?.supportsEffort === false ? (
+            <p className="text-[12px] text-fg-3">{findModel(model)?.label} has no effort setting. The stored value ({s.agent.effort}) applies again when you pick a model that has one.</p>
+          ) : (
+            <Segmented<AgentEffort>
+              size="sm"
+              ariaLabel="Effort"
+              value={s.agent.effort}
+              onChange={(v) => put({ agent: { effort: v } }, `Effort: ${v}`).catch((e) => onError(e.message))}
+              options={EFFORTS.map((e) => ({ value: e, label: e }))}
+            />
+          )}
         </div>
         <Field label="Max tool iterations per turn">
           {(p) => <Input {...p} type="number" min={1} max={200} value={maxIter} onChange={(e) => setMaxIter(Number(e.target.value))} />}

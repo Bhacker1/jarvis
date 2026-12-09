@@ -27,6 +27,10 @@ export type TranscriptItem =
       /** Order-preserving list of things that happened inside the turn, in
        *  sequence (chips/approvals/debriefs interleave with the text). */
       thinking?: string;
+      /** A tool ran since the last text: the next text starts a new paragraph. */
+      breakNext?: boolean;
+      /** Closed by settleTranscript mid-stream: the replayed final message completes it. */
+      cutOff?: boolean;
       status?: "succeeded" | "failed" | "cancelled" | "refused";
       error?: string;
       usage?: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd?: number };
@@ -47,6 +51,8 @@ export interface TranscriptState {
   lastFinalText: string | null;
   /** Monotonic counter for ids of items created from events without one. */
   counter: number;
+  /** How many `turn_start` events were folded (tells a new turn from a stale busy flag). */
+  turns: number;
 }
 
 export const EMPTY_TRANSCRIPT: TranscriptState = {
@@ -56,6 +62,7 @@ export const EMPTY_TRANSCRIPT: TranscriptState = {
   lastSeq: 0,
   lastFinalText: null,
   counter: 0,
+  turns: 0,
 };
 
 function nextId(st: TranscriptState, prefix: string): [string, TranscriptState] {
@@ -129,12 +136,17 @@ export function reduceTurnEvent(
       if (prev !== -1) s2 = updateAssistant(s2, prev, (a) => ({ ...a, streaming: false }));
       // Mark pending user bubbles as sent.
       const items = s2.items.map((it) => (it.kind === "user" && it.pending ? { ...it, pending: false } : it));
-      return { ...s2, items, inFlightId: null, busy: true };
+      return { ...s2, items, inFlightId: null, busy: true, turns: s2.turns + 1 };
     }
 
     case "text_delta": {
       const [s2, idx] = ensureInFlight(st, at);
-      return updateAssistant(s2, idx, (a) => ({ ...a, text: a.text + ev.text }));
+      // Text that follows a tool call is a new paragraph, not a continuation of the
+      // sentence before it ("…your calendar.You have three meetings").
+      return updateAssistant(s2, idx, (a) => {
+        const gap = a.breakNext && a.text && !a.text.endsWith("\n") && !ev.text.startsWith("\n") ? "\n\n" : "";
+        return { ...a, text: a.text + gap + ev.text, breakNext: false };
+      });
     }
 
     case "thinking": {
@@ -148,6 +160,7 @@ export function reduceTurnEvent(
         if (a.tools.some((t) => t.toolUseId === ev.toolUseId)) return a;
         return {
           ...a,
+          breakNext: true,
           tools: [...a.tools, { toolUseId: ev.toolUseId, name: ev.name, input: ev.input, status: "running", startedAt: at }],
         };
       });
@@ -234,9 +247,12 @@ export function reduceTurnEvent(
       // Finalises the in-flight bubble (live) or appends a historical one (replay).
       const idx = findAssistant(st.items, st.inFlightId);
       if (idx !== -1 && st.busy) {
+        // The final message can be only the last round of a multi-step turn. When what
+        // was streamed already ends with it, keep the streamed text: replacing it made
+        // everything said before the last tool call vanish as the turn ended.
         const s2 = updateAssistant(st, idx, (a) => ({
           ...a,
-          text: ev.text || a.text,
+          text: !ev.text ? a.text : a.text.trimEnd().endsWith(ev.text.trim()) ? a.text : ev.text,
           streaming: false,
           at: ev.createdAt ?? a.at,
         }));
@@ -246,6 +262,14 @@ export function reduceTurnEvent(
       // (e.g. tool chips only) attach; otherwise append a complete message.
       if (idx !== -1 && !(st.items[idx] as any).text) {
         const s2 = updateAssistant(st, idx, (a) => ({ ...a, text: ev.text, streaming: false, at: ev.createdAt ?? a.at }));
+        return { ...s2, inFlightId: null, lastFinalText: ev.text };
+      }
+      // The reply to a turn whose stream was cut off arrives by replay after the bubble
+      // was settled: complete that bubble instead of showing the answer twice.
+      const lastIdx = st.items.length - 1;
+      const lastItem = st.items[lastIdx];
+      if (lastItem?.kind === "assistant" && lastItem.cutOff) {
+        const s2 = updateAssistant(st, lastIdx, (a) => ({ ...a, text: ev.text || a.text, cutOff: false, at: ev.createdAt ?? a.at }));
         return { ...s2, inFlightId: null, lastFinalText: ev.text };
       }
       const [id, s2] = nextId(st, "a");
@@ -273,12 +297,16 @@ export function reduceTurnEvent(
         s2 = updateAssistant(s2, idx, (a) => ({ ...a, streaming: false, status: ev.status }));
         if (!s2.lastFinalText) s2 = { ...s2, lastFinalText: (s2.items[idx] as any).text || null };
       } else {
-        // Attach the status to the most recent assistant item for the pill.
-        for (let i = s2.items.length - 1; i >= 0; i--) {
-          if (s2.items[i].kind === "assistant") {
-            s2 = updateAssistant(s2, i, (a) => ({ ...a, streaming: false, status: a.status ?? ev.status }));
-            break;
-          }
+        // No open bubble: the status belongs to this turn's reply — the assistant item
+        // after the latest user message. An older reply never takes the pill of a turn
+        // that was cancelled or failed before it said anything.
+        let i = s2.items.length - 1;
+        while (i >= 0 && s2.items[i].kind !== "assistant" && s2.items[i].kind !== "user") i--;
+        if (i >= 0 && s2.items[i].kind === "assistant") {
+          s2 = updateAssistant(s2, i, (a) => ({ ...a, streaming: false, status: a.status ?? ev.status }));
+        } else if (ev.status === "cancelled" && s2.items.length > 0 && s2.items[s2.items.length - 1].kind !== "error") {
+          const [id, s3] = nextId(s2, "e");
+          s2 = { ...s3, items: [...s3.items, { kind: "error", id, message: "Cancelled before a reply.", at }] };
         }
       }
       // Pending user bubbles are settled either way.
@@ -312,6 +340,24 @@ export function buildTranscript(events: JobEvent[]): TranscriptState {
 export function addPendingUser(st: TranscriptState, text: string, at = Date.now()): TranscriptState {
   const [id, s2] = nextId(st, "u");
   return { ...s2, busy: true, items: [...s2.items, { kind: "user", id, text, at, pending: true }] };
+}
+
+/**
+ * The daemon says no turn is running, but this stream never delivered `turn_end` (the
+ * socket dropped mid-turn — a locked phone is enough). Close what is open and clear
+ * `busy`, without touching `lastSeq`. Tool chips still "running" are dropped: their
+ * outcome was never seen, and a spinner or a tick would both be a guess.
+ */
+export function settleTranscript(st: TranscriptState): TranscriptState {
+  if (!st.busy && !st.inFlightId) return st;
+  const items = st.items.map((it) => {
+    if (it.kind === "assistant" && (it.streaming || it.tools.some((t) => t.status === "running"))) {
+      return { ...it, streaming: false, cutOff: it.streaming || it.cutOff, tools: it.tools.filter((t) => t.status !== "running") };
+    }
+    if (it.kind === "user" && it.pending) return { ...it, pending: false };
+    return it;
+  });
+  return { ...st, items, inFlightId: null, busy: false };
 }
 
 /** Pending approvals currently visible in the transcript. */

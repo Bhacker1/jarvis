@@ -23,7 +23,7 @@ function CountBadge({ n, className }: { n: number; className?: string }) {
 }
 
 function itemLabel(n: NavItem, pending: number) {
-  return n.href === "/" && pending > 0 ? `${n.label}, ${pending} pending approval${pending === 1 ? "" : "s"}` : n.label;
+  return n.href === "/jarvis" && pending > 0 ? `${n.label}, ${pending} pending approval${pending === 1 ? "" : "s"}` : n.label;
 }
 
 /** Desktop 56px icon rail (md+). Selected = 2px signal bar on the left. */
@@ -76,7 +76,7 @@ export function NavRail({ pathname, pending }: { pathname: string; pending: numb
               >
                 {active && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-signal" />}
                 <n.icon {...ICON} />
-                {n.href === "/" && <CountBadge n={pending} className="absolute right-1.5 top-1.5" />}
+                {n.href === "/jarvis" && <CountBadge n={pending} className="absolute right-1.5 top-1.5" />}
               </Link>
             </li>
           );
@@ -163,7 +163,7 @@ export function MobileTabs({ pathname, pending }: { pathname: string; pending: n
               {active && <span aria-hidden className="absolute inset-x-3 top-0 h-0.5 bg-signal" />}
               <span className="relative">
                 <n.icon {...ICON} />
-                {n.href === "/" && <CountBadge n={pending} className="absolute -right-4 -top-2" />}
+                {n.href === "/jarvis" && <CountBadge n={pending} className="absolute -right-4 -top-2" />}
               </span>
               <span className="label max-w-full truncate px-1">{n.short ?? n.label}</span>
             </Link>

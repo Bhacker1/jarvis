@@ -12,6 +12,8 @@ import {
   mapAnthropicError,
   prepareMessages,
   supportsEffort,
+  supportsFallbacks,
+  THINKING_HEADROOM_TOKENS,
 } from "../anthropic";
 import { ProviderError } from "../errors";
 
@@ -104,6 +106,18 @@ describe("prepareMessages (window alignment, context stripping, thinking replay)
     expect(out[2].content).toEqual([thinking]);
     // last user message keeps its context and carries the cache breakpoint
     expect(out[3].content).toEqual([ctx("t2"), { type: "text", text: "and?", cache_control: { type: "ephemeral" } }]);
+  });
+
+  test("during a tool loop the turn's own user message keeps its <context> (the tool_result carrier is not 'the last user message')", () => {
+    const midTurn: StoredMessage[] = [
+      ...history,
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "recall", input: {} }], text: "", model: "claude-opus-5-5", createdAt: 5 },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "[]" }] }], text: "", createdAt: 6 },
+    ];
+    const out = prepareMessages(midTurn, "claude-opus-5-5");
+    expect(out[0].content).toEqual([{ type: "text", text: "hi" }]); // an earlier turn: stripped
+    expect(out[3].content).toEqual([ctx("t2"), { type: "text", text: "and?" }]); // this turn: unchanged between rounds
+    expect((out[5].content as { type: string }[])[0]!.type).toBe("tool_result");
   });
 
   test("different model → thinking is NOT stripped client-side (server drops unbound blocks)", () => {
@@ -226,5 +240,70 @@ describe("mapAnthropicError", () => {
     expect(mapAnthropicError(new Error("x")).kind).toBe("unknown");
     const pe = new ProviderError({ kind: "cli", message: "m" });
     expect(mapAnthropicError(pe)).toBe(pe);
+  });
+});
+
+describe("AnthropicProvider on models that think by default (Haiku 5.5, Fable 5.2)", () => {
+  function recordingClient(reply: unknown[] = [{ type: "thinking", thinking: "", signature: "s" }, { type: "text", text: "A summary." }]) {
+    const created: Record<string, unknown>[] = [];
+    const streamed: Record<string, unknown>[] = [];
+    const client = {
+      beta: {
+        messages: {
+          create: async (params: Record<string, unknown>) => {
+            created.push(params);
+            return { content: reply };
+          },
+          stream: (params: Record<string, unknown>) => {
+            streamed.push(params);
+            return {
+              async *[Symbol.asyncIterator]() {},
+              finalMessage: async () => ({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }),
+            };
+          },
+        },
+      },
+    } as unknown as Anthropic;
+    return { client, created, streamed };
+  }
+
+  test("fallbacks exist for Opus/Sonnet/Fable, never for Haiku", () => {
+    expect(supportsFallbacks("claude-fable-5-2")).toBe(true);
+    expect(supportsFallbacks("claude-opus-5-5")).toBe(true);
+    expect(supportsFallbacks("claude-haiku-5-5")).toBe(false);
+    expect(supportsFallbacks("claude-haiku-4-5")).toBe(false);
+    expect(supportsFallbacks("claude-haiku-6")).toBe(false);
+    expect(supportsEffort("claude-haiku-5-5")).toBe(true);
+    expect(supportsEffort("claude-fable-5-2")).toBe(true);
+  });
+
+  test("a Haiku 5.5 chat turn sends effort and adaptive thinking but no fallbacks", async () => {
+    const { client, streamed } = recordingClient();
+    const p = new AnthropicProvider({ apiKey: "k", client });
+    const user: StoredMessage = { role: "user", content: [{ type: "text", text: "hi" }], text: "hi", createdAt: 1 };
+    for await (const _ of p.stream({ model: "claude-haiku-5-5", effort: "low", system: ["S"], messages: [user], tools: [] })) void _;
+    expect(streamed[0]!.output_config).toEqual({ effort: "low" });
+    expect(streamed[0]!.fallbacks).toBeUndefined();
+    expect(streamed[0]!.betas).toEqual(["thinking-binding-controls-2026-08-01"]);
+    for await (const _ of p.stream({ model: "claude-fable-5-2", effort: "high", system: ["S"], messages: [user], tools: [] })) void _;
+    expect(streamed[1]!.fallbacks).toBe("default");
+    expect(streamed[1]!.betas).toContain("server-side-fallback-2026-07-01");
+  });
+
+  test("utility completions run at low effort with room to think, and read text by block type", async () => {
+    const { client, created } = recordingClient();
+    const p = new AnthropicProvider({ apiKey: "k", client });
+    const res = await p.complete({ prompt: "Summarise.", maxTokens: 600 });
+    expect(res.text).toBe("A summary."); // the leading thinking block is not the answer
+    expect(created[0]!.model).toBe("claude-haiku-5-5");
+    expect(created[0]!.max_tokens).toBe(600 + THINKING_HEADROOM_TOKENS);
+    expect(created[0]!.output_config).toEqual({ effort: "low" });
+
+    await p.complete({ prompt: "Extract.", jsonSchema: { type: "object" }, effort: "medium" });
+    expect(created[1]!.output_config).toEqual({ effort: "medium", format: { type: "json_schema", schema: { type: "object" } } });
+
+    await p.complete({ prompt: "Ack.", model: "claude-haiku-4-5", maxTokens: 60 });
+    expect(created[2]!.max_tokens).toBe(60); // no thinking, no headroom, no effort
+    expect(created[2]!.output_config).toBeUndefined();
   });
 });

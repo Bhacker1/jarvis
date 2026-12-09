@@ -63,7 +63,8 @@ export function redactExtra(extra?: Record<string, unknown>): Record<string, unk
   if (!extra) return undefined;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(extra)) {
-    if (SECRET_KEY_RE.test(k)) {
+    // A numeric `…Tokens` field is a token count (usage, context size), not a credential.
+    if (SECRET_KEY_RE.test(k) && !(typeof v === "number" && /tokens$/i.test(k))) {
       out[k] = "[redacted]";
     } else if (typeof v === "string" && v.length > 500) {
       out[k] = `${v.slice(0, 500)}…(${v.length} chars)`;

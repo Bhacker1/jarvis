@@ -360,3 +360,48 @@ describe("mcp servers", () => {
     expect(mk2.getMcpServer(s.id)).toBeNull();
   });
 });
+
+describe("unglueText", () => {
+  const { unglueText } = mk2;
+  test("separates text blocks that were stored run together around a tool call", () => {
+    const content = [
+      { type: "text", text: "Checking the calendar." },
+      { type: "tool_use", id: "t1", name: "gcal_list", input: {} },
+      { type: "text", text: "You have three meetings." },
+    ];
+    expect(unglueText("Checking the calendar.You have three meetings.", content)).toBe("Checking the calendar.\n\nYou have three meetings.");
+  });
+  test("leaves everything else exactly as stored", () => {
+    expect(unglueText("One block.", [{ type: "text", text: "One block." }])).toBe("One block.");
+    // Already separated (saved after the fix), or not simply the blocks joined: untouched.
+    const blocks = [{ type: "text", text: "A." }, { type: "text", text: "\n\nB." }];
+    expect(unglueText("A.\n\nB.", blocks)).toBe("A.\n\nB.");
+    expect(unglueText("A summary written elsewhere.", [{ type: "text", text: "A." }, { type: "text", text: "B." }])).toBe("A summary written elsewhere.");
+    expect(unglueText("plain", "plain")).toBe("plain");
+    expect(unglueText("", [])).toBe("");
+  });
+});
+
+describe("conversation titles", () => {
+  test("an unnamed conversation is listed under its first user message; a stored title wins", () => {
+    const conv = mk2.createConversation({ title: null, channelOrigin: "web" });
+    mk2.appendMessages(conv.id, [
+      { role: "user", content: [{ type: "text", text: "Find me the cheapest flight to Lisbon in the first week of March, please" }], text: "Find me the cheapest flight to Lisbon in the first week of March, please", createdAt: 1_000 },
+      { role: "assistant", content: [{ type: "text", text: "On it." }], text: "On it.", createdAt: 2_000 },
+      { role: "user", content: [{ type: "text", text: "And a hotel." }], text: "And a hotel.", createdAt: 3_000 },
+    ]);
+    const listed = () => mk2.listConversations(500).find((c) => c.id === conv.id)!;
+    expect(listed().title).toBe("Find me the cheapest flight to Lisbon in the…");
+    expect(mk2.getConversation(conv.id)!.title).toBeNull(); // derived for the list only, never stored
+    mk2.setConversationTitle(conv.id, "Lisbon trip");
+    expect(listed().title).toBe("Lisbon trip");
+  });
+
+  test("deriveConversationTitle: short text as is, nothing for empty or image-only", () => {
+    expect(mk2.deriveConversationTitle("  What's on\n today? ")).toBe("What's on today?");
+    expect(mk2.deriveConversationTitle("")).toBeNull();
+    expect(mk2.deriveConversationTitle(null)).toBeNull();
+    expect(mk2.deriveConversationTitle("(image)")).toBeNull();
+    expect(mk2.deriveConversationTitle("a".repeat(80))).toBe(`${"a".repeat(48)}…`);
+  });
+});

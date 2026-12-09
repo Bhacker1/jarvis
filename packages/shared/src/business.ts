@@ -39,6 +39,8 @@ export const GoogleStatus = z.object({
   // user must re-consent because the daemon now requests more scopes.
   grantedScopes: z.array(z.string()).optional(),
   needsReconsent: z.boolean().optional(),
+  /** Google's reason for refusing the stored grant (revoked or expired); reconnect to clear. */
+  authError: z.string().optional(),
 });
 export type GoogleStatus = z.infer<typeof GoogleStatus>;
 
