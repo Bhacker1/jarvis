@@ -169,6 +169,9 @@ export class PowerSchoolProvider implements SchoolProvider {
    * by hand.
    */
   private async tryRenew(tab: PortalTab, origin: string): Promise<{ url: string; html: string } | null> {
+    // Only ever press a button on the portal's own page, never on wherever the browser was sent.
+    const here = await tab.url().catch(() => "");
+    if (!here.startsWith(`${origin}/`)) return null;
     if (!(await tab.clickSso().catch(() => false))) return null;
     for (let i = 0; i < 20; i++) {
       await this.deps.sleep(1000);

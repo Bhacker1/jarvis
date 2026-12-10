@@ -12,7 +12,7 @@ export const DESCRIPTION_CAP = 600;
 /** Runaway guard: no list is followed for more than this many pages. */
 export const MAX_PAGES = 40;
 
-const CONNECT_HINT = "Open the School page and press Connect School Google";
+const CONNECT_HINT = "Open the School page and press Connect Google Classroom";
 
 // ---------------------------------------------------------------------------
 // normalisation (pure)

@@ -223,6 +223,8 @@ export function planReminders(s: ReminderState): ReminderPlan {
     const marks: KeyMark[] = [{ key: keys.connected("classroom"), kind: "connected" }];
     for (const a of overdue) marks.push({ key: keys.overdue(a), kind: "seed" });
     for (const a of open) for (const lead of crossedLeads(a, s)) marks.push({ key: keys.due(lead, a), kind: "seed" });
+    // Connecting after today's digest time: the summary stands in for it (no digest a minute later).
+    if (digestDue(s)) marks.push({ key: keys.digest(dayKey(s.now, s.tz)), kind: "seed" });
     const courses = new Set(s.assignments.filter((a) => a.status !== "done").map((a) => a.courseId)).size;
     const lines = [
       ...head("Google Classroom"),
