@@ -6,6 +6,7 @@ import { BellRing, ExternalLink, GraduationCap, LogIn, RefreshCw, Send, Triangle
 import {
   SCHOOL_GLOBAL_KIND,
   type SchoolAssignment,
+  type SchoolClassroomMode,
   type SchoolGradeClass,
   type SchoolGrades,
   type SchoolOverview,
@@ -129,6 +130,20 @@ export default function SchoolPage() {
     run("classroom", api.schoolClassroomDisconnect, applyStatus);
   };
 
+  const signinClassroomBrowser = () =>
+    run("classroom", api.schoolClassroomBrowserSignin, (r) => {
+      applyStatus(r.status);
+      setFlash({ tone: r.started ? "ok" : "warn", text: r.message });
+    });
+
+  const disconnectClassroomBrowser = () => {
+    if (!confirm("Stop reading Google Classroom through the browser? JARVIS forgets the synced assignments. Nothing changes in Classroom; the Google sign-in stays in JARVIS's own Chrome profile.")) return;
+    run("classroom", api.schoolClassroomBrowserDisconnect, applyStatus);
+  };
+
+  const setClassroomMode = (mode: SchoolClassroomMode) =>
+    run("classroom", () => api.schoolUpdateSettings({ classroom: { mode } }), applyStatus);
+
   const signinPowerschool = () =>
     run("powerschool", api.schoolPowerschoolSignin, (r) => {
       applyStatus(r.status);
@@ -156,6 +171,8 @@ export default function SchoolPage() {
   const canSync = classroom.state !== "needs_setup" || powerschool.state !== "needs_setup";
   const todoTotal = TODO_GROUPS.reduce((n, [k]) => n + todo[k].length, 0);
   const classroomOn = classroom.state !== "needs_setup";
+  const classroomBrowser = classroom.mode === "browser";
+  const classroomWaiting = classroomBrowser && !!classroom.signinInProgress;
 
   return (
     <div className="mx-auto max-w-5xl min-w-0">
@@ -195,30 +212,81 @@ export default function SchoolPage() {
         <SourceCard
           s={classroom}
           now={now}
-          accountLabel={classroom.account ? `Signed in as ${classroom.account}` : null}
-          hint={
-            classroom.state === "ready"
-              ? null
-              : "Connect from a browser on the Mac that runs JARVIS: Google hands the sign-in back to 127.0.0.1, which only that Mac can reach."
+          accountLabel={
+            classroom.account?.includes("@")
+              ? `Signed in as ${classroom.account}`
+              : classroomBrowser && classroom.state === "ready"
+                ? "Read through JARVIS's browser"
+                : null
           }
+          extra={
+            <ModeChoice
+              value={classroom.mode ?? "api"}
+              disabled={!!busy || classroomWaiting || classroom.syncing}
+              onChange={(m) => m !== classroom.mode && setClassroomMode(m)}
+            />
+          }
+          hint={
+            classroomBrowser
+              ? classroomWaiting
+                ? "A Chrome window is open on the Mac. Sign in there with your school Google account; this card updates when it is done."
+                : classroom.state === "ready"
+                  ? "Read-only: JARVIS reads your To-do lists about every 2 hours between 06:00 and 22:00."
+                  : "Opens a Chrome window on the Mac at classroom.google.com. You sign in through your school's own page; JARVIS never asks for or stores your password and only reads your To-do lists."
+              : classroom.state === "ready"
+                ? null
+                : "Connect from a browser on the Mac that runs JARVIS: Google hands the sign-in back to 127.0.0.1, which only that Mac can reach. If your school blocks third-party apps, use Browser sign-in instead."
+          }
+          hintLive={classroomWaiting}
           actions={
-            <>
-              {classroom.state === "needs_setup" && (
-                <Button variant="primary" onClick={connectClassroom} disabled={!!busy} icon={<LogIn {...ICON} />}>
-                  Connect Google Classroom
-                </Button>
-              )}
-              {(classroom.state === "needs_signin" || classroom.state === "error") && (
-                <Button variant={classroom.state === "needs_signin" ? "primary" : "secondary"} onClick={connectClassroom} disabled={!!busy} icon={<LogIn {...ICON} />}>
-                  Reconnect
-                </Button>
-              )}
-              {classroom.state !== "needs_setup" && (
-                <Button variant="ghost" size={classroom.state === "ready" ? "sm" : "md"} onClick={disconnectClassroom} disabled={!!busy}>
-                  Disconnect
-                </Button>
-              )}
-            </>
+            classroomBrowser ? (
+              <>
+                {(classroom.state === "needs_setup" || classroom.state === "needs_signin") && (
+                  <Button
+                    variant="primary"
+                    onClick={signinClassroomBrowser}
+                    disabled={!!busy || classroomWaiting}
+                    icon={classroomWaiting ? <Spinner label="Waiting for sign-in" /> : <LogIn {...ICON} />}
+                  >
+                    {classroom.state === "needs_signin" ? "Sign in again" : "Sign in with browser"}
+                  </Button>
+                )}
+                {(classroom.state === "ready" || classroom.state === "error") && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={signinClassroomBrowser}
+                    disabled={!!busy || classroomWaiting}
+                    icon={classroomWaiting ? <Spinner label="Waiting for sign-in" /> : undefined}
+                  >
+                    Sign in again
+                  </Button>
+                )}
+                {classroom.state !== "needs_setup" && classroom.state !== "unavailable" && (
+                  <Button variant="ghost" size="sm" onClick={disconnectClassroomBrowser} disabled={!!busy || classroomWaiting}>
+                    Disconnect
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                {classroom.state === "needs_setup" && (
+                  <Button variant="primary" onClick={connectClassroom} disabled={!!busy} icon={<LogIn {...ICON} />}>
+                    Connect Google Classroom
+                  </Button>
+                )}
+                {(classroom.state === "needs_signin" || classroom.state === "error") && (
+                  <Button variant={classroom.state === "needs_signin" ? "primary" : "secondary"} onClick={connectClassroom} disabled={!!busy} icon={<LogIn {...ICON} />}>
+                    Reconnect
+                  </Button>
+                )}
+                {classroom.state !== "needs_setup" && (
+                  <Button variant="ghost" size={classroom.state === "ready" ? "sm" : "md"} onClick={disconnectClassroom} disabled={!!busy}>
+                    Disconnect
+                  </Button>
+                )}
+              </>
+            )
           }
         />
         <SourceCard
@@ -371,11 +439,48 @@ function SectionHead({ id, title, count, tone, action }: { id: string; title: st
   );
 }
 
+/** How Classroom is read: the owner's To-do pages in JARVIS's browser, or the Classroom API. */
+function ModeChoice({ value, disabled, onChange }: { value: SchoolClassroomMode; disabled: boolean; onChange: (m: SchoolClassroomMode) => void }) {
+  const options: Array<[SchoolClassroomMode, string]> = [
+    ["browser", "Browser sign-in"],
+    ["api", "Classroom API"],
+  ];
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span id="classroom-mode-label" className="text-[12px] text-fg-3">
+        Read through
+      </span>
+      <div role="radiogroup" aria-labelledby="classroom-mode-label" className="flex gap-1.5">
+        {options.map(([m, label]) => {
+          const on = value === m;
+          return (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              disabled={disabled}
+              onClick={() => onChange(m)}
+              className={cn(
+                "label h-7 rounded-md border px-2.5 transition-state disabled:opacity-50",
+                on ? "border-fg bg-fg text-bg" : "border-rule-strong text-fg-2 hover:bg-bg-1 hover:text-fg",
+              )}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /** One connection: state, account, sync line, what is wrong and the exact steps left. */
 function SourceCard({
   s,
   now,
   accountLabel,
+  extra,
   hint,
   hintLive,
   actions,
@@ -383,6 +488,8 @@ function SourceCard({
   s: SchoolSourceStatus;
   now: number;
   accountLabel: string | null;
+  /** Extra controls under the header (the Classroom mode choice). */
+  extra?: ReactNode;
   hint: string | null;
   /** The hint describes something in progress (announce it). */
   hintLive?: boolean;
@@ -408,6 +515,8 @@ function SourceCard({
           {s.syncing ? "Syncing" : info.label}
         </Tag>
       </div>
+
+      {extra}
 
       {s.state !== "needs_setup" && (
         <p className="num text-[12px] text-fg-3">
@@ -879,8 +988,8 @@ function PowerschoolOptions({ status, onStatus }: { status: SchoolStatus; onStat
         onChange={(v) => update({ powerschool: { autoRenewSession: v } })}
       />
       <SwitchRow
-        label="Save portal HTML for debugging"
-        help="Keeps a copy of each fetched portal page so the grade parser can be tuned. Files stay on this Mac under the JARVIS data folder."
+        label="Save fetched pages for debugging"
+        help="Keeps a copy of each fetched PowerSchool page, and of the Classroom To-do pages in browser mode, so the parsers can be tuned. Files stay on this Mac under the JARVIS data folder (school-debug)."
         checked={ps.debugCapture}
         disabled={busy}
         onChange={(v) => update({ powerschool: { debugCapture: v } })}

@@ -17,8 +17,9 @@ export interface StatusInput {
 }
 
 /**
- * Classroom: done = turned in or returned; overdue = not done and past due;
- * todo = not done with a future (or no) due date.
+ * Classroom: done = turned in or returned; overdue = not done and past due, or
+ * on Classroom's own Missing list (browser mode); todo = not done with a
+ * future (or no) due date.
  * PowerSchool score rows are not to-dos: overdue = flagged missing; done =
  * scored, collected or exempt; todo = not graded yet.
  */
@@ -28,6 +29,7 @@ export function assignmentStatus(a: StatusInput, now: number): SchoolAssignmentS
     return a.scoreText || a.collected || a.exempt ? "done" : "todo";
   }
   if (a.submissionState && DONE_STATES.has(a.submissionState)) return "done";
+  if (a.missing) return "overdue";
   return a.dueAt !== null && a.dueAt < now ? "overdue" : "todo";
 }
 

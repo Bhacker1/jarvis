@@ -45,7 +45,9 @@ describe("school connector", () => {
 
   test("tool catalogue + risk levels", () => {
     const t = tools();
-    expect(Object.keys(t).sort()).toEqual(["school_assignments", "school_grades", "school_overview", "school_powerschool_signin", "school_sync"]);
+    expect(Object.keys(t).sort()).toEqual(["school_assignments", "school_classroom_signin", "school_grades", "school_overview", "school_powerschool_signin", "school_sync"]);
+    expect(t.school_classroom_signin!.risk).toBe("write");
+    expect(t.school_classroom_signin!.description).toContain("VISIBLE Chrome window");
     expect(t.school_overview!.risk).toBe("read");
     expect(t.school_assignments!.risk).toBe("read");
     expect(t.school_grades!.risk).toBe("read");
@@ -198,6 +200,18 @@ describe("school tools with data", () => {
     expect(refused.isError).toBe(true);
     expect(resultText(refused)).toContain("Google Chrome is not installed");
     expect(h.powerschool.signins).toBe(1);
+  });
+
+  test("school_classroom_signin: opens the Classroom browser sign-in and switches to browser mode", async () => {
+    const t = tools();
+    const started = await t.school_classroom_signin!.run(ctx, {});
+    expect(started.isError).toBeFalsy();
+    expect(resultText(started)).toContain("classroom.google.com");
+    expect(resultText(started)).toContain("JARVIS never sees your password");
+    await h.service.signinSettled();
+    expect(h.classroomWeb.signins).toBe(1);
+    expect(h.settings.get("school.classroom.mode")).toBe("browser");
+    expect(h.settings.get("school.classroom.browser.connected")).toBe(true);
   });
 
   test("selfTest reports the same picture", async () => {

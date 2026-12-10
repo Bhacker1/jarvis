@@ -71,6 +71,12 @@ export interface SchoolSyncData {
    * failed to load are simply not listed, and nothing of theirs is touched.
    */
   complete: { courseId: string; term?: string | null }[];
+  /**
+   * `courses` lists only what this read happened to see (Classroom browser
+   * mode after an incomplete read): known courses absent from it are kept,
+   * not marked as gone. Default false: an absent course was archived/dropped.
+   */
+  coursesPartial?: boolean;
   /** Human notes about partial results ("2 courses could not be read"). */
   warnings: string[];
 }
