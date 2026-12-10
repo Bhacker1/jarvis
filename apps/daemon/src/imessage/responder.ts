@@ -17,6 +17,16 @@ import type { Approval, ApprovalRequest, InboundMessage } from "@jarvis/core";
 import { handleKey, type IMessageRaw, type IMessageServicePref, type SendIMessageResult, type ThreadMessage } from "@jarvis/connectors";
 import { decide, type IMessageDecision } from "./policy";
 import { rateCounters } from "./ratelimit";
+import * as repo from "../db/repo";
+
+function noApprovalChats(): string[] {
+  try {
+    const v = repo.getSetting<unknown>("imessage.noApprovalChats", []);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 import type { IMessageSettings } from "./settings";
 import {
   addLog,
@@ -356,7 +366,10 @@ export class ProxyResponder {
     const settings = this.deps.settings();
     let d = job.d;
     const voice: IMessageVoice = contact?.voice ?? settings.defaultVoice;
-    if (d.action === "auto" && (draft.needsOwner || draft.parseFailed)) d = { action: "draft", reason: d.reason };
+    // Owner pre-approved chats (setting imessage.noApprovalChats: contact handleNorm / group key list):
+    // a model-flagged needsOwner still auto-sends; a crisis is handled by the prompt returning an empty reply.
+    const preApproved = !!contact && noApprovalChats().includes(contact.handleNorm);
+    if (d.action === "auto" && ((draft.needsOwner && !preApproved) || draft.parseFailed)) d = { action: "draft", reason: d.reason };
     const outBase = { direction: "out" as const, handle, chatGuid: raw.isGroup ? raw.chatGuid : raw.chatGuid || null, voice };
     if (!settings.enabled) {
       this.emit("cancelled", addLog({ ...outBase, text: draft.reply, status: "cancelled", reason: "disabled" }));
