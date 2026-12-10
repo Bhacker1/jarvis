@@ -97,6 +97,28 @@ function updateAssistant(
   return { ...st, items };
 }
 
+/**
+ * The chip a tool event belongs to: the one with its id anywhere in the current turn (the
+ * items after the latest user message), else, when `runningName` is given, the oldest
+ * running chip of that name. A turn can span several bubbles: an approval card or a
+ * debrief closes the bubble a tool started in, and its result can arrive after.
+ */
+function findChip(items: TranscriptItem[], toolUseId: string, runningName?: string): [number, number] | null {
+  let from = items.length;
+  while (from > 0 && items[from - 1].kind !== "user") from--;
+  let byName: [number, number] | null = null;
+  for (let i = from; i < items.length; i++) {
+    const it = items[i];
+    if (it.kind !== "assistant") continue;
+    for (let j = 0; j < it.tools.length; j++) {
+      const t = it.tools[j];
+      if (t.toolUseId === toolUseId) return [i, j];
+      if (!byName && runningName !== undefined && t.name === runningName && t.status === "running") byName = [i, j];
+    }
+  }
+  return byName;
+}
+
 /** Fold one event. `at` is the envelope timestamp; `seq` the envelope seq. */
 /** A text with all whitespace removed, for comparing what was streamed with the final text. */
 const squash = (t: string) => t.replace(/\s+/g, "");
@@ -158,38 +180,37 @@ export function reduceTurnEvent(
     }
 
     case "tool_use_start": {
+      if (findChip(st.items, ev.toolUseId)) return st; // a duplicate start, possibly in an earlier bubble
       const [s2, idx] = ensureInFlight(st, at);
-      return updateAssistant(s2, idx, (a) => {
-        if (a.tools.some((t) => t.toolUseId === ev.toolUseId)) return a;
-        return {
-          ...a,
-          breakNext: true,
-          tools: [...a.tools, { toolUseId: ev.toolUseId, name: ev.name, input: ev.input, status: "running", startedAt: at }],
-        };
-      });
+      return updateAssistant(s2, idx, (a) => ({
+        ...a,
+        breakNext: true,
+        tools: [...a.tools, { toolUseId: ev.toolUseId, name: ev.name, input: ev.input, status: "running", startedAt: at }],
+      }));
     }
 
     case "tool_result": {
-      const [s2, idx] = ensureInFlight(st, at);
-      return updateAssistant(s2, idx, (a) => {
-        const tools = a.tools.slice();
-        let ti = tools.findIndex((t) => t.toolUseId === ev.toolUseId);
-        // Tools executed inside the Claude CLI (subscription mode) report results under a
-        // daemon-side id, not the CLI's tool_use id: settle the oldest running chip by name.
-        if (ti === -1) ti = tools.findIndex((t) => t.name === ev.name && t.status === "running");
-        const patch: ToolChip = {
-          toolUseId: ti !== -1 ? tools[ti].toolUseId : ev.toolUseId,
-          name: ev.name,
-          status: ev.isError ? "error" : "ok",
-          summary: ev.summary,
-          durationMs: ev.durationMs,
-          startedAt: ti !== -1 ? tools[ti].startedAt : at - ev.durationMs,
-          input: ti !== -1 ? tools[ti].input : undefined,
-        };
-        if (ti !== -1) tools[ti] = patch;
-        else tools.push(patch);
-        return { ...a, tools };
+      const settled = (prev?: ToolChip): ToolChip => ({
+        toolUseId: prev?.toolUseId ?? ev.toolUseId,
+        name: ev.name,
+        status: ev.isError ? "error" : "ok",
+        summary: ev.summary,
+        durationMs: ev.durationMs,
+        startedAt: prev?.startedAt ?? at - ev.durationMs,
+        input: prev?.input,
       });
+      // The chip may sit in an earlier bubble of this turn (an approval card closed the one
+      // it started in): settle it there. Searching only the in-flight bubble left it running
+      // forever and added a second, settled copy. Tools executed inside the Claude CLI
+      // (subscription mode) report results under a daemon-side id, not the CLI's tool_use
+      // id: those settle the oldest running chip by name.
+      const found = findChip(st.items, ev.toolUseId, ev.name);
+      if (found) {
+        const [i, j] = found;
+        return updateAssistant(st, i, (a) => ({ ...a, tools: a.tools.map((t, k) => (k === j ? settled(t) : t)) }));
+      }
+      const [s2, idx] = ensureInFlight(st, at);
+      return updateAssistant(s2, idx, (a) => ({ ...a, tools: [...a.tools, settled()] }));
     }
 
     case "approval_required": {
