@@ -79,6 +79,10 @@ export interface ToolContext {
    *  Kokoro voice as `speak`, encoded by ffmpeg to ogg/opus). Nothing is played locally. Absent on
    *  hosts without text-to-speech — channels must fall back to text only. */
   synthesize?(text: string, opts?: { voice?: string; speed?: number }): Promise<{ audio: Uint8Array; mediaType: string; durationSec: number }>;
+  /** Render speech as one or more voice notes, yielded in order as each becomes ready (daemon: a short
+   *  lead note first, the rest synthesizing while it uploads; `chunking: "single"` forces one note).
+   *  Absent → channels use `synthesize`. */
+  synthesizeVoiceNotes?(text: string, opts?: { voice?: string; speed?: number; chunking?: "auto" | "single" }): AsyncIterable<{ audio: Uint8Array; mediaType: string; durationSec: number; index: number; last: boolean }>;
 }
 
 export interface Tool<I = any> {
@@ -266,6 +270,9 @@ export interface OutboundMessage {
   voice?: boolean;
   /** More of this reply follows (a spoken acknowledgement ahead of the real answer): channels keep any in-progress indicator up. */
   interim?: boolean;
+  /** Host-side observer of voice-note delivery (latency instrumentation): called best-effort when a note
+   *  is ready ("synthesized") and when the channel's API accepted it ("uploaded"). Never serialised. */
+  onVoiceProgress?: (e: { stage: "synthesized" | "uploaded"; index: number; last: boolean; at: number }) => void;
 }
 
 export interface ChannelCapabilities {

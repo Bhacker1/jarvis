@@ -16,7 +16,7 @@ export function createChannels(): Channel[] {
 export * from "./pairing";
 export { TelegramChannel, normalizeTelegramMessage, telegramSenderName, telegramVoiceReplyMode, wantsTelegramVoice, isSpokenInbound, TELEGRAM_VOICE_REPLIES_KEY } from "./telegram";
 export type { TelegramMessageLike, TelegramVoiceReplies } from "./telegram";
-export { TELEGRAM_VOICE_ONLY_KEY, telegramVoiceOnly } from "./telegram";
+export { TELEGRAM_VOICE_ONLY_KEY, telegramVoiceOnly, TELEGRAM_VOICE_CHUNKING_KEY, telegramVoiceChunking } from "./telegram";
 export { DiscordChannel, normalizeDiscordMessage, discordSenderId } from "./discord";
 export type { DiscordMessageLike } from "./discord";
 export { SlackChannel, normalizeSlackEvent, parseSlackThreadKey, slackChannelRequirements } from "./slack";
