@@ -480,6 +480,8 @@ export interface PlaceCallOptions {
   /** Who asked: "ui" | "test" | "agent" | "pulse" | "channel" | "api" … (owner-initiated "ui"/"test" skip the enabled + quiet-hours gates). */
   source?: string;
   backend?: CallBackend;
+  /** Why this call must break through a no-call window (calls.holdWindows). Honoured only with urgency "high"; logged. */
+  breakThrough?: string;
 }
 
 /** `note` is set when the call went out another way than asked (Bland → PWA fallback). */
@@ -542,7 +544,10 @@ export async function placeCall(opts: PlaceCallOptions): Promise<PlaceCallResult
   if (!ownerInitiated) {
     // calls.holdWindows: the owner's hard no-call windows (e.g. school hours). Every urgency is held; the message goes out as a notification instead.
     const hold = activeHoldWindow(new Date(deps.now()), repo.getSetting<unknown>("calls.holdWindows", []));
-    if (hold) {
+    const breakThrough = String(opts.breakThrough ?? "").trim();
+    if (hold && urgency === "high" && breakThrough.length >= 10) {
+      hostLog(SCOPE, "info", "call breaks through a no-call window", { source, window: `${hold.start}-${hold.end}`, reason: breakThrough.slice(0, 300) });
+    } else if (hold) {
       hostLog(SCOPE, "info", "call held: inside a no-call window", { source, urgency, window: `${hold.start}-${hold.end}` });
       try {
         deps.emitEvent({

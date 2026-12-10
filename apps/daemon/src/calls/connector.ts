@@ -56,17 +56,18 @@ export function callsReadiness(): ConnectorStatus {
 const callUserTool: Tool = defineTool({
   name: "call_user",
   description:
-    "Ring the user. When the Bland backend is active this calls their real mobile phone through Bland.ai: a voice agent speaks `message` as JARVIS and can answer brief follow-ups from the message only. Otherwise it rings the installed PWA and speaks `message` when they answer; with interactive=true they can talk back and you continue the conversation by voice. Phone calls cost money and are rate-limited: use only for things that genuinely need the user's attention now — otherwise notify. Respects quiet hours unless urgency is high and calls.allowDuringQuiet is on. Returns {callId, status, backend, note?} (note = the call went out another way, e.g. a PWA fallback) or an error explaining why the call was not placed; use get_call with the callId to read the outcome.",
+    "Ring the user. When the Bland backend is active this calls their real mobile phone through Bland.ai: a voice agent speaks `message` as JARVIS and can answer brief follow-ups from the message only. Otherwise it rings the installed PWA and speaks `message` when they answer; with interactive=true they can talk back and you continue the conversation by voice. Phone calls cost money and are rate-limited: use only for things that genuinely need the user's attention now — otherwise notify. Respects quiet hours unless urgency is high and calls.allowDuringQuiet is on. During the user's no-call hours (calls.holdWindows) the call is held and sent as a notification unless urgency is high and breakThrough gives a genuine reason. Returns {callId, status, backend, note?} (note = the call went out another way, e.g. a PWA fallback) or an error explaining why the call was not placed; use get_call with the callId to read the outcome.",
   inputSchema: z.object({
     message: z.string().min(1).max(2000).describe("What JARVIS says when the call is answered — one or two spoken sentences, complete enough to answer follow-ups from."),
     urgency: z.enum(["low", "normal", "high"]).optional().describe("high may ring during quiet hours when allowed."),
     interactive: z.boolean().optional().describe("Let the user talk back after the opening line (default true)."),
+    breakThrough: z.string().max(500).optional().describe("Only to ring during the user's no-call hours (weekday school hours): a one-line reason why this cannot wait. Requires urgency high. The bar: more important than interrupting a class — time-critical within about the next hour or two (e.g. a college deadline due within the hour), real consequences if missed, AND the user has not responded to notifications or texts about it. Routine news, reminders, social messages and anything that can wait until 2pm never qualify; notify instead."),
   }),
   risk: "send",
   async run(ctx, input) {
     const { placeCall } = await import("./index");
     const source = ctx.actor.kind === "pulse" ? "pulse" : ctx.actor.kind === "protocol" ? "protocol" : "agent";
-    const r = await placeCall({ message: input.message, urgency: input.urgency, interactive: input.interactive, source });
+    const r = await placeCall({ message: input.message, urgency: input.urgency, interactive: input.interactive, source, breakThrough: input.breakThrough });
     if (!r.ok) return errorResult(`Call not placed: ${r.reason}.`, r.reason);
     if (r.note) return jsonResult({ callId: r.call.id, status: r.call.status, backend: r.call.backend, note: r.note }, `Calling the user… (${r.note})`);
     return jsonResult({ callId: r.call.id, status: r.call.status, backend: r.call.backend }, "Calling the user… (use get_call with the callId to read the outcome)");

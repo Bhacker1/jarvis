@@ -514,6 +514,13 @@ describe("no-call hold windows (calls.holdWindows)", () => {
       expect(r.ok).toBe(false);
       expect(notes.length).toBe(1);
       expect(notes[0]).toContain("Server is down");
+      // a break-through reason without high urgency is still held
+      const r2 = await calls.placeCall({ message: "Deadline", urgency: "normal", source: "agent", breakThrough: "college prescreen due in 40 min, no reply to 3 texts" });
+      expect(r2.ok).toBe(false);
+      // high urgency + a real reason rings
+      const r3 = await calls.placeCall({ message: "Deadline", urgency: "high", source: "agent", breakThrough: "college prescreen due in 40 min, no reply to 3 texts" });
+      expect(r3.ok).toBe(true);
+      if (r3.ok) { calls.hangupCall(r3.call.id); mk2.deleteCall(r3.call.id); }
     } finally {
       repo.setSetting("calls.holdWindows", []);
     }
