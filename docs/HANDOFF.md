@@ -11,6 +11,11 @@ Read first: `docs/MK2-SPEC.md` (design), `docs/MK2-API.md` (REST/WS contract), `
 - Provider: Anthropic API (key stored encrypted at runtime) or the owner's Claude Code subscription via
   `claude -p` + the stdio MCP bridge (`apps/daemon/src/mcp-bridge.ts`); automatic fallback when the key is out of
   credits. The owner currently prefers the subscription (settings `provider.preferred = claude-cli`).
+- School module (added 2026-12-10, `docs/SCHOOL.md`): Google Classroom (second "school" Google OAuth slot,
+  read-only REST) + PowerSchool (parsed from the owner's signed-in session in the daemon's Chrome profile, no
+  password stored), a plain-code poller and reminder engine (`apps/daemon/src/school/`), `/api/school/*`, the
+  `school` connector, the School page. Covered by tests on fakes and fixtures only; not yet run against the
+  owner's real accounts.
 - API auth: `/api/*` and `/ws` require same-origin + the `jarvis_ui` cookie (set when the daemon serves UI HTML)
   or `X-Jarvis-Internal`. For curl: `curl -c jar http://127.0.0.1:4321/` then `-b jar`.
 - Safety invariants (do not weaken): shell allowlist applies only to `run_command` and rejects any
@@ -27,7 +32,8 @@ JARVIS_DATA_DIR=/tmp/j bun run apps/daemon/src/index.ts`) and curl its routes. C
 
 ## What only the owner's Mac can verify
 Apple-app connectors, iMessage/notify channels, Kokoro playback via afplay, the Claude Code subscription
-provider (needs the owner's `claude` login), Electron shell, Tailscale.
+provider (needs the owner's `claude` login), Electron shell, Tailscale. School: live Classroom calls, the
+district's real PowerSchool markup and session lifetime, the sign-in window, Telegram delivery.
 
 ## Conventions
 pnpm workspace, Bun 1.3, TypeScript strict, zod (tools use `zod/v4`), Hono, bun:sqlite + Drizzle with raw DDL in
