@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 import type {
   Job,
   JobEvent,
@@ -152,6 +152,29 @@ export function listQueuedJobs(limit: number): Job[] {
   return rows as unknown as Job[];
 }
 
+/** Queued + running jobs, oldest first (the order the queue picks them). */
+export function listActiveJobs(): Job[] {
+  const rows = db
+    .select()
+    .from(jobs)
+    .where(inArray(jobs.status, ["queued", "running"]))
+    .orderBy(jobs.createdAt)
+    .all();
+  return rows.map((r) => toJob(r));
+}
+
+/** The newest succeeded jobs (by finishedAt); the progress estimator's prior is built from their run times. */
+export function listRecentSucceededJobs(limit = 50): Job[] {
+  const rows = db
+    .select()
+    .from(jobs)
+    .where(and(eq(jobs.status, "succeeded"), isNotNull(jobs.finishedAt)))
+    .orderBy(desc(jobs.finishedAt))
+    .limit(limit)
+    .all();
+  return rows.map((r) => toJob(r));
+}
+
 export function countJobs(status?: string): number {
   const q = db.select({ c: sql<number>`count(*)` }).from(jobs);
   const row = status ? q.where(eq(jobs.status, status)).get() : q.get();
@@ -191,6 +214,24 @@ export function listJobEvents(jobId: string, after = 0): JobEvent[] {
     .from(jobEvents)
     .where(and(eq(jobEvents.jobId, jobId), gt(jobEvents.seq, after)))
     .orderBy(jobEvents.seq)
+    .all();
+  return rows.map((r) => ({
+    seq: r.seq,
+    jobId: r.jobId,
+    type: r.type as JobEvent["type"],
+    payload: r.payload,
+    at: r.createdAt,
+  }));
+}
+
+/** The last `n` events of a job, newest first. */
+export function lastJobEvents(jobId: string, n = 8): JobEvent[] {
+  const rows = db
+    .select()
+    .from(jobEvents)
+    .where(eq(jobEvents.jobId, jobId))
+    .orderBy(desc(jobEvents.seq))
+    .limit(n)
     .all();
   return rows.map((r) => ({
     seq: r.seq,

@@ -5,6 +5,7 @@ import { hub } from "../server/ws";
 import { sendPushToAll } from "../push";
 import { now } from "../util/ids";
 import { log, warn } from "../util/log";
+import { ingestJobEvent } from "./progress-tracker";
 import { createWorktree, captureDiff, currentBranch } from "./worktree";
 
 /** Follow-up text queued for a job's next (resume) turn. */
@@ -77,6 +78,7 @@ export async function runJobTurn(jobId: string, signal: AbortSignal) {
     const ev: JobEvent = { seq, jobId, type, payload, at: now() };
     repo.insertJobEvent(ev);
     hub.jobEvent(ev);
+    ingestJobEvent(ev);
   };
   const setStatus = (status: JobStatus, patch: Partial<Job> = {}) => {
     repo.updateJob(jobId, { status, ...(patch as Record<string, unknown>) });
@@ -185,7 +187,7 @@ export async function runJobTurn(jobId: string, signal: AbortSignal) {
             .join("");
           for (const b of content) {
             if (b.type === "tool_use") {
-              emit("tool_use", { id: b.id, name: b.name, input: b.input });
+              emit("tool_use", { id: b.id, name: b.name, input: b.input, parentToolUseId: msg.parent_tool_use_id ?? null });
             }
           }
           if (text.trim()) emit("assistant", { text });

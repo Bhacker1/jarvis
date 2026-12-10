@@ -12,7 +12,7 @@ export const ClientMessage = z.discriminatedUnion("type", [
 export type ClientMessage = z.infer<typeof ClientMessage>;
 
 export const GlobalEvent = z.object({
-  kind: z.string(), // e.g. "job_created" | "job_status" | "memory_warning"
+  kind: z.string(), // e.g. "job_created" | "job_status" | "job_progress" | "memory_warning"
   data: z.any(),
   at: z.number(),
 });

@@ -5,7 +5,9 @@ import { useRouter } from "next/navigation";
 import { RefreshCw, Rocket } from "lucide-react";
 import { MODEL_CATALOG, type Job, type Project } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useGlobal } from "@/lib/ws";
+import { useGlobalEvents } from "@/lib/ws";
+import { applyProgress } from "@/lib/job-progress";
+import { JobProgress } from "@/components/JobProgress";
 import { PageTitle, StatusPill, Empty } from "@/components/ui";
 import { Button, Field, Input, Textarea, Select, Label, Tag, Spinner, cn } from "@/components/primitives";
 import { timeAgo } from "@/lib/format";
@@ -34,7 +36,24 @@ export default function CodePage() {
   }, []);
 
   useEffect(() => refresh(), [refresh]);
-  useGlobal(() => api.jobs().then(setJobs).catch(() => {}));
+  // Progress ticks (~5 s) patch the list in place; only lifecycle events refetch it
+  // (every job carries its full prompt, so refetching on each tick would be wasteful).
+  useGlobalEvents(["job_created", "job_status", "job_progress"], (e) => {
+    if (e.kind === "job_progress") {
+      const items = e.data?.items;
+      setJobs((prev) => {
+        let changed = false;
+        const next = prev.map((j) => {
+          const p = applyProgress(j, items);
+          if (p !== j) changed = true;
+          return p;
+        });
+        return changed ? next : prev;
+      });
+      return;
+    }
+    api.jobs().then(setJobs).catch(() => {});
+  });
 
   // Seed the form from the saved defaults (Settings).
   useEffect(() => {
@@ -205,8 +224,12 @@ export default function CodePage() {
                         <span className="mono text-[11px] text-fg-3">{timeAgo(j.createdAt)}</span>
                         {j.review && <Tag tone={j.review === "approved" ? "default" : "muted"}>REVIEW:{j.review}</Tag>}
                       </div>
+                      <JobProgress job={j} />
                     </div>
-                    <StatusPill status={j.status} />
+                    {/* Fixed-width slot so progress bars end at the same x whatever the pill says. */}
+                    <div className="flex min-w-[5rem] shrink-0 justify-end">
+                      <StatusPill status={j.status} />
+                    </div>
                   </Link>
                 </li>
               ))}
