@@ -259,4 +259,24 @@ describe("transcript reducer: multi-step turns and dropped connections", () => {
     expect(next.items.filter((it) => it.kind === "assistant")).toHaveLength(1);
     expect(next.items.at(-1)).toMatchObject({ kind: "assistant", text: "Working through it. Finished.", cutOff: false });
   });
+
+  test("a tool result settles its chip after an approval card closed the chip's bubble", () => {
+    const st = fold([
+      ["user_message", { text: "email Sam" }],
+      ["turn_start"],
+      ["text_delta", { text: "Loading the mail tools." }],
+      ["tool_use_start", { toolUseId: "ts1", name: "ToolSearch", input: { query: "gmail" } }],
+      ["tool_use_start", { toolUseId: "gm1", name: "gmail_send", input: {} }],
+      ["approval_required", { approval }],
+      ["tool_result", { toolUseId: "ts1", name: "ToolSearch", isError: false, summary: "2 tools", durationMs: 3 }],
+      ["tool_use_start", { toolUseId: "ts1", name: "ToolSearch", input: { query: "gmail" } }], // a late duplicate start
+    ]);
+    const chips = st.items.flatMap((it) => (it.kind === "assistant" ? it.tools : []));
+    expect(chips.map((c) => [c.toolUseId, c.status])).toEqual([
+      ["ts1", "ok"],
+      ["gm1", "running"],
+    ]);
+    expect(chips[0]).toMatchObject({ summary: "2 tools", durationMs: 3, input: { query: "gmail" } });
+    expect(st.items.filter((it) => it.kind === "assistant")).toHaveLength(1); // no empty bubble for the result
+  });
 });

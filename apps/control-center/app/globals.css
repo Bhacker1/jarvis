@@ -452,6 +452,85 @@ body::before {
   }
 }
 
+/* --------------------------------------------------------------------------
+   Tool chips in the chat. A turn's chips arrive as one wave (the page staggers
+   each chip's delay), a running chip carries a slow muted sheen, and settling
+   cross-fades the tone while the spinner gives way to the result icon. Motion is
+   transform/opacity only; the chip's colours are its existing tone classes.
+   -------------------------------------------------------------------------- */
+@keyframes chipIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+}
+@keyframes chipIconIn {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
+@keyframes chipIconOut {
+  to {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+@keyframes chipFade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes chipFadeOut {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes chipShake {
+  25% {
+    transform: translateX(-2px);
+  }
+  50% {
+    transform: translateX(2px);
+  }
+  75% {
+    transform: translateX(-1px);
+  }
+}
+.tool-chip {
+  position: relative;
+  overflow: hidden;
+  transition-property: color, background-color, border-color;
+  transition-duration: 200ms;
+  transition-timing-function: var(--ease);
+}
+/* Resting position is off the chip (clipped), like the progress sheen. */
+.tool-chip[data-status="running"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 15%, var(--bg-1) 50%, transparent 85%);
+  transform: translateX(-100%);
+  animation: progressSheen 3.2s ease-in-out infinite;
+}
+/* `backwards` holds the first frame through the stagger delay, then lets go. */
+.chip-enter {
+  animation: chipIn 220ms var(--ease) backwards;
+}
+.chip-icon-out {
+  animation: chipIconOut 180ms var(--ease) forwards;
+}
+.chip-icon-in {
+  animation: chipIconIn 220ms var(--ease) 60ms backwards;
+}
+.chip-fade-in {
+  animation: chipFade 220ms var(--ease) 80ms backwards;
+}
+.chip-shake {
+  animation: chipShake 300ms ease-out 80ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur: 0ms;
@@ -466,6 +545,23 @@ body::before {
   }
   .progress-fill[data-live]::after {
     display: none;
+  }
+  /* Tool chips keep their fades, opacity only (more specific than the rule above). */
+  .chip-enter,
+  .chip-icon-in,
+  .chip-fade-in {
+    animation-name: chipFade !important;
+    animation-duration: 200ms !important;
+  }
+  .chip-icon-out {
+    animation-name: chipFadeOut !important;
+    animation-duration: 160ms !important;
+  }
+  .chip-shake {
+    animation: none !important;
+  }
+  .tool-chip::after {
+    display: none !important;
   }
 }
 

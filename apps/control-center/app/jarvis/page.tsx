@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowUp,
@@ -116,6 +116,11 @@ export default function JarvisPage() {
   // export's hydration consistent.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
+  // Tools that started before this page (or this conversation) was opened are history:
+  // their chips render settled; only later ones animate in.
+  useEffect(() => {
+    chipsLiveSince = Date.now();
+  }, [activeId]);
   const recognizerRef = useRef<Recognizer | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -1134,13 +1139,7 @@ function AssistantBubble({ item }: { item: Extract<TranscriptItem, { kind: "assi
   return (
     <div className="flex justify-start">
       <div className="w-full">
-        {item.tools.length > 0 && (
-          <div className="mb-2.5 flex flex-wrap gap-1.5">
-            {item.tools.map((t) => (
-              <ToolChipView key={t.toolUseId} chip={t} />
-            ))}
-          </div>
-        )}
+        {item.tools.length > 0 && <ToolChipRow tools={item.tools} />}
         {item.thinking && !item.text && item.streaming && (
           <div className="mb-1.5 flex items-center gap-2.5 text-[13px] text-fg-3">
             <Orb phase="thinking" size={14} /> Thinking…
@@ -1172,26 +1171,133 @@ function AssistantBubble({ item }: { item: Extract<TranscriptItem, { kind: "assi
   );
 }
 
+/** Chips of tools started from this moment on animate in; set when a conversation is opened. */
+let chipsLiveSince = Number.POSITIVE_INFINITY;
+/** First-mount entrance delays by chip id (StrictMode runs a state initializer twice). */
+const chipEntrances = new Map<string, { delay: number; at: number }>();
+let chipWaveAt = 0;
+const CHIP_STAGGER_MS = 40;
+const CHIP_MAX_DELAY_MS = 280;
+const CHIP_FLIP: KeyframeAnimationOptions = { duration: 240, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+
+/**
+ * Entrance delay for a chip's first mount, or null when it renders without one: history,
+ * or a later remount. Chips arriving together take consecutive 40ms slots, so a batch
+ * reads as one wave rather than separate pops.
+ */
+function chipEntranceDelay(chip: ToolChip): number | null {
+  if (chip.startedAt < chipsLiveSince) return null;
+  const now = Date.now();
+  const seen = chipEntrances.get(chip.toolUseId);
+  if (seen) return now - seen.at < 1000 ? seen.delay : null;
+  chipWaveAt = Math.min(Math.max(now, chipWaveAt + CHIP_STAGGER_MS), now + CHIP_MAX_DELAY_MS);
+  const delay = chipWaveAt - now;
+  chipEntrances.set(chip.toolUseId, { delay, at: now });
+  return delay;
+}
+
+/**
+ * A turn's chips. When one arrives or changes width, the others glide to their new place
+ * (FLIP on the wrapper: transform only) instead of jumping. Memoised on `tools`, which keeps
+ * its identity across text deltas, so streaming text does not re-measure the row.
+ */
+const ToolChipRow = memo(function ToolChipRow({ tools }: { tools: ToolChip[] }) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const placed = useRef(new Map<string, { x: number; y: number }>());
+  const measure = useCallback((animate: boolean) => {
+    const row = rowRef.current;
+    if (!row) return;
+    const flip = animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const next = new Map<string, { x: number; y: number }>();
+    for (const el of Array.from(row.children) as HTMLElement[]) {
+      const id = el.dataset.chip;
+      if (!id) continue;
+      const at = { x: el.offsetLeft, y: el.offsetTop };
+      next.set(id, at);
+      const was = placed.current.get(id);
+      if (flip && was && (was.x !== at.x || was.y !== at.y)) {
+        el.animate([{ transform: `translate(${was.x - at.x}px, ${was.y - at.y}px)` }, { transform: "none" }], CHIP_FLIP);
+      }
+    }
+    placed.current = next;
+  }, []);
+  useLayoutEffect(() => measure(true));
+  // A resize (the window, a chip opened) moves chips with no chip arriving: re-baseline only.
+  useEffect(() => {
+    const row = rowRef.current;
+    if (!row || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measure(false));
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [measure]);
+  return (
+    <div ref={rowRef} className="relative mb-2.5 flex flex-wrap gap-1.5">
+      {tools.map((t) => (
+        <ToolChipView key={t.toolUseId} chip={t} />
+      ))}
+    </div>
+  );
+});
+
 function ToolChipView({ chip }: { chip: ToolChip }) {
   const [open, setOpen] = useState(false);
-  const tone =
-    chip.status === "running"
-      ? "border-signal/35 bg-signal/10 text-signal"
-      : chip.status === "error"
-        ? "border-danger/35 bg-danger/10 text-danger"
-        : "border-rule bg-bg-1 text-fg-2";
+  const [enterDelay] = useState(() => chipEntranceDelay(chip));
+  // running → ok/error while mounted: the spinner shrinks out as the result draws in. A
+  // chip that mounts settled, or settles while history replays (its result predates the
+  // page), shows its result without motion.
+  const [prevStatus, setPrevStatus] = useState(chip.status);
+  const [morph, setMorph] = useState<"none" | "settling" | "settled">("none");
+  if (prevStatus !== chip.status) {
+    setPrevStatus(chip.status);
+    if (prevStatus === "running" && chip.startedAt + (chip.durationMs ?? 0) >= chipsLiveSince) setMorph("settling");
+  }
+  useEffect(() => {
+    if (morph !== "settling") return;
+    const t = setTimeout(() => setMorph("settled"), 200);
+    return () => clearTimeout(t);
+  }, [morph]);
+  const running = chip.status === "running";
+  const morphed = morph !== "none";
+  const tone = running
+    ? "border-signal/35 bg-signal/10 text-signal"
+    : chip.status === "error"
+      ? "border-danger/35 bg-danger/10 text-danger"
+      : "border-rule bg-bg-1 text-fg-2";
+  const stack = "col-start-1 row-start-1";
   return (
-    <div className="max-w-full">
-      <button
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className={cn("mono inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-state hover:border-rule-strong", tone)}
-        title={chip.summary ?? chip.name}
+    <div data-chip={chip.toolUseId} className="max-w-full">
+      <div
+        className={cn(enterDelay != null && "chip-enter")}
+        style={enterDelay ? { animationDelay: `${enterDelay}ms` } : undefined}
       >
-        {chip.status === "running" ? <Spinner className="h-3 w-3" /> : chip.status === "ok" ? <Check size={13} strokeWidth={2.25} className="text-ok" /> : <AlertTriangle size={13} strokeWidth={2} />}
-        <span className="mono truncate">{chip.name}</span>
-        {chip.durationMs != null && <span className="opacity-60">{fmtMs(chip.durationMs)}</span>}
-      </button>
+        <button
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          data-status={chip.status}
+          className={cn(
+            "tool-chip mono inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-[11px] hover:border-rule-strong",
+            tone,
+            morphed && chip.status === "error" && "chip-shake",
+          )}
+          title={chip.summary ?? chip.name}
+        >
+          <span className="grid h-[13px] w-[13px] shrink-0 place-items-center">
+            {(running || morph === "settling") && (
+              <span className={cn(stack, "flex", !running && "chip-icon-out")}>
+                <Spinner className="h-3 w-3" />
+              </span>
+            )}
+            {!running &&
+              (chip.status === "ok" ? (
+                <Check size={13} strokeWidth={2.25} className={cn(stack, "text-ok", morphed && "chip-icon-in")} />
+              ) : (
+                <AlertTriangle size={13} strokeWidth={2} className={cn(stack, morphed && "chip-icon-in")} />
+              ))}
+          </span>
+          <span className="mono truncate">{chip.name}</span>
+          {chip.durationMs != null && <span className={cn("opacity-60", morphed && "chip-fade-in")}>{fmtMs(chip.durationMs)}</span>}
+        </button>
+      </div>
       <>
         {open && (
           <div
