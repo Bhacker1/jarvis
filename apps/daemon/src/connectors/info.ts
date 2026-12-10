@@ -39,7 +39,7 @@ export const CATEGORY_LABELS: Record<ConnectorCategory, string> = {
 export const CATEGORY_ORDER: ConnectorCategory[] = ["meta", "google", "comms", "productivity", "dev", "system", "apple", "web", "data", "business", "health", "home", "media"];
 
 /** Mark I host connectors + anything under apps/daemon (memory, pulse, protocols). */
-export const HOST_CONNECTOR_IDS = new Set(["tasks", "crm", "claude_code", "google", "apple_health", "connectors_meta", "mcp_meta", "memory", "pulse", "protocols", "channels", "scheduler", "briefing"]);
+export const HOST_CONNECTOR_IDS = new Set(["tasks", "crm", "claude_code", "google", "apple_health", "school", "connectors_meta", "mcp_meta", "memory", "pulse", "protocols", "channels", "scheduler", "briefing"]);
 
 function hasValue(v: unknown): boolean {
   if (v === null || v === undefined) return false;

@@ -438,6 +438,11 @@ export function latestGrades(source: SchoolSource): GradeRow[] {
     .map(toGrade);
 }
 
+/** Every stored grade row of a source, oldest first (the grades view keeps the newest per term, in first-seen order). */
+export function gradeHistory(source: SchoolSource): GradeRow[] {
+  return sqlite.query<RawGradeRow, [string]>("SELECT * FROM school_grades WHERE source = ? ORDER BY id").all(source).map(toGrade);
+}
+
 /** Grade changes observed after `since` (exclusive), oldest first. */
 export function gradeChangesSince(source: SchoolSource, since: number): GradeRow[] {
   return sqlite

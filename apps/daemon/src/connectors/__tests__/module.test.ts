@@ -43,7 +43,7 @@ describe("boot", () => {
   test("registries hold package + host connectors and every tool (hidden included)", () => {
     const reg = connectors.getConnectorRegistry();
     const ids = reg.list().map((c) => c.id);
-    for (const id of ["fake", "fake2", "tasks", "crm", "claude_code", "google", "apple_health", "connectors_meta", "mcp_meta"]) expect(ids).toContain(id);
+    for (const id of ["fake", "fake2", "tasks", "crm", "claude_code", "google", "apple_health", "school", "connectors_meta", "mcp_meta"]) expect(ids).toContain(id);
     const tools = connectors.getToolRegistry();
     expect(tools.has("fake_read")).toBe(true);
     expect(tools.has("fake_hidden")).toBe(true);
@@ -174,8 +174,8 @@ describe("connector info + setup", () => {
 
     const cats = await json<any[]>(await app.request("/api/connectors/categories"));
     const prod = cats.find((c) => c.id === "productivity");
-    expect(prod.count).toBe(2); // fake + tasks
-    expect(prod.ready).toBe(1); // tasks (fake cleared above)
+    expect(prod.count).toBe(3); // fake + tasks + school
+    expect(prod.ready).toBe(1); // tasks (fake cleared above; school needs setup until a source is connected)
     const web = cats.find((c) => c.id === "web");
     expect(web).toEqual({ id: "web", label: "Web", count: 1, ready: 0 });
     const total = cats.reduce((a, c) => a + c.count, 0);

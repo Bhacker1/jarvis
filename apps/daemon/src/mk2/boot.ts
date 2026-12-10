@@ -15,6 +15,7 @@ import { startProtocols, stopProtocols } from "../protocols";
 import { startPulse, stopPulse } from "../pulse";
 import { startVoice, stopVoice } from "../voice";
 import { startPresence, stopPresence } from "../presence";
+import { startSchool, stopSchool } from "../school";
 
 const ORDER: [string, () => Promise<void>, () => Promise<void>][] = [
   ["connectors", startConnectors, stopConnectors], // registry + host connectors + MCP
@@ -27,6 +28,7 @@ const ORDER: [string, () => Promise<void>, () => Promise<void>][] = [
   ["nodes", startNodes, stopNodes], // hub ⇄ Mac node registry (/node/ws); node connectors/channels register at runtime
   ["calls", startCalls, stopCalls], // PWA "JARVIS is calling" (needs channels + push)
   ["protocols", startProtocols, stopProtocols],
+  ["school", startSchool, stopSchool], // Classroom + PowerSchool poller and reminders, plain code (needs channels)
   ["pulse", startPulse, stopPulse], // last: needs everything above
 ];
 
