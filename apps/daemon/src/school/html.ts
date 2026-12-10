@@ -60,8 +60,13 @@ function tagEnd(html: string, from: number): number {
     const ch = html[i]!;
     if (quote) {
       if (ch === quote) quote = "";
-    } else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === ">") return i;
+    } else if (ch === '"' || ch === "'") {
+      // Like a browser: a quote only opens an attribute value right after "=".
+      // Stray quotes (PowerSchool emits `crossorigin="anonymous" "=""`) are literal.
+      let j = i - 1;
+      while (j >= from && /\s/.test(html[j]!)) j--;
+      if (j >= from && html[j] === "=") quote = ch;
+    } else if (ch === ">") return i;
   }
   return -1;
 }

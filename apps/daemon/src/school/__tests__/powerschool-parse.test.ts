@@ -281,3 +281,21 @@ describe("normalizePowerSchool", () => {
     expect(powerschoolAssignmentId("c", "Q2", { dueDate: "2026-12-04", category: "Quizzes", name: "Quiz" }, 0)).not.toBe(powerschoolAssignmentId("c", "Q3", { dueDate: "2026-12-04", category: "Quizzes", name: "Quiz" }, 0));
   });
 });
+
+describe("real-portal quirks (Old Saybrook, Dec 2026)", () => {
+  test("a stray quoted attribute on a script tag does not swallow the page", () => {
+    const html = `<script src="/a.js" type="module" crossorigin="anonymous" "=""></script>
+<table class="linkDescList grid"><tbody>
+<tr><th>Exp</th><th>Course</th><th>Q2</th></tr>
+<tr><td>1(P)</td><td>Psychology&nbsp;<br><a href="mailto:x@y.org">Email Roarick, Megan</a></td>
+<td><a href="scores.html?frn=1&amp;begdate=10/29/2026&amp;enddate=01/13/2027&amp;fg=Q2">88<br>88</a></td></tr>
+</tbody></table>`;
+    const r = parseGradesHome(html);
+    expect(r.recognised).toBe(true);
+    expect(r.classes.map((c) => c.name)).toEqual(["Psychology"]);
+  });
+  test("'Not available' placeholder cells carry no grade", () => {
+    expect(parseGradeText("[ i ] Not available")).toEqual({ letter: null, percent: null });
+    expect(parseGradeText("A- 91")).toEqual({ letter: "A-", percent: 91 });
+  });
+});

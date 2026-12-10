@@ -40,6 +40,8 @@ export function parseGradeText(text: string): { letter: string | null; percent: 
   const clean = text.replace(/\[[^\]]*\]/g, " ").replace(/ /g, " ").trim();
   let letter: string | null = null;
   let percent: number | null = null;
+  // Placeholder cells ("[ i ] Not available", "Not graded") carry no grade.
+  if (/^not\b/i.test(clean) || /\bnot (available|graded|posted)\b/i.test(clean)) return { letter, percent };
   for (const tok of clean.split(/\s+/)) {
     if (!tok || /^-+$/.test(tok)) continue;
     if (percent === null && /^\d{1,3}(\.\d+)?%?$/.test(tok)) percent = Number(tok.replace("%", ""));
