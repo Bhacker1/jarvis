@@ -192,6 +192,19 @@ interface DraftJob {
   tk: string;
 }
 
+/**
+ * A group chat can have its own contact row, keyed by its chat GUID ("any;+;…"). When it
+ * exists it governs that one group (policy, voice, allowGroup, style), so a showcase group
+ * can be auto-replied without opening every group its members are in.
+ */
+function contactFor(handle: string, groupGuid?: string): IMessageContact | null {
+  if (groupGuid) {
+    const g = getContact(groupGuid);
+    if (g) return g;
+  }
+  return getContact(handle);
+}
+
 export class ProxyResponder {
   private pending = new Map<string, PendingSend>();
   private inflight = new Set<string>();
@@ -246,7 +259,7 @@ export class ProxyResponder {
       return;
     }
     // 3. policy
-    const contact = getContact(handle);
+    const contact = contactFor(handle, raw.isGroup ? raw.chatGuid : undefined);
     const now = this.deps.now();
     const d: IMessageDecision = decide({ handleNorm: handle, isGroup: raw.isGroup, isFromMe: false, chatGuid: raw.chatGuid }, contact, settings, rateCounters(handle, now), now);
     if (d.action === "ignore") {
@@ -410,7 +423,7 @@ export class ProxyResponder {
     }
     // The owner replying meanwhile already cancelled this row (cancelThread); re-run the gates.
     const now = this.deps.now();
-    const contact = getContact(e.handleNorm);
+    const contact = contactFor(e.handleNorm, isGroup ? e.chatGuid ?? undefined : undefined);
     const d = decide({ handleNorm: e.handleNorm, isGroup, isFromMe: false, chatGuid: e.chatGuid ?? undefined }, contact, settings, rateCounters(e.handleNorm, now, undefined, { excludeId: logId }), now);
     if (d.action === "ignore") {
       this.emit("cancelled", updateLog(logId, { status: "cancelled", reason: d.reason })!);
