@@ -79,8 +79,13 @@ describe("browser connector registration", () => {
     expect(new Set(tools.map((t) => t.name)).size).toBe(tools.length);
   });
   test("settings default headless + persistent profile", () => {
-    expect(browserSettings(ctx)).toEqual({ headless: true, persistProfile: true });
-    expect(browserSettings({ getSetting: <T,>(k: string, f: T): T => (k === "browser.headless" ? (false as T) : f) })).toEqual({ headless: false, persistProfile: true });
+    expect(browserSettings(ctx)).toEqual({ headless: true, persistProfile: true, keepSessionCookies: true });
+    expect(browserSettings({ getSetting: <T,>(k: string, f: T): T => (k === "browser.headless" ? (false as T) : f) })).toEqual({ headless: false, persistProfile: true, keepSessionCookies: true });
+  });
+  test("session cookies are kept only with a persistent profile, and can be switched off", () => {
+    const off = (key: string) => ({ getSetting: <T,>(k: string, f: T): T => (k === key ? (false as T) : f) });
+    expect(browserSettings(off("browser.keepSessionCookies")).keepSessionCookies).toBe(false);
+    expect(browserSettings(off("browser.persistProfile"))).toEqual({ headless: true, persistProfile: false, keepSessionCookies: false });
   });
   test("act schema rejects bad refs", () => {
     const act = browserConnector.tools(ctx).find((t) => t.name === "browser_act")!;

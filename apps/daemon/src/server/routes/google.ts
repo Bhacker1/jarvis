@@ -5,14 +5,24 @@ import {
   disconnectGoogle,
   authUrl,
   exchangeCode,
+  schoolGoogleAuthUrl,
+  type GoogleAccountId,
   gmailCreateDraft,
   calendarListEvents,
 } from "../../integrations/google";
 import { uuid } from "../../util/ids";
 import * as connectors from "../../connectors";
+import { completeSchoolGoogleConnect, failSchoolGoogleConnect } from "../../school";
 
-// CSRF state for the OAuth round-trip (small in-memory set).
-const pendingStates = new Set<string>();
+// CSRF state for the OAuth round-trip (small in-memory map). The value is the
+// account slot the flow was STARTED for: the callback trusts only this record,
+// never a query parameter, to decide which slot receives the tokens.
+const pendingStates = new Map<string, GoogleAccountId>();
+
+/** Test hook. */
+export function pendingOauthStatesForTests(): Map<string, GoogleAccountId> {
+  return pendingStates;
+}
 
 // Escape untrusted text before interpolating into the OAuth result pages
 // (the `error`/`error_description` come from the redirect query string).
@@ -60,11 +70,14 @@ googleApi.post("/draft", async (c) => {
 // Mounted at /oauth/google
 export const googleOauth = new Hono();
 
+// `?account=school` starts the read-only Classroom flow for the School module's
+// own Google account slot; anything else is the personal connection.
 googleOauth.get("/start", (c) => {
+  const account: GoogleAccountId = c.req.query("account") === "school" ? "school" : "personal";
   try {
     const state = uuid();
-    pendingStates.add(state);
-    return c.redirect(authUrl(state));
+    pendingStates.set(state, account);
+    return c.redirect(account === "school" ? schoolGoogleAuthUrl(state) : authUrl(state));
   } catch (e) {
     return c.html(`<body style="font:16px system-ui;padding:2rem;background:#0b0f17;color:#fff">
       <h3>Can't start Google sign-in</h3><p>${esc((e as Error).message)}</p>
@@ -76,11 +89,30 @@ googleOauth.get("/callback", async (c) => {
   const code = c.req.query("code");
   const state = c.req.query("state");
   const errParam = c.req.query("error");
+  const account = state ? pendingStates.get(state) : undefined;
   // `title` is always a trusted literal; `msg` may contain untrusted text → escape.
   const page = (title: string, msg: string) =>
     c.html(`<body style="font:16px system-ui;padding:2rem;background:#0b0f17;color:#e5e7eb">
       <h2>${title}</h2><p>${esc(msg)}</p><p><a style="color:#a5b4fc" href="/settings/">Back to JARVIS settings</a></p>
       <script>setTimeout(()=>{location.href='/settings/'},2500)</script></body>`);
+
+  if (account === "school") {
+    // School flow: same CSRF rule (known, single-use state), its own slot, back to the School page.
+    const schoolPage = (title: string, msg: string) =>
+      c.html(`<body style="font:16px system-ui;padding:2rem;background:#0b0f17;color:#e5e7eb">
+        <h2>${title}</h2><p>${esc(msg)}</p><p><a style="color:#a5b4fc" href="/school/">Back to School</a></p>
+        <script>setTimeout(()=>{location.href='/school/'},${errParam || !code ? 8000 : 2500})</script></body>`);
+    pendingStates.delete(state!);
+    if (errParam) return schoolPage("School Google sign-in did not finish", failSchoolGoogleConnect(errParam, c.req.query("error_description")));
+    if (!code) return schoolPage("Invalid request", "Missing authorization code.");
+    try {
+      await completeSchoolGoogleConnect(code);
+      return schoolPage("✅ School Google connected", "Reading your Classroom courses now. You can close this tab. Redirecting…");
+    } catch (e) {
+      return schoolPage("Connection failed", (e as Error).message);
+    }
+  }
+
   if (errParam) return page("Google sign-in cancelled", errParam);
   if (!code || !state || !pendingStates.has(state)) return page("Invalid request", "Missing or expired state.");
   pendingStates.delete(state);

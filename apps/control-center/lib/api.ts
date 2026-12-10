@@ -52,6 +52,17 @@ import type {
   NodeTokenInfo,
   NodesListResponse,
   MintNodeTokenResponse,
+  // School (docs/SCHOOL.md)
+  SchoolStatus,
+  SchoolOverview,
+  SchoolGrades,
+  SchoolAssignmentList,
+  SchoolAssignmentStatus,
+  SchoolSource,
+  SchoolSyncResult,
+  SchoolSigninResult,
+  SchoolConnectResult,
+  SchoolSettingsUpdate,
 } from "@jarvis/shared";
 
 import type { CallRecord, CallStatus, CallBackend } from "@/lib/calls";
@@ -153,6 +164,42 @@ export const api = {
     if (!r.ok) throw new Error(await errorMessage(r, r.statusText));
     return (await r.json()) as { ok: boolean };
   },
+
+  // ---- School: Google Classroom + PowerSchool (docs/SCHOOL.md, /api/school/*) ----
+  schoolStatus: () => http<SchoolStatus>("/api/school/status"),
+  schoolOverview: () => http<SchoolOverview>("/api/school/overview"),
+  schoolAssignments: (
+    opts: {
+      /** `open` = todo + overdue. */
+      status?: SchoolAssignmentStatus | "open" | "all";
+      /** Course id, or part of its name. */
+      course?: string;
+      source?: SchoolSource;
+      dueWithinHours?: number;
+      /** Epoch ms or ISO. */
+      dueAfter?: number | string;
+      dueBefore?: number | string;
+      limit?: number;
+    } = {},
+  ) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+    const qs = q.toString();
+    return http<SchoolAssignmentList>(`/api/school/assignments${qs ? `?${qs}` : ""}`);
+  },
+  schoolGrades: () => http<SchoolGrades>("/api/school/grades"),
+  schoolSync: (source: SchoolSource | "all" = "all") =>
+    http<SchoolSyncResult>("/api/school/sync", { method: "POST", body: JSON.stringify({ source }) }),
+  /** Returns the URL that starts Google sign-in for the school account (open it on the Mac itself). */
+  schoolClassroomConnect: () => http<SchoolConnectResult>("/api/school/classroom/connect", { method: "POST" }),
+  schoolClassroomDisconnect: () => http<SchoolStatus>("/api/school/classroom/disconnect", { method: "POST" }),
+  /** 202: a visible Chrome window opens on the Mac; a `school` WS event fires when it is done. */
+  schoolPowerschoolSignin: () => http<SchoolSigninResult>("/api/school/powerschool/signin", { method: "POST" }),
+  schoolPowerschoolDisconnect: () => http<SchoolStatus>("/api/school/powerschool/disconnect", { method: "POST" }),
+  schoolUpdateSettings: (b: SchoolSettingsUpdate) =>
+    http<SchoolStatus>("/api/school/settings", { method: "PUT", body: JSON.stringify(b) }),
+  /** Sends one tagged test message to the reminder channel. */
+  schoolTestReminder: () => http<{ ok: boolean; error?: string }>("/api/school/reminders/test", { method: "POST" }),
 
   vapid: () => http<{ publicKey: string }>("/api/push/vapid"),
   subscribePush: (b: { endpoint: string; keys: { p256dh: string; auth: string }; deviceLabel?: string }) =>

@@ -9,6 +9,7 @@ import {
   ListChecks,
   Briefcase,
   HeartPulse,
+  GraduationCap,
   Settings,
   type LucideIcon,
 } from "lucide-react";
@@ -38,6 +39,7 @@ export const MORE_NAV: NavItem[] = [
   { href: "/tasks", label: "Tasks", icon: ListChecks },
   { href: "/business", label: "Business", icon: Briefcase },
   { href: "/health", label: "Health", icon: HeartPulse },
+  { href: "/school", label: "School", icon: GraduationCap },
 ];
 
 /** One door to everything configurable: connections, app settings and the agent. */

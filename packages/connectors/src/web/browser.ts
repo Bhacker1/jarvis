@@ -12,32 +12,85 @@ import { type ActAction, CdpError, DEFAULT_CDP_PORT, DEFAULT_IDLE_MS, findByLabe
 let instance: HeadlessChrome | null = null;
 let instanceKey: string | null = null;
 let ephemeralDir: string | null = null;
+/** Set while a visible window is held open for the owner (withVisibleBrowser): every caller gets that instance. */
+let pinned: HeadlessChrome | null = null;
 
-/** Settings: browser.headless (default true) · browser.persistProfile (default true → <dataDir>/chrome-profile keeps logins). */
-export function browserSettings(ctx: Pick<ToolContext, "getSetting">): { headless: boolean; persistProfile: boolean } {
+type BrowserCtx = Pick<ToolContext, "dataDir" | "log" | "getSetting">;
+
+/**
+ * Settings: browser.headless (default true) · browser.persistProfile (default true → <dataDir>/chrome-profile keeps logins)
+ * · browser.keepSessionCookies (default true with a persistent profile: session-cookie logins survive Chrome restarts).
+ */
+export function browserSettings(ctx: Pick<ToolContext, "getSetting">): { headless: boolean; persistProfile: boolean; keepSessionCookies: boolean } {
+  const persistProfile = ctx.getSetting<boolean>("browser.persistProfile", true) !== false;
   return {
     headless: ctx.getSetting<boolean>("browser.headless", true) !== false,
-    persistProfile: ctx.getSetting<boolean>("browser.persistProfile", true) !== false,
+    persistProfile,
+    keepSessionCookies: persistProfile && ctx.getSetting<boolean>("browser.keepSessionCookies", true) !== false,
   };
 }
 
-/** The shared browser for this process (created lazily; RAM-aware). */
-export function getBrowser(ctx: Pick<ToolContext, "dataDir" | "log" | "getSetting">): HeadlessChrome {
-  const { headless, persistProfile } = browserSettings(ctx);
-  const dir = persistProfile ? join(ctx.dataDir, "chrome-profile") : (ephemeralDir ??= mkdtempSync(join(tmpdir(), "jarvis-chrome-")));
-  const key = `${dir}|${headless}`;
-  if (instance && instanceKey === key) return instance;
-  if (instance) void instance.close();
+function profileDir(ctx: BrowserCtx, persistProfile: boolean): string {
+  return persistProfile ? join(ctx.dataDir, "chrome-profile") : (ephemeralDir ??= mkdtempSync(join(tmpdir(), "jarvis-chrome-")));
+}
+
+function create(ctx: BrowserCtx, dir: string, headless: boolean, keepSessionCookies: boolean): HeadlessChrome {
   const idleMin = Number(ctx.getSetting<number>("browser.idleMinutes", DEFAULT_IDLE_MS / 60_000));
-  instance = new HeadlessChrome({
+  return new HeadlessChrome({
     userDataDir: dir,
     headless,
+    keepSessionCookies,
     port: Number(ctx.getSetting<number>("browser.port", DEFAULT_CDP_PORT)) || DEFAULT_CDP_PORT,
     idleMs: Number.isFinite(idleMin) && idleMin > 0 ? idleMin * 60_000 : DEFAULT_IDLE_MS,
     log: (level, msg, extra) => ctx.log(level, msg, extra),
   });
+}
+
+/** The shared browser for this process (created lazily; RAM-aware). */
+export function getBrowser(ctx: BrowserCtx): HeadlessChrome {
+  if (pinned) return pinned;
+  const { headless, persistProfile, keepSessionCookies } = browserSettings(ctx);
+  const dir = profileDir(ctx, persistProfile);
+  const key = `${dir}|${headless}|${keepSessionCookies}`;
+  if (instance && instanceKey === key) return instance;
+  if (instance) void instance.close();
+  instance = create(ctx, dir, headless, keepSessionCookies);
   instanceKey = key;
   return instance;
+}
+
+/**
+ * Run `fn` with a VISIBLE Chrome window on the dedicated profile, so the owner can do something
+ * only a person can (complete a single sign-on). One Chrome may hold the profile at a time, so a
+ * running headless instance is shut down first (awaited), every other getBrowser() caller shares
+ * the visible window while it is open, and afterwards the window is closed again unless the
+ * owner's own setting is browser.headless=false.
+ */
+export async function withVisibleBrowser<T>(ctx: BrowserCtx, fn: (b: HeadlessChrome) => Promise<T>): Promise<T> {
+  if (pinned) throw new Error("A visible browser window is already open for another sign-in.");
+  const { headless, persistProfile, keepSessionCookies } = browserSettings(ctx);
+  const dir = profileDir(ctx, persistProfile);
+  const key = `${dir}|false|${keepSessionCookies}`;
+  if (!instance || instanceKey !== key) {
+    const old = instance;
+    instance = null;
+    instanceKey = null;
+    if (old) await old.close();
+    instance = create(ctx, dir, false, keepSessionCookies);
+    instanceKey = key;
+  }
+  const b = instance;
+  pinned = b;
+  try {
+    return await fn(b);
+  } finally {
+    pinned = null;
+    if (headless && instance === b) {
+      instance = null;
+      instanceKey = null;
+      await b.close().catch(() => {});
+    }
+  }
 }
 
 /** Shut the shared browser down (daemon shutdown hook). */
@@ -45,6 +98,7 @@ export async function closeBrowser(): Promise<void> {
   const b = instance;
   instance = null;
   instanceKey = null;
+  pinned = null;
   if (b) await b.close();
   if (ephemeralDir) {
     rmSync(ephemeralDir, { recursive: true, force: true });
@@ -389,7 +443,7 @@ export const browserConnector: Connector = {
   status() {
     const chrome = findChrome();
     if (!chrome) return { state: "unavailable" as const, detail: "No Chromium-based browser found in /Applications (expected /Applications/Google Chrome.app).", missing: ["browser.chrome"] };
-    return { state: "ready" as const, detail: `${chrome.split("/")[2]?.replace(/\.app$/, "") ?? "Chrome"} found${instance?.isRunning ? " — browser running" : ""}. Settings: browser.headless (default true; set false to log in once in a visible window), browser.persistProfile (default true: logins persist in the dedicated profile).` };
+    return { state: "ready" as const, detail: `${chrome.split("/")[2]?.replace(/\.app$/, "") ?? "Chrome"} found${instance?.isRunning ? " — browser running" : ""}. Settings: browser.headless (default true; set false to log in once in a visible window), browser.persistProfile (default true: logins persist in the dedicated profile), browser.keepSessionCookies (default true: session-cookie logins survive Chrome restarts).` };
   },
   tools(_ctx: ConnectorContext): Tool[] {
     return [browserOpen, browserSnapshot, browserAct, browserSubmit, browserFillForm, browserWait, browserBack, browserScroll, browserGetText, browserScreenshot, browserClick, browserType, browserEval];

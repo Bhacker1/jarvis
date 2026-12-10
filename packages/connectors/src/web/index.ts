@@ -22,7 +22,7 @@ export const webConnectors: Connector[] = [
   watchConnector,
 ];
 
-export { browserConnector, closeBrowser, getBrowser } from "./browser";
+export { browserConnector, browserSettings, closeBrowser, getBrowser, withVisibleBrowser } from "./browser";
 export { hackernewsConnector } from "./hackernews";
 export { httpConnector } from "./http";
 export { newsConnector, NEWS_PRESETS } from "./news";
@@ -32,3 +32,4 @@ export { watchConnector, pollWatches, WATCH_ITEMS_KEY } from "./watch";
 export { weatherConnector } from "./weather";
 export { wikipediaConnector } from "./wikipedia";
 export { HeadlessChrome, CdpConnection, findChrome } from "./cdp";
+export type { CdpTab } from "./cdp";

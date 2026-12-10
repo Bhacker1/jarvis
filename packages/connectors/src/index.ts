@@ -47,5 +47,6 @@ export const allConnectors: Connector[] = [
 export * from "./channels";
 export { createMcpConnector, listMcpTools, McpConnection, McpConnectError, validateServerConfig } from "./mcp";
 export type { McpConnector, McpServerConfig, McpTool, McpToolInfo, McpConnectorOptions } from "./mcp";
-export { closeBrowser, getBrowser } from "./web";
+export { browserSettings, closeBrowser, findChrome, getBrowser, HeadlessChrome, withVisibleBrowser } from "./web";
+export type { CdpTab } from "./web";
 export { spotifyExchangeCode, SPOTIFY_REDIRECT_URI } from "./media";
