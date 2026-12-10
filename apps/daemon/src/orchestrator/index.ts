@@ -19,7 +19,9 @@ export function createJob(req: CreateJobRequest): Job {
     projectId: req.projectId,
     title: req.title,
     prompt: req.prompt,
-    model: req.model ?? null,
+    // jobs.defaultModel pins jobs that do not name a model, so they never inherit
+    // whatever Claude Code's own default happens to be.
+    model: req.model ?? (repo.getSetting<string | null>("jobs.defaultModel", null) || null),
     permissionMode: req.permissionMode ?? "bypassPermissions",
   });
   hub.global("job_created", { jobId: job.id, title: job.title });
