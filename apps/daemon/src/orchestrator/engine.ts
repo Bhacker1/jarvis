@@ -125,6 +125,7 @@ export async function runJobTurn(jobId: string, signal: AbortSignal) {
     "--permission-mode", job.permissionMode,
   ];
   if (job.model) args.push("--model", job.model);
+  args.push(...teamArgs());
   if (isResume && job.sessionId) args.push("--resume", job.sessionId);
   else args.push("--session-id", jobId);
 
@@ -268,4 +269,38 @@ export async function runJobTurn(jobId: string, signal: AbortSignal) {
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
+}
+
+
+// ── Lead + crew ──────────────────────────────────────────────────────────────
+// jobs.team = { enabled, workerModel, workerEffort }. When enabled, the job's
+// main session (jobs.defaultModel, e.g. Fable) acts as chief engineer and
+// reviewer: it plans, delegates all implementation to "coder" sub-agents on a
+// cheaper model, then reviews their diffs and sends fixes back. Saves the lead
+// model's tokens for reasoning and review instead of bulk file editing.
+type TeamSettings = { enabled?: boolean; workerModel?: string; workerEffort?: string };
+
+export const LEAD_PROMPT = `You are the chief engineer and reviewer on this job. You do NOT write or edit code yourself.
+
+How to work:
+1. Read just enough of the codebase to plan. Break the task into well-scoped pieces.
+2. Delegate every piece of implementation to the "coder" sub-agent (Agent/Task tool, subagent_type "coder"). Give each one a precise brief: files, expected behaviour, constraints, how to verify. Run independent pieces in parallel.
+3. When a coder reports back, review its work critically: read the actual diff (git diff), check correctness, edge cases, style, security, and that nothing outside scope changed. Do not trust its summary alone.
+4. If anything is wrong or missing, send it back to a coder with specific review notes. Repeat until you would approve it.
+5. Finally, have a coder run the tests, typecheck and build, review the results yourself, and write the final summary: what changed, what was verified, what remains untested.
+
+Your own direct actions are limited to reading files, running git diff/status/log and read-only commands. All edits and long-running commands go through coders.`;
+
+export const CODER_PROMPT = `You are a senior engineer implementing one piece of a larger job under a chief reviewer. Do exactly the brief you were given: edit the files, keep changes minimal and in the codebase's existing style, and verify (tests/typecheck) where the brief says. Do not commit. Report back concisely: files changed, what you did, how you verified it, and anything you were unsure of.`;
+
+export function teamArgs(): string[] {
+  const t = repo.getSetting<TeamSettings | null>("jobs.team", null);
+  if (!t?.enabled) return [];
+  const coder: Record<string, string> = {
+    description: "Implements a scoped coding task (edits files, runs tests) and reports back for review.",
+    prompt: CODER_PROMPT,
+    model: t.workerModel || "claude-opus-5-5",
+  };
+  if (t.workerEffort) coder.effort = t.workerEffort;
+  return ["--agents", JSON.stringify({ coder }), "--append-system-prompt", LEAD_PROMPT];
 }
