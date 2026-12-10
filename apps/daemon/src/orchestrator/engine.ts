@@ -127,7 +127,7 @@ export async function runJobTurn(jobId: string, signal: AbortSignal) {
     "--permission-mode", job.permissionMode,
   ];
   if (job.model) args.push("--model", job.model);
-  args.push(...teamArgs());
+  args.push(...jobArgs());
   if (isResume && job.sessionId) args.push("--resume", job.sessionId);
   else args.push("--session-id", jobId);
 
@@ -294,6 +294,26 @@ How to work:
 Your own direct actions are limited to reading files, running git diff/status/log and read-only commands. All edits and long-running commands go through coders.`;
 
 export const CODER_PROMPT = `You are a senior engineer implementing one piece of a larger job under a chief reviewer. Do exactly the brief you were given: edit the files, keep changes minimal and in the codebase's existing style, and verify (tests/typecheck) where the brief says. Do not commit. Report back concisely: files changed, what you did, how you verified it, and anything you were unsure of.`;
+
+// Appended to every job (solo or lead). Cuts wasted turns and tokens without
+// limiting reasoning: think as hard as needed, but read, verify and report lean.
+export const LEAN_PROMPT = `Work efficiently. Think as carefully as the problem needs, but spend no tokens on busywork:
+- Explore narrowly: grep/search for the symbols you need and read the relevant ranges, not whole large files or the whole repo.
+- Do exactly the brief. No extras, refactors, docs, scripts or features it did not ask for.
+- Verify proportionately: typecheck the packages you touched and run the tests for the touched area. Run the full daemon suite once at the end only if you changed shared code. Never re-run checks that already passed on unchanged code.
+- Do not run the Control Center production build (pnpm build); JARVIS builds it after merge. Its typecheck is enough.
+- Known pre-existing failures you may ignore: agent/__tests__/token-diet.test.ts and packages/shared models.test.ts.
+- Do not commit. Finish with a short report (max ~15 lines): files changed, what you verified and the result, open doubts.`;
+
+/** Extra CLI args for every job: optional effort, team crew, lean rules. */
+export function jobArgs(): string[] {
+  const out: string[] = [];
+  const effort = repo.getSetting<string | null>("jobs.effort", null);
+  if (effort) out.push("--effort", effort);
+  const team = teamArgs();
+  if (team.length) return [...out, ...team.slice(0, -1), `${team[team.length - 1]}\n\n${LEAN_PROMPT}`];
+  return [...out, "--append-system-prompt", LEAN_PROMPT];
+}
 
 export function teamArgs(): string[] {
   const t = repo.getSetting<TeamSettings | null>("jobs.team", null);
