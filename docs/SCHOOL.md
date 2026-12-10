@@ -21,6 +21,12 @@ the stored result through the `school_*` tools.
 Do these once, on the Mac that runs JARVIS. Steps 1 to 3 are for Google Classroom, step 4 is for PowerSchool.
 Either source works without the other.
 
+**If your school blocks third-party apps** (Google says "Access blocked: your institution's admin needs to
+review this app"), skip steps 1 to 3: on the School page's Google Classroom card choose **Browser sign-in** and
+press **Sign in with browser**, then sign in in the Chrome window that opens. See
+[Google Classroom in browser mode](#google-classroom-in-browser-mode). This is the default while the Classroom
+API is not connected.
+
 1. **Enable the Classroom API.** Open [console.cloud.google.com](https://console.cloud.google.com), pick
    project **1053867905518** (the one whose OAuth client JARVIS already uses), then APIs & Services → Library →
    "Google Classroom API" → Enable.
@@ -49,6 +55,8 @@ packages/shared/src/school.ts         wire shapes shared by daemon and UI (zod)
 apps/daemon/src/school/
   types.ts          SchoolProvider interface, normalised records, SchoolSyncError codes
   classroom.ts      Google Classroom provider (REST over fetch) + error translation
+  classroom-web.ts  Google Classroom in browser mode (reads the To-do pages in the daemon's Chrome profile)
+  classroom-web-parse.ts  pure rendered To-do page → records parser (links, visible text, due texts)
   powerschool.ts    PowerSchool provider (drives the daemon's Chrome profile), URL guards, debug capture
   powerschool-parse.ts  pure HTML → records parsers (grades page, score-detail page, page classifier)
   html.ts           small dependency-free HTML reader used by the parsers
@@ -62,7 +70,7 @@ apps/daemon/src/school/
   service.ts        SchoolService: sync orchestration, poller tick, delivery, connection flows
   index.ts          process wiring (real providers, channel sender, WS broadcast), startSchool/stopSchool
 apps/daemon/src/server/routes/school.ts   /api/school/*
-apps/daemon/src/connectors/host/school.ts `school` connector and its five tools
+apps/daemon/src/connectors/host/school.ts `school` connector and its six tools
 apps/daemon/src/integrations/google.ts    second OAuth account slot ("school")
 apps/daemon/src/server/routes/google.ts   /oauth/google/start?account=school, shared callback
 apps/control-center/app/school/page.tsx   the School page
@@ -102,6 +110,72 @@ Read-only, straight REST calls with `fetch` (no `googleapis` package).
 - **Status.** `done` when turned in or returned; otherwise `overdue` once the due time has passed; otherwise
   `todo`. Work without a due date stays `todo`.
 
+### Google Classroom in browser mode
+
+A second way to fill the same "classroom" source, for schools whose Google Workspace blocks third-party OAuth
+apps (then the API connector above cannot connect, whatever is done on the Mac). It works like PowerSchool:
+you sign in yourself, once, in a visible window of JARVIS's own Chrome profile, and syncs read the pages you
+can already see. Everything downstream (to-do buckets, overdue, the current-quarter filter, reminders, the
+digest, the `school_*` tools) reads the "classroom" source and works unchanged.
+
+- **Choosing it.** `school.classroom.mode` is `"api"` or `"browser"`. Unset, it is `"api"` while the Classroom
+  API is connected and `"browser"` otherwise. The School page's Classroom card has the choice ("Read through
+  Browser sign-in / Classroom API"); a browser sign-in sets `"browser"`, connecting the API sets `"api"`.
+- **Sign-in.** School → Google Classroom → **Sign in with browser** (or the `school_classroom_signin` tool, or
+  `POST /api/school/classroom/browser-signin`). A Chrome window opens at
+  `https://classroom.google.com/u/0/a/not-turned-in/all`; Google sends it to its sign-in and on to your school's
+  SSO. You finish there, including any "verify it's you" check. JARVIS only watches the address: it never reads,
+  types into or clicks on the sign-in pages. Success is a To-do page loading on classroom.google.com (5 minute
+  limit); the window closes and the first sync runs. The session stays in the profile
+  (`browser.keepSessionCookies`).
+- **What is read.** The three student To-do lists, in one headless tab: Assigned
+  (`/u/0/a/not-turned-in/all`), Missing (`/u/0/a/missing/all`) and Done (`/u/0/a/turned-in/all`). The paths are
+  constants at the top of `classroom-web.ts` (`TODO_PAGES`). `/u/0/` is the first Google account signed in to
+  that profile; if the school account is not the first one, change the paths. Every address goes through
+  `assertClassroomUrl` (https, exactly `https://classroom.google.com`).
+- **Rendered pages.** Classroom is a JavaScript app, so the provider waits for the list to render (up to
+  about 12 s), then opens collapsed sections and scrolls until the list stops growing (at most 10 rounds). The
+  only clicks are disclosure controls: a collapsed (`aria-expanded="false"`) section header named like a To-do
+  section ("No due date", "This week", "Later", …) or a "View all" / "Show more" button. Never a link, never
+  anything inside an assignment, a form, a dialog or a menu, never anything labelled with an action (turn in,
+  submit, unsubmit, comment, …). Nothing is typed, nothing in Classroom is changed.
+- **Polite.** One tab; at least 1.5 s between page loads and between scroll rounds. The poller reads at most
+  every 2 hours and only between 06:00 and 22:00 local time (like PowerSchool); while reads keep failing it
+  waits as long again as it has been failing (2 h, 4 h, then 8 h at most). "Sync now" bypasses the schedule.
+- **Never.** No cookies or tokens are read from the browser, no Google API (public or internal endpoints
+  such as `/batchexecute`) is called with the browser's session, no OAuth client is borrowed. Only rendered
+  pages are read.
+- **Parsing** (`classroom-web-parse.ts`, pure) ignores Classroom's obfuscated class names. It relies on:
+  item links `…/c/<courseId>/a/<itemId>/details` (one per assignment), course links `…/c/<courseId>` in the
+  navigation drawer (course names), the visible text of each item (title, course name, due text, labels such as
+  "Missing", "Turned in late", "Graded", "95/100") and which list the page is. Due texts are read in your
+  timezone relative to now: "Due today", "Due tomorrow, 11:59 PM", weekday names (forward on Assigned, backward
+  on Missing), "Due Dec 12", "Due Dec 12, 2026 8:00 AM", "12/18", "No due date"; a date without a year takes
+  the nearest sensible year (December → January rolls over). Without a time the due time is 23:59 that day.
+- **Ids.** Classroom URLs carry base64 of the API's numeric ids, so the decoded ids are used: a row read in
+  browser mode is the same row the API would produce, and switching modes does not duplicate work or repeat
+  reminders. When an id is not such an encoding, `courseId:itemId` is used.
+- **Status.** Done list → done (`TURNED_IN`, or `RETURNED` when graded); Missing list → overdue (even without a
+  readable due date); Assigned → todo, or overdue once its due time has passed. Grades stay PowerSchool's.
+- **Partial reads.** Work and courses are only marked as removed after a complete read: all three lists
+  recognised, none still growing, and each either has items or says it is empty ("No work missing"). Otherwise
+  the sync still stores what it saw, with a warning, and removes nothing.
+- **Session expiry / challenges.** Landing on accounts.google.com, the school's SSO or a "verify it's you"
+  page stops the sync with `needs_signin` and that page is not read. The card and one Telegram notice ask you
+  to press **Sign in with browser** again; the poller leaves Classroom alone until you do.
+- **Unknown layout.** A page with neither assignment links nor Classroom's To-do navigation fails with
+  "Google Classroom To-do page not recognised (Assigned: …)" and, with debug capture off, tells you to switch
+  it on. See Troubleshooting.
+- **Disconnect** (`POST /api/school/classroom/browser-disconnect`) forgets the browser sign-in and, in browser
+  mode, the synced Classroom rows. The Google session itself stays in JARVIS's Chrome profile until Google
+  ends it.
+
+**Limits, honestly.** This reads a web app that Google changes without notice: a redesign can break the
+parser until it is tuned again (the layout error says so instead of showing an empty list). Google may ask a
+headless browser to verify it is you more often than a normal browser; each time, you sign in again by hand.
+How often that happens has not been measured. Reading your own Classroom pages with an automated browser may
+be covered by your school's acceptable-use policy: check it before turning this on.
+
 ### PowerSchool
 
 The student portal has no API for students, so JARVIS reads the same pages you see, in its own Chrome profile
@@ -140,7 +214,8 @@ back to work returned in Classroom and says that these are not term grades.
 
 | Source      | Poller                                                                 | Manual "Sync now" |
 | ----------- | ---------------------------------------------------------------------- | ----------------- |
-| Classroom   | every 30 minutes                                                       | immediately       |
+| Classroom (API) | every 30 minutes                                                   | immediately       |
+| Classroom (browser mode) | at most once every 2 hours, only 06:00–22:00 local; 4 h / 8 h while failing | immediately |
 | PowerSchool | at most once every 2 hours, only between 06:00 and 22:00 local time    | immediately       |
 
 - A source that is not connected is skipped cleanly (`skipped: …`), with no network or browser activity.
@@ -153,6 +228,9 @@ back to work returned in Classroom and says that these are not term grades.
   the courses / terms that were actually read completely, so a partial failure never "deletes" work).
 - After every sync and status change the daemon emits the WS global event `school` (`{reason}`), which the
   page and the chip listen to.
+- PowerSchool and Classroom in browser mode share JARVIS's Chrome profile, which one Chrome holds at a time:
+  only one visible sign-in window can be open, none opens while a headless read is running, and a read waits
+  while the other source's sign-in window is open.
 
 ## Reminders
 
@@ -186,7 +264,8 @@ title, the due time in your timezone (setting `timezone`, nothing is hard-coded)
 | Key                                   | Default                                       | Meaning |
 | ------------------------------------- | --------------------------------------------- | ------- |
 | `school.powerschool.url`              | `https://oldsaybrookschools.powerschool.com`  | Portal address. Only its origin is used. Changing it disconnects PowerSchool and clears its stored data. |
-| `school.powerschool.debugCapture`     | `false`                                       | Save fetched portal pages for parser tuning (see Troubleshooting). |
+| `school.powerschool.debugCapture`     | `false`                                       | Save fetched pages for parser tuning: PowerSchool pages, and the Classroom To-do pages in browser mode (see Troubleshooting). |
+| `school.classroom.mode`               | unset                                         | `"api"` or `"browser"`; unset = the API when it is connected, else the browser. |
 | `school.powerschool.autoRenewSession` | `false`                                       | Opt-in, see below. |
 | `school.reminders.enabled`            | `true`                                        | Master switch for all School messages. |
 | `school.reminders.leadHours`          | `[24, 2]`                                     | Due-soon lead times in hours (up to 6 values; `[]` turns due-soon nudges off). |
@@ -197,8 +276,9 @@ title, the due time in your timezone (setting `timezone`, nothing is hard-coded)
 | `browser.keepSessionCookies`          | `true`                                        | Browser connector setting, see below. |
 
 The School page edits the reminder settings, the portal address and the two PowerSchool toggles
-(`PUT /api/school/settings`). `school.powerschool.connected` and `school.classroom.connectError` are internal
-state, not options.
+(`PUT /api/school/settings`), and the Classroom mode. `school.powerschool.connected`,
+`school.classroom.connectError`, `school.classroom.browser.connected` and `school.classroom.browser.account`
+(the Google account the To-do page showed, display only) are internal state, not options.
 
 Two things go beyond the original brief and are worth a conscious decision:
 
@@ -237,6 +317,26 @@ screen. Connect again and leave them all ticked.
 
 **"Google did not return a refresh token"**: the school account had already granted this app before. Remove
 JARVIS under myaccount.google.com → Security → Third-party access for that account, then connect again.
+
+**"Google Classroom session expired"** (browser mode): press Sign in with browser on the Classroom card and
+sign in again. **"Google wants to verify it's you"**: same button; answer Google's check yourself in the window.
+JARVIS never answers these checks.
+
+**"Google Classroom To-do page not recognised"** (browser mode): Classroom's markup differs from what the
+parser knows (a redesign, or a list that rendered differently). Tune the parser from a capture:
+1. School page → **Save fetched pages for debugging** (the same switch as PowerSchool's), then Sync now.
+2. The rendered pages are in `<data dir>/school-debug/classroom-<time>-assigned.html` (and `-missing`,
+   `-done`, `-signin`). They contain your real assignments: do not commit them.
+3. Look at how one assignment is marked up: its link should still match `…/c/<id>/a/<id>`, and the title,
+   course and due text should be visible text inside the same list item. Adjust `classroom-web-parse.ts`
+   (`ITEM_HREF`, `EMPTY_STATE_TEXT`, the due-text patterns, `STATUS_WORDS`) and the `TODO_PAGES` paths in
+   `classroom-web.ts`.
+4. Turn the capture into a test fixture only after replacing titles, names, e-mail addresses and ids (see
+   `apps/daemon/src/school/__tests__/fixtures/classroom-*.html`), add a case to `classroom-web-parse.test.ts`,
+   then switch the capture off again.
+
+A warning such as "Missing: no items and no 'nothing here' message" means the list was empty but did not say
+so in words the parser knows; add that wording to `EMPTY_STATE_TEXT`. Until then nothing is marked removed.
 
 **"PowerSchool session expired"**: press Sign in to PowerSchool again. If this happens often, consider
 `school.powerschool.autoRenewSession`.
@@ -282,11 +382,23 @@ logs, page HTML (unless you turn the debug capture on). Disconnecting a source d
 - the reminder rules with a fake clock (first-sync seeding, dedupe, batching, quiet hours, digest catch-up,
   grade changes, trouble notices)
 - the service (throttles, overlap guard, delivery retry, master switch), the store, the routes and the tools
+- Classroom browser mode: the To-do parser on SYNTHETIC fixtures that imitate the rendered page (obfuscated
+  class names, base64 ids, due texts split across elements, sections, empty lists, year rollover, the
+  signed-out and "verify it's you" pages); the provider on a fake browser (address guard, polite pauses, needs
+  sign-in without reading the sign-in page, layout error, debug capture, lazy lists, partial reads, the sign-in
+  window); and the service with the real provider (mode choice, the classroom source filled, overdue from the
+  Missing list, the quarter filter, 2-hour cadence and backoff, one trouble notice, one window at a time)
 
 The fixtures were written from the standard PowerSchool student-portal markup, not captured from the
 district's portal. Until the first real sign-in, these remain unverified: the live Classroom calls with the
 school account, the district portal's actual markup and session lifetime, the sign-in window with the school's
 identity provider, session-cookie persistence across Chrome restarts, and real Telegram delivery.
+
+Classroom browser mode is likewise unverified against the real thing: the fixtures imitate Classroom's
+rendered To-do pages but were not captured from them, so the real markup (item and drawer links, where the
+due text sits, section expanders, empty-state wording, lazy loading), the sign-in through the school's SSO in
+JARVIS's window, and how often Google challenges a headless browser all wait for the first real sign-in and a
+debug capture.
 
 ## Current quarter
 
