@@ -302,7 +302,7 @@ export function applySync(source: SchoolSource, data: SchoolSyncData, now: numbe
     }
     // Courses that left the list (archived / dropped): hide them and their work.
     const known = sqlite.query<{ id: string }, [string]>("SELECT id FROM school_courses WHERE source = ? AND removed_at IS NULL").all(source);
-    for (const { id } of known) {
+    for (const { id } of data.coursesPartial ? [] : known) {
       if (liveCourses.has(id)) continue;
       sqlite.query("UPDATE school_courses SET removed_at = ? WHERE source = ? AND id = ?").run(now, source, id);
       delta.removed += sqlite.query("UPDATE school_assignments SET removed_at = ? WHERE source = ? AND course_id = ? AND removed_at IS NULL").run(now, source, id).changes;

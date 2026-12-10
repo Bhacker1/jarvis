@@ -32,6 +32,10 @@ export interface PortalTab {
   html(): Promise<string>;
   /** Press the portal's own single-sign-on button, if the page has one. Resolves to whether it did. */
   clickSso(): Promise<boolean>;
+  /** Scroll the page and its scrollable panes to the end so lazily loaded rows render (read-only; Classroom browser mode). */
+  scrollToEnd?(): Promise<void>;
+  /** Open collapsed list sections: disclosure controls only ("No due date", "View all"), never an action. Resolves to how many it opened. */
+  expandSections?(): Promise<number>;
 }
 
 export interface PortalBrowser {
@@ -99,17 +103,19 @@ export function scoreDetailUrl(href: string, origin: string): string {
 const DEBUG_DIR = "school-debug";
 const DEBUG_KEEP = 40;
 
-/** Save one fetched page for parser tuning. Only ever inside `dataDir`; old captures are pruned. */
-export function captureHtml(dataDir: string, name: string, html: string, now: number): string | null {
+/** Save one fetched page for parser tuning. Only ever inside `dataDir`; old captures are pruned. `prefix` ("classroom-") goes before the timestamp. */
+export function captureHtml(dataDir: string, name: string, html: string, now: number, prefix = ""): string | null {
   const base = resolve(dataDir);
   const dir = resolve(base, DEBUG_DIR);
   if (!dir.startsWith(base + sep)) return null;
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
-    const file = join(dir, `${stamp}-${name.replace(/[^a-z0-9_-]+/gi, "_").slice(0, 60)}.html`);
+    const file = join(dir, `${prefix.replace(/[^a-z0-9-]+/gi, "")}${stamp}-${name.replace(/[^a-z0-9_-]+/gi, "_").slice(0, 60)}.html`);
     writeFileSync(file, html, { mode: 0o600 });
-    const files = readdirSync(dir).filter((f) => f.endsWith(".html")).sort();
+    // Oldest first by timestamp, whatever the prefix.
+    const byStamp = (f: string) => f.replace(/^[a-z-]+(?=\d{4}-)/i, "");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".html")).sort((a, b) => byStamp(a).localeCompare(byStamp(b)));
     for (const f of files.slice(0, Math.max(0, files.length - DEBUG_KEEP))) rmSync(join(dir, f), { force: true });
     return file;
   } catch {
@@ -336,10 +342,52 @@ const CLICK_SSO = `(() => {
   return true;
 })()`;
 
+/**
+ * JS for Classroom browser mode: scroll the window and every scrollable pane to its end so a
+ * lazily loaded list renders its next rows. Reads nothing, changes nothing.
+ */
+const SCROLL_TO_END = `(() => {
+  const els = [document.scrollingElement || document.documentElement];
+  for (const el of document.querySelectorAll('main, [role="main"], div, ol, ul')) {
+    if (el.scrollHeight > el.clientHeight + 40) {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === 'auto' || oy === 'scroll') els.push(el);
+    }
+  }
+  for (const el of els) el.scrollTop = el.scrollHeight;
+  window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
+})()`;
+
+/**
+ * JS for Classroom browser mode: open collapsed To-do sections. Only pure disclosure controls
+ * are pressed: a collapsed (aria-expanded="false") section header named like a To-do section,
+ * or a button reading "View all" / "Show more". Never a link, never anything inside an
+ * assignment, a form, a dialog or a menu, never anything whose label names an action
+ * (turn in, submit, comment, …). At most 12 per call.
+ */
+const EXPAND_SECTIONS = `(() => {
+  const SECTION = /^(no due date|this week|next week|later|earlier|last week|today|tomorrow|upcoming|past due|overdue)$/i;
+  const MORE = /^(view|see|show|load) (all|more)\\b/i;
+  const DENY = /turn(ed)? ?in|hand ?in|submit|unsubmit|mark(ed)? as|comment|reply|post|send|add|create|join|leave|delete|remove|archive|unenrol|share|copy|edit|grade|return|attach|upload|sign ?out|log ?out|report|mute/i;
+  let n = 0;
+  for (const el of document.querySelectorAll('[aria-expanded="false"], button, [role="button"]')) {
+    if (n >= 12) break;
+    if (el.tagName === 'A' || el.closest('a[href], form, [role="dialog"], [role="menu"], [role="menubar"], [role="banner"], [role="navigation"], nav')) continue;
+    const t = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    if (!t || t.length > 40 || DENY.test(t)) continue;
+    const disclosure = el.getAttribute('aria-expanded') === 'false' && SECTION.test(t.replace(/\\s*\\d+( items?)?$/i, ''));
+    const more = MORE.test(t) && (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button');
+    if (!disclosure && !more) continue;
+    el.click();
+    n++;
+  }
+  return n;
+})()`;
+
 type BrowserCtx = { dataDir: string; log: (level: "debug" | "info" | "warn" | "error", msg: string, extra?: Record<string, unknown>) => void; getSetting: <T>(key: string, fallback: T) => T };
 
-/** PortalBrowser over @jarvis/connectors' HeadlessChrome (loaded lazily: importing this file never starts Chrome). */
-export function chromePortalBrowser(ctx: BrowserCtx): PortalBrowser {
+/** PortalBrowser over @jarvis/connectors' HeadlessChrome (loaded lazily: importing this file never starts Chrome). `what` names the source in the "Chrome missing" text. */
+export function chromePortalBrowser(ctx: BrowserCtx, what = "PowerSchool"): PortalBrowser {
   let chromeMissing: boolean | null = null;
   const load = () => import("@jarvis/connectors");
   // findChrome is a few existsSync calls; resolve it once in the background for the sync status() path.
@@ -351,7 +399,7 @@ export function chromePortalBrowser(ctx: BrowserCtx): PortalBrowser {
       chromeMissing = null;
     });
   return {
-    unavailable: () => (chromeMissing ? "Google Chrome is not installed on this Mac, so PowerSchool cannot be read." : null),
+    unavailable: () => (chromeMissing ? `Google Chrome is not installed on this Mac, so ${what} cannot be read.` : null),
     async withTab(fn) {
       const { getBrowser } = await load();
       return getBrowser(ctx).withTab((tab) =>
@@ -360,6 +408,8 @@ export function chromePortalBrowser(ctx: BrowserCtx): PortalBrowser {
           url: async () => (await tab.info()).url,
           html: () => tab.html(),
           clickSso: async () => (await tab.evaluate<boolean>(CLICK_SSO)) === true,
+          scrollToEnd: async () => void (await tab.evaluate(SCROLL_TO_END)),
+          expandSections: async () => Number(await tab.evaluate<number>(EXPAND_SECTIONS)) || 0,
         }),
       );
     },
