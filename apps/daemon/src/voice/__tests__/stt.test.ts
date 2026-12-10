@@ -345,10 +345,12 @@ describe("model cache detection", () => {
     expect(isWhisperCached(DEFAULT_STT_MODEL_ID, path.join(dir, "nope"))).toBe(false);
   });
 
-  test("isKokoroCached follows the same rule", () => {
+  test("isKokoroCached needs the default (q8) weight file, not just the directory", () => {
     expect(isKokoroCached(dir)).toBe(false);
     const k = path.join(dir, "onnx-community", "Kokoro-82M-v1.0-ONNX");
     fs.mkdirSync(path.join(k, "onnx"), { recursive: true });
+    expect(isKokoroCached(dir)).toBe(false);
+    fs.writeFileSync(path.join(k, "onnx", "model_quantized.onnx"), "w");
     expect(isKokoroCached(dir)).toBe(true);
   });
 });

@@ -1,4 +1,4 @@
-// /api/settings round trip against the in-memory DB: telegram.voiceReplies
+// /api/settings round trip against the in-memory DB: telegram.voiceReplies, voice.kokoroDtype
 // (read default, PUT each value, reject bad ones) via the Hono app.
 import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -139,5 +139,34 @@ describe("telegram.voiceTurn via /api/settings", () => {
     for (const [, key] of cases) repo.setSetting(key, 42);
     expect(settings.readSettings().telegram.voiceTurn).toEqual({ model: "fast", effort: "low", chunking: "auto" });
     for (const [, key] of cases) repo.setSetting(key, settings.MK2_SETTING_DEFAULTS[key]);
+  });
+});
+
+describe("voice.kokoroDtype via /api/settings", () => {
+  test("GET default q8; PUT fp16 round-trips; a bad value is rejected with its path and changes nothing", async () => {
+    const doc = (await (await app.request("/")).json()) as { voice: { kokoroDtype: string } };
+    expect(doc.voice.kokoroDtype).toBe("q8");
+    expect(settings.MK2_SETTING_DEFAULTS["voice.kokoroDtype"]).toBe("q8");
+
+    const res = await put({ voice: { kokoroDtype: "fp16" } });
+    expect(res.status).toBe(200);
+    const after = (await res.json()) as { voice: { kokoroDtype: string }; changed: string[] };
+    expect(after.voice.kokoroDtype).toBe("fp16");
+    expect(after.changed).toEqual(["voice.kokoroDtype"]);
+    expect(repo.getSetting<string | null>("voice.kokoroDtype", null)).toBe("fp16");
+    expect(settings.readSettings().voice.kokoroDtype).toBe("fp16");
+
+    for (const bad of ["q4f16", "FP16", 16]) {
+      const r = await put({ voice: { kokoroDtype: bad } });
+      expect(r.status).toBe(400);
+      const body = (await r.json()) as { error: string; issues: { path: string }[] };
+      expect(body.error).toBe("invalid settings");
+      expect(body.issues.map((i) => i.path)).toEqual(["voice.kokoroDtype"]);
+    }
+    expect(settings.readSettings().voice.kokoroDtype).toBe("fp16");
+
+    const back = await put({ voice: { kokoroDtype: "q8" } });
+    expect(((await back.json()) as { voice: { kokoroDtype: string } }).voice.kokoroDtype).toBe("q8");
+    expect(settings.readSettings().voice.kokoroDtype).toBe("q8");
   });
 });

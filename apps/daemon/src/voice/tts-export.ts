@@ -5,7 +5,7 @@
 // Text is reduced to plain speakable prose and capped at TTS_EXPORT_MAX_CHARS on a
 // sentence boundary — the text copy of the reply carries the rest.
 import { log } from "../util/log";
-import { loaderStatus, preload, synthesizePcm, voiceSettings, type PcmResult, type SynthOptions } from "./index";
+import { ensureKokoro, loaderStatus, synthesizePcm, voiceSettings, type PcmResult, type SynthOptions } from "./index";
 import { drain, findFfmpeg, iterateStream } from "./stt";
 import { speakableText, splitSentences } from "./text";
 
@@ -127,12 +127,14 @@ export async function encodeOggOpus(audio: Float32Array, sampleRate: number): Pr
  * Text → ogg/opus voice note with the configured Kokoro voice/speed (overridable).
  * Loads the model on first use when `speak` has not already done so (the same
  * instance — never a second model). One pass, nothing cached. Backs ctx.synthesize.
+ * ensureKokoro(), not preload(): the ack warm-up (~16 s of Kokoro work, every synthesis
+ * ~1.8× slower meanwhile) is for local speech only — voice notes never play those WAVs.
  */
 export async function synthesizeToOggOpus(text: string, opts: SynthOptions = {}): Promise<OggOpusResult> {
   const clean = capForVoiceNote(text);
   if (!clean) throw new Error("nothing to say");
   if (!ffmpegResolver()) throw new Error("ffmpeg not found — brew install ffmpeg");
-  if (!(await preload())) {
+  if (!(await ensureKokoro())) {
     const err = loaderStatus().error;
     throw new Error(`voice model unavailable${err ? `: ${err}` : ""}`);
   }
@@ -147,7 +149,8 @@ export async function synthesizeToOggOpus(text: string, opts: SynthOptions = {})
 // ── Multi-note replies ─────────────────────────────────────────────────────────
 // A long reply rendered as one note keeps the user waiting for the whole synthesis +
 // encode + upload. Instead: a short lead note goes out first, the rest follows while
-// it is being listened to.
+// it is being listened to. Synthesis and encode never run side by side (see
+// synthesizeVoiceNotes): Kokoro (~0.49× real time on q8/cpu) would starve ffmpeg.
 
 /** Setting `telegram.voiceTurn.chunking`: "auto" (short reply → one note; longer → early first note + the rest) | "single" (always one note). */
 export type VoiceChunking = "auto" | "single";
@@ -222,15 +225,17 @@ export function _setSynthForTests(fn: ((text: string, opts?: SynthOptions) => Pr
 }
 
 /**
- * Text → 1..3 ogg/opus voice notes, yielded strictly in order. The PCM for note N+1 starts
- * synthesizing as soon as note N's PCM exists, i.e. while N is being encoded and (because the
- * generator is suspended at `yield`) uploaded by the consumer. One synthesis at a time.
+ * Text → 1..3 ogg/opus voice notes, yielded strictly in order. Note N+1 starts synthesizing
+ * only once note N is encoded, right before N is yielded, so it overlaps the consumer's
+ * (network-bound) upload of N but never N's encode: ONNX Runtime's threads starve ffmpeg
+ * (measured on an M2: a 4.5 s note's encode went from ~0.3 s to 2.6 s beside a synthesis,
+ * delaying a 6-sentence reply's first note from ~2.3 s to 4.8 s). One synthesis at a time.
  */
 export async function* synthesizeVoiceNotes(text: string, opts: SynthOptions & { chunking?: VoiceChunking; signal?: AbortSignal } = {}): AsyncGenerator<VoiceNote, void, void> {
   const { chunking, signal, ...synth } = opts;
   if (!capForVoiceNote(text)) throw new Error("nothing to say");
   if (!ffmpegResolver()) throw new Error("ffmpeg not found — brew install ffmpeg");
-  if (!(await preload())) {
+  if (!(await ensureKokoro())) {
     const err = loaderStatus().error;
     throw new Error(`voice model unavailable${err ? `: ${err}` : ""}`);
   }
@@ -247,13 +252,14 @@ export async function* synthesizeVoiceNotes(text: string, opts: SynthOptions & {
   let pending: ReturnType<typeof start> | null = start(0);
   for (let i = 0; i < count && pending; i++) {
     const { pcm, ms: synthMs } = await pending;
-    // Next note's synthesis overlaps this note's encode + the consumer's upload.
-    pending = i + 1 < count && !signal?.aborted ? start(i + 1) : null;
+    pending = null;
     const t1 = Date.now();
     const ogg = await encodeOggOpus(pcm.audio, pcm.sampleRate);
     const encodeMs = Date.now() - t1;
     const durationSec = pcm.audio.length / pcm.sampleRate;
     log(`voice: rendered note ${i + 1}/${count} ${durationSec.toFixed(1)}s (${Math.round(ogg.byteLength / 1024)} KB, ${chunks[i]!.length} chars) synth ${synthMs}ms + encode ${encodeMs}ms`);
+    // Next note's synthesis overlaps the consumer's upload of this one, never this encode.
+    pending = i + 1 < count && !signal?.aborted ? start(i + 1) : null;
     yield { ogg, durationSec, text: pcm.text, index: i, count, last: i === count - 1, synthMs, encodeMs };
     if (signal?.aborted) return;
   }

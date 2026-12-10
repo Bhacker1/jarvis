@@ -1,7 +1,7 @@
 // synthesizeToOggOpus without a model or ffmpeg: a fake Kokoro + a stubbed ffmpeg child
 // (captures stdin PCM, emits fake ogg bytes). Text capping and markdown stripping.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { _resetAckWarmForTests, warmAcks } from "../ack";
+import { _resetAckWarmForTests, ackCache, warmAcks } from "../ack";
 import { _setKokoroForTests } from "../kokoro";
 import { splitSentences } from "../text";
 import {
@@ -91,8 +91,8 @@ describe("synthesizeToOggOpus", () => {
   const lastCallFor = (text: string) => tts.calls.filter((c) => c.text === text).at(-1);
   beforeAll(async () => {
     _setKokoroForTests(tts as never);
-    // preload() fires warmAcks() in the background once Kokoro is "ready"; run it to
-    // completion here so the fallback phrases never interleave with recorded calls.
+    // Voice notes no longer trigger warmAcks() (ensureKokoro, not preload), but other
+    // callers may; run it to completion here so the fallback phrases never interleave.
     _resetAckWarmForTests();
     await warmAcks();
     tts.calls.length = 0;
@@ -427,6 +427,64 @@ describe("synthesizeVoiceNotes", () => {
     expect(seen.map((s) => s.started)).toEqual([2, 3, 3]);
     expect(f.maxInFlight()).toBe(1);
     expect(spawns).toBe(3);
+  });
+
+  test("the next synthesis starts only after this note's encode, before the consumer gets the note", async () => {
+    const events: string[] = [];
+    let synthN = 0;
+    let encN = 0;
+    const restoreSynth = _setSynthForTests(async (text) => {
+      const i = synthN++;
+      events.push(`synth(${i}) start`);
+      await Bun.sleep(3);
+      events.push(`synth(${i}) end`);
+      return { audio: new Float32Array(text.length * 240), sampleRate: 24_000, text };
+    });
+    const restoreEnc = _setEncoderForTests({
+      spawn: () => {
+        const i = encN++;
+        events.push(`encode(${i}) start`);
+        const { child } = fakeChild();
+        const exited = child.exited.then(async (code) => {
+          await Bun.sleep(3); // a synthesis running beside the encode would show up in here
+          events.push(`encode(${i}) end`);
+          return code;
+        });
+        return { ...child, exited };
+      },
+    });
+    let synth1StartedBeforeResume = false;
+    try {
+      for await (const note of synthesizeVoiceNotes(prose(6), { speed: 1 })) {
+        events.push(`consumer note ${note.index}`);
+        if (note.index === 0) synth1StartedBeforeResume = events.includes("synth(1) start");
+        await Bun.sleep(5); // "uploading"
+      }
+    } finally {
+      restoreEnc();
+      restoreSynth();
+    }
+    expect(events).toEqual([
+      "synth(0) start",
+      "synth(0) end",
+      "encode(0) start",
+      "encode(0) end",
+      "synth(1) start",
+      "consumer note 0",
+      "synth(1) end",
+      "encode(1) start",
+      "encode(1) end",
+      "consumer note 1",
+    ]);
+    expect(synth1StartedBeforeResume).toBe(true);
+  });
+
+  test("rendering voice notes never warms the acknowledgement cache", async () => {
+    _resetAckWarmForTests();
+    for await (const n of synthesizeVoiceNotes("Good evening, sir.")) expect(n.index).toBe(0);
+    await synthesizeToOggOpus("Good evening, sir.");
+    await Bun.sleep(20);
+    expect(ackCache.size).toBe(0);
   });
 
   test("synthesis failure on note 2: note 1 is yielded, then the iterator throws; nothing unhandled", async () => {

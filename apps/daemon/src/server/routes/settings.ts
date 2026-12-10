@@ -46,6 +46,8 @@ export const MK2_SETTING_DEFAULTS = {
   "voice.kokoroVoice": DEFAULT_KOKORO_VOICE,
   "voice.speed": DEFAULT_SPEED,
   "voice.sttModel": DEFAULT_STT_MODEL_ID,
+  /** Kokoro weights: "fp16" ≈ 2× faster synthesis on Apple Silicon (one-time 163 MB download); "q8" = default. */
+  "voice.kokoroDtype": "q8" as "q8" | "fp16",
   "telegram.transcribeVoice": true,
   "telegram.voiceReplies": "mirror" as "off" | "mirror" | "always",
   "telegram.voiceOnly": false,
@@ -151,6 +153,8 @@ export const SettingsUpdate = z
         speed: z.number().min(SPEED_MIN).max(SPEED_MAX).optional(),
         /** Whisper model for speech-to-text (voice notes). Loaded on first use. */
         sttModel: hfModelString.optional(),
+        /** Kokoro weights: "q8" (default) or "fp16" (≈ 2× faster, 163 MB download; loads in the background while q8 keeps speaking). */
+        kokoroDtype: z.enum(["q8", "fp16"]).optional(),
       })
       .optional(),
     telegram: z
@@ -260,6 +264,7 @@ export function readSettings() {
       kokoroVoice: get("voice.kokoroVoice"),
       speed: get("voice.speed"),
       sttModel: get("voice.sttModel"),
+      kokoroDtype: get("voice.kokoroDtype"),
     },
     telegram: {
       transcribeVoice: get("telegram.transcribeVoice"),
@@ -355,6 +360,7 @@ export function applySettings(u: SettingsUpdate): string[] {
     if (u.voice.kokoroVoice !== undefined) set("voice.kokoroVoice", u.voice.kokoroVoice);
     if (u.voice.speed !== undefined) set("voice.speed", u.voice.speed);
     if (u.voice.sttModel !== undefined) set("voice.sttModel", u.voice.sttModel);
+    if (u.voice.kokoroDtype !== undefined) set("voice.kokoroDtype", u.voice.kokoroDtype);
   }
   if (u.telegram?.transcribeVoice !== undefined) set("telegram.transcribeVoice", u.telegram.transcribeVoice);
   if (u.telegram?.voiceReplies !== undefined) set("telegram.voiceReplies", u.telegram.voiceReplies);

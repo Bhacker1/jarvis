@@ -3,7 +3,8 @@
 // ctx.speak (connectors, pulse deliveries) and /api/voice/speak.
 //
 //   startVoice()/stopVoice()        — boot hooks (background preloads; see bootPreloadPlan)
-//   preload()                       — begin loading the model now
+//   preload()                       — begin loading the model now (+ ack warm-up for local speech)
+//   ensureKokoro()                  — load the model only (Telegram voice notes)
 //   getVoiceStatus()                — contract for GET /api/voice/status
 //   synthesize(text, opts)          — one WAV (PCM16 mono 24 kHz) + duration
 //   synthesizePcm(text, opts)       — the float PCM behind it (also feeds tts-export.ts → ogg/opus)
@@ -20,7 +21,7 @@ import path from "node:path";
 import { DATA_DIR } from "../config";
 import * as repo from "../db/repo";
 import { log, warn } from "../util/log";
-import { KOKORO_SAMPLE_RATE, MODEL_DIR, isKokoroCached, isKokoroReady, loadKokoro, loaderStatus, unloadKokoro } from "./kokoro";
+import { DEFAULT_KOKORO_DTYPE, KOKORO_SAMPLE_RATE, MODEL_DIR, type KokoroDtype, isKokoroCached, isKokoroReady, kokoroNow, loaderStatus, normalizeKokoroDtype, unloadKokoro } from "./kokoro";
 import { DEFAULT_STT_MODEL_ID, type TranscribeOptions, type TranscribeResult, isWhisperCached, preloadWhisper, sttLoaderStatus, sttModelSizeMb, transcribe as transcribeAudio, unloadWhisper } from "./stt";
 import { SpeechQueue } from "./queue";
 import { SPEAK_MAX_CHARS, speakableText, splitSentences } from "./text";
@@ -33,7 +34,7 @@ export { encodeWavPcm16, parseWavHeader, concatFloat32 } from "./wav";
 export { SpeechQueue } from "./queue";
 export { KOKORO_VOICES, DEFAULT_KOKORO_VOICE, DEFAULT_SPEED, SPEED_MIN, SPEED_MAX, clampSpeed, isKokoroVoice } from "./voices";
 export type { VoiceInfo } from "./voices";
-export { KOKORO_MODEL_ID, MODEL_DIR, isKokoroCached, loaderStatus } from "./kokoro";
+export { KOKORO_MODEL_ID, MODEL_DIR, isKokoroCached, loaderStatus, DEFAULT_KOKORO_DTYPE, KOKORO_DTYPE_FILES, KOKORO_RETRY_COOLDOWN_MS, kokoroNow, normalizeKokoroDtype, type KokoroDtype } from "./kokoro";
 export { DEFAULT_STT_MODEL_ID, STT_SAMPLE_RATE, STT_MAX_SECONDS, decodeToPcm16k, isWhisperCached, loadWhisper, normalizeTranscript, preloadWhisper, sttLoaderStatus, unloadWhisper } from "./stt";
 export type { TranscribeOptions, TranscribeResult, SttLoaderStatus } from "./stt";
 export { platform, isMac, canPlayLocally, canSay, which } from "./platform";
@@ -53,6 +54,8 @@ export interface VoiceSettings {
   speed: number;
   /** Whisper model id for speech-to-text (`voice.sttModel`). */
   sttModel: string;
+  /** Kokoro weights (`voice.kokoroDtype`): "q8" (default) or the opt-in, ~2× faster "fp16". */
+  kokoroDtype: KokoroDtype;
 }
 
 export interface SynthOptions {
@@ -90,6 +93,8 @@ export interface VoiceStatus {
   platform: string;
   /** Speech-to-text (Whisper) model state; preloaded in the background at boot once cached, else loads (and downloads) on the first voice note. */
   stt: { modelId: string; ready: boolean; loading: boolean; error: string | null; loadMs: number | null; detail: string };
+  /** Dtype of the loaded Kokoro weights (absent while none is loaded); setting `voice.kokoroDtype` is the configured one. */
+  kokoroDtype?: KokoroDtype;
 }
 
 export class VoiceLoadingError extends Error {
@@ -122,6 +127,7 @@ export function voiceSettings(): VoiceSettings {
     kokoroVoice: isKokoroVoice(kv) ? kv : DEFAULT_KOKORO_VOICE,
     speed: clampSpeed(setting<number>("voice.speed", DEFAULT_SPEED)),
     sttModel: String(setting<string>("voice.sttModel", DEFAULT_STT_MODEL_ID) || DEFAULT_STT_MODEL_ID),
+    kokoroDtype: normalizeKokoroDtype(setting<unknown>("voice.kokoroDtype", DEFAULT_KOKORO_DTYPE)),
   };
 }
 
@@ -149,8 +155,11 @@ export function getVoiceStatus(): VoiceStatus {
   const kokoro = s.engine === "kokoro";
   let detail: string | undefined;
   if (!kokoro) detail = `macOS say (${s.voice})`;
-  else if (l.ready) detail = `Kokoro-82M ready${l.loadMs !== null ? ` (loaded in ${l.loadMs}ms)` : ""}`;
-  else if (l.loading) detail = "Kokoro-82M loading (first run downloads ~90 MB)";
+  else if (l.ready) {
+    const loaded = l.dtype ?? DEFAULT_KOKORO_DTYPE;
+    detail = `Kokoro-82M${loaded !== DEFAULT_KOKORO_DTYPE ? ` ${loaded}` : ""} ready${l.loadMs !== null ? ` (loaded in ${l.loadMs}ms)` : ""}`;
+    if (loaded !== s.kokoroDtype) detail += `; ${s.kokoroDtype} ${l.loading ? "loading" : l.error ? `failed: ${l.error}` : "pending (loads with the next synthesis)"}`;
+  } else if (l.loading) detail = `Kokoro-82M loading (first run downloads ~${s.kokoroDtype === "fp16" ? 163 : 90} MB)`;
   else if (l.error) detail = `Kokoro failed: ${l.error}; using macOS say (${s.voice})`;
   else detail = "Kokoro-82M not loaded yet (POST /api/voice/preload)";
   const st = sttLoaderStatus();
@@ -176,7 +185,23 @@ export function getVoiceStatus(): VoiceStatus {
     playback: canPlayLocally() ? "afplay" : "none",
     platform: platform(),
     stt: { modelId: sttModel, ready: st.ready, loading: st.loading, error: st.error, loadMs: st.loadMs, detail: sttDetail },
+    ...(l.dtype ? { kokoroDtype: l.dtype } : {}),
   };
+}
+
+/**
+ * Load Kokoro now (idempotent) in the configured dtype — or serve whichever dtype is
+ * already loaded while that one loads in the background (kokoroNow). Resolves once an
+ * instance is usable; never throws. No acknowledgement warm-up: Telegram uses this and
+ * never plays those WAVs, and the warm-up (~16 s of synthesis) slows its replies ~1.8×.
+ */
+export async function ensureKokoro(): Promise<boolean> {
+  try {
+    await kokoroNow(voiceSettings().kokoroDtype);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -185,13 +210,9 @@ export function getVoiceStatus(): VoiceStatus {
  * (idempotent per voice/speed/address) so the first "Right away, sir." is instant.
  */
 export async function preload(): Promise<boolean> {
-  try {
-    await loadKokoro();
-    void import("./ack").then((m) => m.warmAcks()).catch(() => {});
-    return true;
-  } catch {
-    return false;
-  }
+  if (!(await ensureKokoro())) return false;
+  void import("./ack").then((m) => m.warmAcks()).catch(() => {});
+  return true;
 }
 
 export interface BootPreloadInputs {
@@ -226,11 +247,13 @@ export async function startVoice(): Promise<void> {
   try {
     const plan = bootPreloadPlan(s, {
       telegramVoiceReplies: setting<unknown>("telegram.voiceReplies", "mirror"),
-      kokoroCached: isKokoroCached(),
+      // Either file lets ensureKokoro() answer without a first download (a missing opt-in dtype then loads in the background).
+      kokoroCached: isKokoroCached(MODEL_DIR, s.kokoroDtype) || isKokoroCached(MODEL_DIR, DEFAULT_KOKORO_DTYPE),
       whisperCached: isWhisperCached(s.sttModel),
     });
     if (plan.kokoro && !(s.enabled && s.engine === "kokoro")) {
-      void preload().then((ok) => {
+      // Model only: the ack warm-up would compete with the very replies this preload speeds up.
+      void ensureKokoro().then((ok) => {
         if (!ok) warn("voice: Kokoro preload for Telegram voice replies failed; it loads on the first reply");
       });
     }
@@ -260,8 +283,10 @@ export const isVoiceStarted = () => started;
 // ---------------------------------------------------------------------------
 
 function requireKokoro() {
-  if (isKokoroReady()) return loadKokoro();
-  void loadKokoro().catch(() => {});
+  // Any loaded dtype serves now; a switch to the configured one happens in the background.
+  const dtype = voiceSettings().kokoroDtype;
+  if (isKokoroReady()) return kokoroNow(dtype);
+  void kokoroNow(dtype).catch(() => {});
   throw new VoiceLoadingError(loaderStatus().error ? `voice model unavailable: ${loaderStatus().error}` : "voice model is loading");
 }
 
