@@ -16,7 +16,7 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { dayKey } from "../pulse/quiet";
-import { classifyPortalPage, normalizePowerSchool, parseGradesHome, parseScoresPage, pickCurrentTerm, type PsDetail, type PsScoresPage } from "./powerschool-parse";
+import { classifyPortalPage, normalizePowerSchool, parseGradesHome, parsePortalDate, parseScoresPage, pickCurrentTerm, type PsDetail, type PsScoresPage } from "./powerschool-parse";
 import { zonedEpoch } from "./time";
 import type { ProviderStatus, SchoolProvider, SchoolSyncData } from "./types";
 import { SchoolSyncError } from "./types";
@@ -51,6 +51,8 @@ export interface PowerSchoolConfig {
   autoRenewSession: boolean;
   debugCapture: boolean;
   timezone: string;
+  /** "auto" or a chosen quarter ("Q2"): which term's score pages to read. */
+  quarter?: string;
 }
 
 export interface PowerSchoolDeps {
@@ -61,6 +63,8 @@ export interface PowerSchoolDeps {
   /** JARVIS data dir; debug captures go to <dataDir>/school-debug. */
   dataDir: string;
   log?: (level: "debug" | "info" | "warn" | "error", msg: string, extra?: Record<string, unknown>) => void;
+  /** Quarter dates seen on the grades page, e.g. { Q2: { begin, end } } (ISO days). */
+  onTermDates?: (dates: Record<string, { begin: string; end: string }>) => void;
   /** Pause between page loads (be polite to the portal). */
   politeDelayMs?: number;
   /** How long the owner has to finish signing in. */
@@ -231,11 +235,22 @@ export class PowerSchoolProvider implements SchoolProvider {
         );
       }
 
+      const termDates: Record<string, { begin: string; end: string }> = {};
+      for (const cls of parsed.classes)
+        for (const t of cls.terms) {
+          const b = parsePortalDate(t.begDate), e = parsePortalDate(t.endDate);
+          if (/^Q[1-4]$/.test(t.term) && b && e && !termDates[t.term]) termDates[t.term] = { begin: b, end: e };
+        }
+      if (Object.keys(termDates).length) {
+        try { this.deps.onTermDates?.(termDates); } catch { /* best effort */ }
+      }
+
       const details: PsDetail[] = [];
       const warnings: string[] = [];
       let wanted = 0;
       for (const cls of parsed.classes) {
-        const term = pickCurrentTerm(cls, today);
+        const chosen = cfg.quarter && cfg.quarter !== "auto" ? cls.terms.find((t) => t.term === cfg.quarter && t.href) : undefined;
+        const term = chosen ?? pickCurrentTerm(cls, today);
         if (!term?.href) continue;
         wanted++;
         let url: string;

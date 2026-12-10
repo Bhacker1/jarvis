@@ -886,6 +886,48 @@ function PowerschoolOptions({ status, onStatus }: { status: SchoolStatus; onStat
         onChange={(v) => update({ powerschool: { debugCapture: v } })}
       />
 
+      <Field
+        label="Current quarter"
+        hint={
+          status.term.current
+            ? `Highlighting ${status.term.current.label}: work due before ${status.term.current.start} is left out of due, overdue and reminders.`
+            : "Auto picks the quarter PowerSchool says is running. Sync PowerSchool once to learn the quarter dates."
+        }
+      >
+        {() => (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <select
+              className="rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-sm"
+              value={status.term.quarter}
+              disabled={busy}
+              onChange={(e) => update({ term: { quarter: e.target.value as "auto" | "Q1" | "Q2" | "Q3" | "Q4" } })}
+            >
+              <option value="auto">Auto</option>
+              {(["Q1", "Q2", "Q3", "Q4"] as const).map((q) => {
+                const k = status.term.known.find((t) => t.term === q);
+                return (
+                  <option key={q} value={q}>
+                    {k ? `${q} (${k.begin} to ${k.end})` : q}
+                  </option>
+                );
+              })}
+            </select>
+            <Input
+              type="date"
+              aria-label="Custom quarter start"
+              value={status.term.start ?? ""}
+              disabled={busy}
+              onChange={(e) => update({ term: { start: e.target.value || null } })}
+            />
+            {status.term.start && (
+              <Button disabled={busy} onClick={() => update({ term: { start: null } })}>
+                Clear start date
+              </Button>
+            )}
+          </div>
+        )}
+      </Field>
+
       <div className="mt-auto flex min-w-0 flex-wrap items-center gap-2">
         <Button
           variant="primary"

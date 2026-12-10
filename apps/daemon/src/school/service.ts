@@ -24,7 +24,9 @@ import { type AssignmentFilter, buildGrades, buildOverview, filterAssignments, t
 import type { SigninOutcome } from "./powerschool";
 import { planReminders, type ReminderSource, type ReminderState } from "./reminders";
 import { classroomDue, nextClassroomSyncAt, nextPowerschoolSyncAt, powerschoolDue } from "./schedule";
-import { applySchoolSettings, portalOrigin, SCHOOL_KEYS, type SchoolSettings } from "./settings";
+import { applySchoolSettings, currentTermWindow, portalOrigin, SCHOOL_KEYS, type SchoolSettings } from "./settings";
+import { dayKey } from "../pulse/quiet";
+import { zonedEpoch } from "./time";
 import * as store from "./store";
 import { DAY_MS } from "./time";
 import { type SchoolProvider, SchoolSyncError } from "./types";
@@ -141,10 +143,25 @@ export class SchoolService {
     return st.troubleSince !== null && st.lastErrorCode === "needs_signin" && !s.autoRenewSession;
   }
 
+  /** The highlighted quarter (null = no filter), in the owner's timezone. */
+  termWindow(now: number = this.deps.now(), s: SchoolSettings = this.deps.settings()) {
+    return currentTermWindow(s.term, dayKey(now, s.timezone));
+  }
+
+  /** Stored work minus anything due before the highlighted quarter began (undated work stays). */
+  private inTerm(source: SchoolSource, now: number, s: SchoolSettings = this.deps.settings()): store.StoredAssignment[] {
+    const rows = store.listAssignments(source, now);
+    const w = this.termWindow(now, s);
+    if (!w) return rows;
+    const [y, m, d] = w.start.split("-").map(Number);
+    const startMs = zonedEpoch(y!, m!, d!, 0, 0, s.timezone);
+    return rows.filter((a) => a.dueAt === null || a.dueAt >= startMs);
+  }
+
   /** Rows the "overdue" views are built from: Classroom, or PowerSchool's missing flags while Classroom has never synced. */
   private openWork(now: number): { classroom: store.StoredAssignment[]; powerschool: store.StoredAssignment[]; overdueFrom: store.StoredAssignment[] } {
-    const classroom = store.listAssignments("classroom", now);
-    const powerschool = store.listAssignments("powerschool", now);
+    const classroom = this.inTerm("classroom", now);
+    const powerschool = this.inTerm("powerschool", now);
     const classroomSynced = store.getSyncState("classroom").lastSuccessAt !== null;
     return { classroom, powerschool, overdueFrom: classroomSynced ? classroom : powerschool.filter((a) => a.missing) };
   }
@@ -179,6 +196,12 @@ export class SchoolService {
         lastError: this.lastDeliveryError,
       },
       powerschoolSettings: { url: s.powerschoolUrl, autoRenewSession: s.autoRenewSession, debugCapture: s.debugCapture },
+      term: {
+        quarter: s.term.quarter,
+        start: s.term.start,
+        current: this.termWindow(now, s),
+        known: Object.entries(s.term.dates).map(([term, v]) => ({ term, begin: v.begin, end: v.end })).sort((a, b) => a.begin.localeCompare(b.begin)),
+      },
       timezone: s.timezone,
     };
   }
@@ -207,7 +230,7 @@ export class SchoolService {
   /** Assignments of one source (default Classroom, the to-do source), filtered. */
   assignments(filter: AssignmentFilter & { source?: SchoolSource } = {}): SchoolAssignmentList {
     const now = this.deps.now();
-    return filterAssignments(store.listAssignments(filter.source ?? "classroom", now).map(toWire), filter, now);
+    return filterAssignments(this.inTerm(filter.source ?? "classroom", now).map(toWire), filter, now);
   }
 
   // -------------------------------------------------------------------------
@@ -301,7 +324,7 @@ export class SchoolService {
 
   /** Everything the pure reminder engine needs, read from the store at `now`. */
   reminderState(now: number = this.deps.now(), s: SchoolSettings = this.deps.settings()): ReminderState {
-    const powerschool = store.listAssignments("powerschool", now);
+    const powerschool = this.inTerm("powerschool", now, s);
     return {
       now,
       tz: s.timezone,
@@ -312,7 +335,7 @@ export class SchoolService {
       digestTime: s.digestTime,
       classroom: this.reminderSource("classroom"),
       powerschool: this.reminderSource("powerschool"),
-      assignments: store.listAssignments("classroom", now).map((a) => ({ id: a.id, courseId: a.courseId, courseName: a.courseName, title: a.title, dueAt: a.dueAt, link: a.link, status: a.status })),
+      assignments: this.inTerm("classroom", now, s).map((a) => ({ id: a.id, courseId: a.courseId, courseName: a.courseName, title: a.title, dueAt: a.dueAt, link: a.link, status: a.status })),
       gradeChanges: store.gradeChangesSince("powerschool", now - GRADE_WINDOW_MS).map((g) => ({
         id: g.id,
         courseName: g.courseName,

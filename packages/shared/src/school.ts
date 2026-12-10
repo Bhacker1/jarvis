@@ -123,6 +123,13 @@ export const SchoolStatus = z.object({
     /** Save fetched portal HTML under the data dir for parser tuning. */
     debugCapture: z.boolean(),
   }),
+  /** Which quarter is highlighted; earlier work is left out of due/overdue views. */
+  term: z.object({
+    quarter: z.string(),
+    start: z.string().nullable(),
+    current: z.object({ label: z.string(), start: z.string(), end: z.string().nullable() }).nullable(),
+    known: z.array(z.object({ term: z.string(), begin: z.string(), end: z.string() })),
+  }),
   timezone: z.string(),
 });
 export type SchoolStatus = z.infer<typeof SchoolStatus>;
@@ -226,6 +233,12 @@ export const SchoolSettingsUpdate = z.object({
       url: z.string().trim().max(200).optional(),
       autoRenewSession: z.boolean().optional(),
       debugCapture: z.boolean().optional(),
+    })
+    .optional(),
+  term: z
+    .object({
+      quarter: z.enum(["auto", "Q1", "Q2", "Q3", "Q4"]).optional(),
+      start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD").nullable().optional(),
     })
     .optional(),
 });

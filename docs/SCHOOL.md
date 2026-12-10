@@ -287,3 +287,7 @@ The fixtures were written from the standard PowerSchool student-portal markup, n
 district's portal. Until the first real sign-in, these remain unverified: the live Classroom calls with the
 school account, the district portal's actual markup and session lifetime, the sign-in window with the school's
 identity provider, session-cookie persistence across Chrome restarts, and real Telegram delivery.
+
+## Current quarter
+
+School settings → "Current quarter": Auto (the quarter PowerSchool says is running), Q1–Q4, or a custom start date. Work due before the quarter starts is left out of due/overdue buckets, counts, the digest and reminders (grades are untouched). Quarter dates are learned on each PowerSchool sync (`school.term.dates`); a chosen quarter also decides which score pages are read.

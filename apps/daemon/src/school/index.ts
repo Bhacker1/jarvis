@@ -100,8 +100,9 @@ function createService(): SchoolService {
     browser: chromePortalBrowser({ dataDir: DATA_DIR, log, getSetting: <T>(key: string, fallback: T): T => getSetting<T>(key, fallback) }),
     config: () => {
       const s = schoolSettings();
-      return { origin: s.powerschoolUrl, connected: s.powerschoolConnected, autoRenewSession: s.autoRenewSession, debugCapture: s.debugCapture, timezone: s.timezone };
+      return { origin: s.powerschoolUrl, connected: s.powerschoolConnected, autoRenewSession: s.autoRenewSession, debugCapture: s.debugCapture, timezone: s.timezone, quarter: s.term.quarter };
     },
+    onTermDates: (dates) => setSetting(SCHOOL_KEYS.termDates, dates),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     dataDir: DATA_DIR,

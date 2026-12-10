@@ -19,6 +19,12 @@ export const SCHOOL_KEYS = {
   autoRenewSession: "school.powerschool.autoRenewSession",
   /** Save fetched portal HTML under <dataDir>/school-debug (default false). */
   debugCapture: "school.powerschool.debugCapture",
+  /** "auto" | "Q1".."Q4": which quarter the School page treats as current. */
+  termQuarter: "school.term.quarter",
+  /** Optional manual start date (YYYY-MM-DD) overriding the quarter's dates. */
+  termStart: "school.term.start",
+  /** Quarter dates learned from PowerSchool: { Q2: { begin, end } }. */
+  termDates: "school.term.dates",
   tag: "school.telegram.tag",
   remindersEnabled: "school.reminders.enabled",
   leadHours: "school.reminders.leadHours",
@@ -35,6 +41,7 @@ export interface SchoolSettings {
   powerschoolConnected: boolean;
   autoRenewSession: boolean;
   debugCapture: boolean;
+  term: { quarter: string; start: string | null; dates: Record<string, { begin: string; end: string }> };
   tag: string;
   remindersEnabled: boolean;
   /** Hours before due, descending, de-duplicated. */
@@ -97,6 +104,7 @@ export function schoolSettings(get: Getter = getSetting): SchoolSettings {
     powerschoolConnected: bool(get<unknown>(SCHOOL_KEYS.powerschoolConnected, false), false),
     autoRenewSession: bool(get<unknown>(SCHOOL_KEYS.autoRenewSession, false), false),
     debugCapture: bool(get<unknown>(SCHOOL_KEYS.debugCapture, false), false),
+    term: readTerm(get),
     tag: typeof tag === "string" && tag.trim() ? tag.trim().slice(0, 40) : DEFAULT_SCHOOL_TAG,
     remindersEnabled: bool(get<unknown>(SCHOOL_KEYS.remindersEnabled, true), true),
     leadHours,
@@ -128,4 +136,48 @@ export function applySchoolSettings(u: SchoolSettingsUpdate, set: (key: string, 
     if (p.autoRenewSession !== undefined) set(SCHOOL_KEYS.autoRenewSession, p.autoRenewSession);
     if (p.debugCapture !== undefined) set(SCHOOL_KEYS.debugCapture, p.debugCapture);
   }
+  const t = u.term;
+  if (t) {
+    if (t.quarter !== undefined) set(SCHOOL_KEYS.termQuarter, t.quarter);
+    if (t.start !== undefined) set(SCHOOL_KEYS.termStart, t.start);
+  }
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const QUARTERS = ["Q1", "Q2", "Q3", "Q4"];
+
+function readTerm(get: Getter): SchoolSettings["term"] {
+  const q = get<unknown>(SCHOOL_KEYS.termQuarter, "auto");
+  const start = get<unknown>(SCHOOL_KEYS.termStart, null);
+  const raw = get<unknown>(SCHOOL_KEYS.termDates, null);
+  const dates: Record<string, { begin: string; end: string }> = {};
+  if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const b = (v as { begin?: unknown })?.begin, e = (v as { end?: unknown })?.end;
+      if (typeof b === "string" && typeof e === "string" && DAY.test(b) && DAY.test(e)) dates[k] = { begin: b, end: e };
+    }
+  }
+  return {
+    quarter: typeof q === "string" && QUARTERS.includes(q) ? q : "auto",
+    start: typeof start === "string" && DAY.test(start) ? start : null,
+    dates,
+  };
+}
+
+/**
+ * The quarter the School page highlights. Work due before `start` is treated as a past
+ * quarter's and left out of due/overdue views, counts and reminders. Null = no filter.
+ */
+export function currentTermWindow(term: SchoolSettings["term"], today: string): { label: string; start: string; end: string | null } | null {
+  const pick = (q: string) => (term.dates[q] ? { label: q, start: term.dates[q]!.begin, end: term.dates[q]!.end } : null);
+  let w: { label: string; start: string; end: string | null } | null = null;
+  if (term.quarter !== "auto") w = pick(term.quarter);
+  else {
+    const qs = QUARTERS.filter((q) => term.dates[q]);
+    const running = qs.find((q) => term.dates[q]!.begin <= today && today <= term.dates[q]!.end);
+    const ended = qs.filter((q) => term.dates[q]!.end < today).at(-1);
+    w = pick(running ?? ended ?? qs[0] ?? "");
+  }
+  if (term.start) return { label: w?.label ?? (term.quarter === "auto" ? "Custom" : term.quarter), start: term.start, end: w?.end ?? null };
+  return w;
 }
