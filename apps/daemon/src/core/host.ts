@@ -218,10 +218,10 @@ async function hostSpeak(text: string, opts?: { voice?: string; speed?: number }
   await voiceSpeak(text, opts);
 }
 
-/** ctx.transcribe → the voice module (local Whisper; model loads on first use). */
-async function hostTranscribe(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }> {
+/** ctx.transcribe → the voice module (local Whisper; preloaded at boot once cached, else loads on first use). */
+async function hostTranscribe(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number; ms: number; cold: boolean }> {
   const r = await voiceTranscribe(audio, opts);
-  return { text: r.text, durationSec: r.durationSec };
+  return { text: r.text, durationSec: r.durationSec, ms: r.ms, cold: r.cold };
 }
 
 /** ctx.synthesize → the voice module (Kokoro → ffmpeg ogg/opus; nothing is played). */

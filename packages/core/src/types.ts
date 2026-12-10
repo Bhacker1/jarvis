@@ -70,9 +70,11 @@ export interface ToolContext {
    *  Resolves when playback finishes. Absent on hosts without audio. */
   speak?(text: string, opts?: { voice?: string; speed?: number }): Promise<void>;
   /** Transcribe spoken audio to text (daemon: local Whisper via ffmpeg + transformers.js; the
-   *  model loads on first use). `audio` is a complete file (ogg/opus, mp3, m4a, wav…).
-   *  Absent on hosts without speech-to-text — channels must degrade gracefully. */
-  transcribe?(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }>;
+   *  model is preloaded in the background at boot once cached, else loads on first use). `audio`
+   *  is a complete file (ogg/opus, mp3, m4a, wav…). `ms` = decode + recognition wall time; `cold`
+   *  = this call had to load the model. Absent on hosts without speech-to-text — channels must
+   *  degrade gracefully. */
+  transcribe?(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number; ms?: number; cold?: boolean }>;
   /** Render speech to a compressed audio file for sending over a channel (daemon: the same local
    *  Kokoro voice as `speak`, encoded by ffmpeg to ogg/opus). Nothing is played locally. Absent on
    *  hosts without text-to-speech — channels must fall back to text only. */

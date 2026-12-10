@@ -32,6 +32,25 @@ export function loaderStatus(): LoaderStatus {
 
 export const isKokoroReady = () => instance !== null;
 
+/**
+ * True when transformers' cache already holds `modelId` (`<dir>/<org>/<name>/` exists and is
+ * non-empty). Boot preloads only cached models, so a restart never starts a surprise download.
+ * Sync; never throws.
+ */
+export function isModelCached(modelId: string, dir: string = MODEL_DIR): boolean {
+  const parts = modelId.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) return false;
+  try {
+    return fs.readdirSync(path.join(dir, ...parts)).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function isKokoroCached(dir: string = MODEL_DIR): boolean {
+  return isModelCached(KOKORO_MODEL_ID, dir);
+}
+
 /** Resolves the shared KokoroTTS; concurrent callers share one load. Rejects (and remembers) on failure. */
 export function loadKokoro(): Promise<KokoroTTS> {
   if (instance) return Promise.resolve(instance);
