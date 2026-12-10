@@ -5,7 +5,7 @@
 // Text is reduced to plain speakable prose and capped at TTS_EXPORT_MAX_CHARS on a
 // sentence boundary — the text copy of the reply carries the rest.
 import { log } from "../util/log";
-import { loaderStatus, preload, synthesizePcm, type SynthOptions } from "./index";
+import { loaderStatus, preload, synthesizePcm, voiceSettings, type PcmResult, type SynthOptions } from "./index";
 import { drain, findFfmpeg, iterateStream } from "./stt";
 import { speakableText, splitSentences } from "./text";
 
@@ -142,4 +142,119 @@ export async function synthesizeToOggOpus(text: string, opts: SynthOptions = {})
   const ogg = await encodeOggOpus(pcm.audio, pcm.sampleRate);
   log(`voice: rendered ${durationSec.toFixed(1)}s voice note (${Math.round(ogg.byteLength / 1024)} KB, ${clean.length} chars) in ${Date.now() - t0}ms`);
   return { ogg, durationSec, text: pcm.text };
+}
+
+// ── Multi-note replies ─────────────────────────────────────────────────────────
+// A long reply rendered as one note keeps the user waiting for the whole synthesis +
+// encode + upload. Instead: a short lead note goes out first, the rest follows while
+// it is being listened to.
+
+/** Setting `telegram.voiceTurn.chunking`: "auto" (short reply → one note; longer → early first note + the rest) | "single" (always one note). */
+export type VoiceChunking = "auto" | "single";
+/** Replies up to about this much speech go out as ONE note. */
+export const VOICE_NOTE_SHORT_SEC = 12;
+/** A lead sentence shorter than this takes the next sentence along (a 1-second note feels broken). */
+export const VOICE_NOTE_LEAD_MIN_SEC = 3;
+/** When the remainder is longer than this it is split once more (never more than VOICE_NOTE_MAX_NOTES notes). */
+export const VOICE_NOTE_SPLIT_REST_SEC = 40;
+export const VOICE_NOTE_MAX_NOTES = 3;
+/** Kokoro speaking rate at speed 1.0, in characters of plain prose per second (measured; see apps/daemon/scripts/voice-bench.ts). */
+export const VOICE_CHARS_PER_SEC = 15;
+
+function validSpeed(speed: number | undefined): number {
+  return typeof speed === "number" && Number.isFinite(speed) && speed > 0 ? speed : 1;
+}
+
+/** Rough duration of `text` when spoken at `speed`. */
+export function estimateSpeechSec(text: string, speed = 1): number {
+  return text.length / (VOICE_CHARS_PER_SEC * validSpeed(speed));
+}
+
+/**
+ * Split a reply into the voice notes it should be sent as (1..VOICE_NOTE_MAX_NOTES), in order.
+ * Never one note per sentence. [] when nothing speakable remains.
+ */
+export function planVoiceNotes(text: string, opts: { chunking?: VoiceChunking; speed?: number } = {}): string[] {
+  const clean = capForVoiceNote(text);
+  if (!clean) return [];
+  const speed = validSpeed(opts.speed);
+  const sentences = splitSentences(clean);
+  if (opts.chunking === "single" || sentences.length <= 1 || estimateSpeechSec(clean, speed) <= VOICE_NOTE_SHORT_SEC) return [clean];
+  // Lead: one sentence, two when the first is too short to stand alone — but always leave a second note.
+  let leadN = 1;
+  while (leadN < 2 && leadN < sentences.length - 1 && estimateSpeechSec(sentences.slice(0, leadN).join(" "), speed) < VOICE_NOTE_LEAD_MIN_SEC) leadN++;
+  const lead = sentences.slice(0, leadN).join(" ");
+  const rest = sentences.slice(leadN);
+  const restText = rest.join(" ");
+  if (rest.length < 2 || estimateSpeechSec(restText, speed) <= VOICE_NOTE_SPLIT_REST_SEC) return [lead, restText];
+  // Split the remainder once, at the sentence boundary that balances the halves (by chars).
+  let best = 1;
+  let bestDiff = Infinity;
+  for (let k = 1; k < rest.length; k++) {
+    const diff = Math.abs(rest.slice(0, k).join(" ").length - rest.slice(k).join(" ").length);
+    if (diff < bestDiff) {
+      best = k;
+      bestDiff = diff;
+    }
+  }
+  return [lead, rest.slice(0, best).join(" "), rest.slice(best).join(" ")];
+}
+
+export interface VoiceNote extends OggOpusResult {
+  /** 0-based position and total number of notes for this reply. */
+  index: number;
+  count: number;
+  last: boolean;
+  /** Wall-clock ms spent synthesizing / encoding this note. */
+  synthMs: number;
+  encodeMs: number;
+}
+
+let synthPcm: (text: string, opts?: SynthOptions) => Promise<PcmResult> = synthesizePcm;
+
+/** Test hook: swap synthesizeVoiceNotes' PCM source (null restores). Returns a restore function. */
+export function _setSynthForTests(fn: ((text: string, opts?: SynthOptions) => Promise<PcmResult>) | null): () => void {
+  const prev = synthPcm;
+  synthPcm = fn ?? synthesizePcm;
+  return () => {
+    synthPcm = prev;
+  };
+}
+
+/**
+ * Text → 1..3 ogg/opus voice notes, yielded strictly in order. The PCM for note N+1 starts
+ * synthesizing as soon as note N's PCM exists, i.e. while N is being encoded and (because the
+ * generator is suspended at `yield`) uploaded by the consumer. One synthesis at a time.
+ */
+export async function* synthesizeVoiceNotes(text: string, opts: SynthOptions & { chunking?: VoiceChunking; signal?: AbortSignal } = {}): AsyncGenerator<VoiceNote, void, void> {
+  const { chunking, signal, ...synth } = opts;
+  if (!capForVoiceNote(text)) throw new Error("nothing to say");
+  if (!ffmpegResolver()) throw new Error("ffmpeg not found — brew install ffmpeg");
+  if (!(await preload())) {
+    const err = loaderStatus().error;
+    throw new Error(`voice model unavailable${err ? `: ${err}` : ""}`);
+  }
+  const chunks = planVoiceNotes(text, { chunking, speed: synth.speed ?? voiceSettings().speed });
+  const count = chunks.length;
+  const start = (i: number) => {
+    const t0 = Date.now();
+    const p = synthPcm(chunks[i]!, synth).then((pcm) => ({ pcm, ms: Date.now() - t0 }));
+    // Abandoned when the consumer stops early; the in-order await below still sees the rejection.
+    p.catch(() => {});
+    return p;
+  };
+  if (signal?.aborted) return;
+  let pending: ReturnType<typeof start> | null = start(0);
+  for (let i = 0; i < count && pending; i++) {
+    const { pcm, ms: synthMs } = await pending;
+    // Next note's synthesis overlaps this note's encode + the consumer's upload.
+    pending = i + 1 < count && !signal?.aborted ? start(i + 1) : null;
+    const t1 = Date.now();
+    const ogg = await encodeOggOpus(pcm.audio, pcm.sampleRate);
+    const encodeMs = Date.now() - t1;
+    const durationSec = pcm.audio.length / pcm.sampleRate;
+    log(`voice: rendered note ${i + 1}/${count} ${durationSec.toFixed(1)}s (${Math.round(ogg.byteLength / 1024)} KB, ${chunks[i]!.length} chars) synth ${synthMs}ms + encode ${encodeMs}ms`);
+    yield { ogg, durationSec, text: pcm.text, index: i, count, last: i === count - 1, synthMs, encodeMs };
+    if (signal?.aborted) return;
+  }
 }
