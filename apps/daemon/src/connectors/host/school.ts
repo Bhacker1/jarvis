@@ -14,10 +14,10 @@ export const SCHOOL_REQ = { classroom: "school.classroom", powerschool: "school.
 const requirements: Connector["requirements"] = [
   {
     key: SCHOOL_REQ.classroom,
-    label: "School Google account (Google Classroom)",
+    label: "Google Classroom (browser sign-in or school Google account)",
     kind: "permission",
     optional: true,
-    help: "Enable the Google Classroom API in Google Cloud project 1053867905518, add the school account as a test user on the OAuth consent screen, then open School and press Connect Google Classroom (on the Mac that runs JARVIS).",
+    help: "Open School and press Sign in with browser on the Google Classroom card: a Chrome window opens on the Mac and the owner signs in there (JARVIS never sees the password), then JARVIS reads the To-do pages. Alternatively, if the school allows third-party apps: enable the Google Classroom API in Google Cloud project 1053867905518, add the school account as a test user on the OAuth consent screen, choose the Classroom API mode and press Connect Google Classroom.",
   },
   {
     key: SCHOOL_REQ.powerschool,
@@ -124,7 +124,7 @@ export function schoolTools(): Tool[] {
     defineTool({
       name: "school_sync",
       description:
-        "Fetch Google Classroom and/or PowerSchool right now (the background sync already runs every 30 minutes for Classroom and at most every 2 hours for PowerSchool). Use when the owner says something just changed. Returns what each source did and the new counts.",
+        "Fetch Google Classroom and/or PowerSchool right now (the background sync already runs every 30 minutes for Classroom through the API, and at most every 2 hours between 06:00 and 22:00 for PowerSchool and for Classroom read through the browser). Use when the owner says something just changed. Returns what each source did and the new counts.",
       inputSchema: z.object({ source: z.enum(["all", "classroom", "powerschool"]).default("all") }),
       risk: "write",
       async run(_ctx, input) {
@@ -132,6 +132,17 @@ export function schoolTools(): Tool[] {
         const c = r.status.counts;
         const text = [`Google Classroom: ${r.classroom}`, `PowerSchool: ${r.powerschool}`, `Now: ${c.todo} to do (${c.dueSoon} due within 24 h), ${c.overdue} overdue.`].join("\n");
         return { ...textResult(text, r.ok ? "synced" : "sync had errors"), ...(r.ok ? {} : { isError: true }) };
+      },
+    }),
+    defineTool({
+      name: "school_classroom_signin",
+      description:
+        "Open Google Classroom in a VISIBLE Chrome window on the owner's Mac so they can sign in with their school Google account (their school's sign-in page, any Google check answered by them). Afterwards JARVIS reads their Classroom To-do pages (read-only) instead of using the Classroom API, which their school may block. Only call this when the owner asks to sign in or connect Google Classroom and is at the Mac. Returns immediately. JARVIS never types or stores the password.",
+      inputSchema: z.object({}),
+      risk: "write",
+      async run() {
+        const r = await getSchoolService().classroomBrowserSignin();
+        return { ...textResult(r.message, r.started ? "sign-in window opened" : "sign-in not started"), ...(r.started ? {} : { isError: true }) };
       },
     }),
     defineTool({
@@ -156,7 +167,7 @@ export const schoolConnector: Connector = {
   description: "The owner's school work: Google Classroom assignments (to do, due soon, overdue, with links) and official PowerSchool grades, kept fresh by a background sync with Telegram reminders.",
   requirements,
   guidance:
-    "School data is synced in the background; read it with school_overview first (status, to-do, overdue, grades in one call), then school_assignments for a filtered list or school_grades for grade detail. Google Classroom is the source for what has to be done; PowerSchool is the source for official grades (Classroom points are not term grades, so say which one a number comes from). Quote due times as given (they are already in the owner's timezone) and include the Classroom link when pointing at an assignment. Reminders (due soon, overdue, daily digest, grade changes) are sent automatically, so do not repeat them unprompted. If a source says it needs setup or sign-in, relay its exact steps. school_powerschool_signin opens a window on the Mac: use it only when the owner asks, and never ask for their PowerSchool or Google password.",
+    "School data is synced in the background; read it with school_overview first (status, to-do, overdue, grades in one call), then school_assignments for a filtered list or school_grades for grade detail. Google Classroom is the source for what has to be done; PowerSchool is the source for official grades (Classroom points are not term grades, so say which one a number comes from). Quote due times as given (they are already in the owner's timezone) and include the Classroom link when pointing at an assignment. Reminders (due soon, overdue, daily digest, grade changes) are sent automatically, so do not repeat them unprompted. If a source says it needs setup or sign-in, relay its exact steps. school_classroom_signin and school_powerschool_signin open a window on the Mac: use them only when the owner asks, and never ask for their PowerSchool or Google password.",
   status: () => schoolConnectorStatus(),
   tools: () => schoolTools(),
   async selfTest() {

@@ -6,9 +6,13 @@ import { z } from "zod";
 export const SchoolSource = z.enum(["classroom", "powerschool"]);
 export type SchoolSource = z.infer<typeof SchoolSource>;
 
+/** How Google Classroom is read: the Classroom API (OAuth) or the owner's To-do pages in JARVIS's own browser. */
+export const SchoolClassroomMode = z.enum(["api", "browser"]);
+export type SchoolClassroomMode = z.infer<typeof SchoolClassroomMode>;
+
 /**
  * Derived at read time. Classroom: done = turned in or returned; overdue = not
- * done and past due; todo = everything else. PowerSchool score rows: overdue =
+ * done and past due, or on Classroom's Missing list; todo = everything else. PowerSchool score rows: overdue =
  * flagged missing; done = scored, collected or exempt; todo = not graded yet.
  */
 export const SchoolAssignmentStatus = z.enum(["todo", "overdue", "done"]);
@@ -69,8 +73,10 @@ export const SchoolSourceStatus = z.object({
   lastError: z.string().nullable(),
   /** When the poller will try next (null = not scheduled). */
   nextSyncAt: z.number().nullable(),
-  /** PowerSchool only: a visible sign-in window is open on the Mac. */
+  /** PowerSchool, and Classroom in browser mode: a visible sign-in window is open on the Mac. */
   signinInProgress: z.boolean().optional(),
+  /** Classroom only: read through the API or through JARVIS's browser. */
+  mode: SchoolClassroomMode.optional(),
   /** Last sync numbers, for the status line. */
   courses: z.number(),
   assignments: z.number(),
@@ -235,6 +241,12 @@ export const SchoolSettingsUpdate = z.object({
       debugCapture: z.boolean().optional(),
     })
     .optional(),
+  classroom: z
+    .object({
+      /** api = Classroom API (OAuth); browser = read the To-do pages in JARVIS's browser. */
+      mode: SchoolClassroomMode.optional(),
+    })
+    .optional(),
   term: z
     .object({
       quarter: z.enum(["auto", "Q1", "Q2", "Q3", "Q4"]).optional(),
@@ -244,7 +256,7 @@ export const SchoolSettingsUpdate = z.object({
 });
 export type SchoolSettingsUpdate = z.infer<typeof SchoolSettingsUpdate>;
 
-/** POST /api/school/powerschool/signin (202: the window opens on the Mac; watch `status.powerschool`). */
+/** POST /api/school/powerschool/signin and /api/school/classroom/browser-signin (202: the window opens on the Mac; watch the source's status). */
 export const SchoolSigninResult = z.object({
   started: z.boolean(),
   message: z.string(),

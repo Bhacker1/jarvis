@@ -7,6 +7,7 @@
 // real wiring lives in index.ts.
 import type {
   SchoolAssignmentList,
+  SchoolClassroomMode,
   SchoolConnectResult,
   SchoolGrades,
   SchoolOverview,
@@ -23,7 +24,7 @@ import { overdueGroups, schoolCounts } from "./derive";
 import { type AssignmentFilter, buildGrades, buildOverview, filterAssignments, toWire } from "./format";
 import type { SigninOutcome } from "./powerschool";
 import { planReminders, type ReminderSource, type ReminderState } from "./reminders";
-import { classroomDue, nextClassroomSyncAt, nextPowerschoolSyncAt, powerschoolDue } from "./schedule";
+import { classroomDue, classroomWebDue, nextClassroomSyncAt, nextClassroomWebSyncAt, nextPowerschoolSyncAt, powerschoolDue } from "./schedule";
 import { applySchoolSettings, currentTermWindow, portalOrigin, SCHOOL_KEYS, type SchoolSettings } from "./settings";
 import { dayKey } from "../pulse/quiet";
 import { zonedEpoch } from "./time";
@@ -33,6 +34,7 @@ import { type SchoolProvider, SchoolSyncError } from "./types";
 
 type LogFn = (level: "debug" | "info" | "warn" | "error", msg: string, extra?: Record<string, unknown>) => void;
 
+/** A source the owner signs in to in a visible window of JARVIS's Chrome profile: PowerSchool, and Classroom in browser mode. */
 export interface PowerSchoolLike extends SchoolProvider {
   readonly signinInProgress: boolean;
   signIn(): Promise<SigninOutcome>;
@@ -40,7 +42,10 @@ export interface PowerSchoolLike extends SchoolProvider {
 
 export interface SchoolServiceDeps {
   now(): number;
+  /** Classroom through the API (OAuth). */
   classroom: SchoolProvider;
+  /** Classroom through the owner's To-do pages in JARVIS's browser (classroom-web.ts). */
+  classroomWeb: PowerSchoolLike;
   powerschool: PowerSchoolLike;
   settings(): SchoolSettings;
   setSetting(key: string, value: unknown): void;
@@ -83,11 +88,29 @@ export class SchoolService {
   private lastDeliveryError: string | null = null;
   private lastPruneAt = 0;
   private signinTask: Promise<void> | null = null;
+  private signinSource: SchoolSource | null = null;
 
   constructor(private readonly deps: SchoolServiceDeps) {}
 
-  private provider(source: SchoolSource): SchoolProvider {
-    return source === "classroom" ? this.deps.classroom : this.deps.powerschool;
+  /** How Classroom is read: the owner's choice, else the API when it is connected, else the browser. */
+  classroomMode(s: SchoolSettings = this.deps.settings()): SchoolClassroomMode {
+    if (s.classroomMode) return s.classroomMode;
+    return this.deps.classroom.status().state === "needs_setup" ? "browser" : "api";
+  }
+
+  private provider(source: SchoolSource, s?: SchoolSettings): SchoolProvider {
+    if (source === "powerschool") return this.deps.powerschool;
+    return this.classroomMode(s) === "browser" ? this.deps.classroomWeb : this.deps.classroom;
+  }
+
+  /** Reads through JARVIS's Chrome profile (only one Chrome may hold it at a time). */
+  private usesBrowser(source: SchoolSource, s?: SchoolSettings): boolean {
+    return source === "powerschool" || this.classroomMode(s) === "browser";
+  }
+
+  /** A visible sign-in window holds the Chrome profile right now. */
+  private browserWindowOpen(): boolean {
+    return this.deps.powerschool.signinInProgress || this.deps.classroomWeb.signinInProgress;
   }
 
   // -------------------------------------------------------------------------
@@ -95,7 +118,8 @@ export class SchoolService {
   // -------------------------------------------------------------------------
 
   private sourceStatus(source: SchoolSource, now: number, s: SchoolSettings): SchoolSourceStatus {
-    const provider = this.provider(source);
+    const provider = this.provider(source, s);
+    const mode = source === "classroom" ? this.classroomMode(s) : null;
     const ps = provider.status();
     const st = store.getSyncState(source);
     let state: SchoolSourceState = ps.state;
@@ -113,7 +137,13 @@ export class SchoolService {
       }
     }
     const pollable = ps.state === "ready" && !this.blockedOnOwner(source, s);
-    const nextSyncAt = !pollable ? null : source === "classroom" ? nextClassroomSyncAt(st.lastAttemptAt, now) : nextPowerschoolSyncAt(st.lastAttemptAt, now, s.timezone);
+    const nextSyncAt = !pollable
+      ? null
+      : mode === "browser"
+        ? nextClassroomWebSyncAt({ lastAttemptAt: st.lastAttemptAt, lastSuccessAt: st.lastSuccessAt, failing: st.lastError !== null }, now, s.timezone)
+        : source === "classroom"
+          ? nextClassroomSyncAt(st.lastAttemptAt, now)
+          : nextPowerschoolSyncAt(st.lastAttemptAt, now, s.timezone);
     return {
       id: source,
       label: provider.label,
@@ -127,20 +157,21 @@ export class SchoolService {
       lastError: st.lastError,
       nextSyncAt,
       ...(source === "powerschool" ? { signinInProgress: this.deps.powerschool.signinInProgress } : {}),
+      ...(mode ? { mode, ...(mode === "browser" ? { signinInProgress: this.deps.classroomWeb.signinInProgress } : {}) } : {}),
       courses: st.courses,
       assignments: st.assignments,
     };
   }
 
   /**
-   * The poller does not retry a portal whose session expired: only the owner's
-   * sign-in changes that, and it starts a sync itself. With automatic renewal
-   * switched on the retry is the renewal attempt, so it stays scheduled.
+   * The poller does not retry a browser source whose session expired: only the
+   * owner's sign-in changes that, and it starts a sync itself. With PowerSchool's
+   * automatic renewal switched on the retry is the renewal attempt, so it stays scheduled.
    */
   private blockedOnOwner(source: SchoolSource, s: SchoolSettings): boolean {
-    if (source !== "powerschool") return false;
+    if (!this.usesBrowser(source, s)) return false;
     const st = store.getSyncState(source);
-    return st.troubleSince !== null && st.lastErrorCode === "needs_signin" && !s.autoRenewSession;
+    return st.troubleSince !== null && st.lastErrorCode === "needs_signin" && !(source === "powerschool" && s.autoRenewSession);
   }
 
   /** The highlighted quarter (null = no filter), in the owner's timezone. */
@@ -254,6 +285,9 @@ export class SchoolService {
     const st = provider.status();
     // Not connected (or unusable on this machine): skip cleanly, record nothing.
     if (st.state !== "ready") return { ok: true, text: `skipped: ${st.detail}` };
+    // The other source's sign-in window holds JARVIS's Chrome profile; this read waits for the next pass.
+    const otherWindow = source === "powerschool" ? this.deps.classroomWeb.signinInProgress : this.usesBrowser(source) && this.deps.powerschool.signinInProgress;
+    if (otherWindow) return { ok: true, text: "skipped: a sign-in window is open on the Mac; this syncs after it closes" };
     store.markSyncAttempt(source, this.deps.now());
     this.deps.broadcast("sync_started");
     try {
@@ -289,11 +323,16 @@ export class SchoolService {
     try {
       const now = this.deps.now();
       const s = this.deps.settings();
-      if (this.deps.classroom.status().state === "ready" && classroomDue(store.getSyncState("classroom").lastAttemptAt, now)) {
+      const cst = store.getSyncState("classroom");
+      const classroomIsDue =
+        this.classroomMode(s) === "browser"
+          ? !this.browserWindowOpen() && !this.blockedOnOwner("classroom", s) && classroomWebDue({ lastAttemptAt: cst.lastAttemptAt, lastSuccessAt: cst.lastSuccessAt, failing: cst.lastError !== null }, now, s.timezone)
+          : classroomDue(cst.lastAttemptAt, now);
+      if (classroomIsDue && this.provider("classroom", s).status().state === "ready") {
         await this.syncSource("classroom");
       }
       const ps = this.deps.powerschool;
-      if (ps.status().state === "ready" && !ps.signinInProgress && !this.blockedOnOwner("powerschool", s) && powerschoolDue(store.getSyncState("powerschool").lastAttemptAt, now, s.timezone)) {
+      if (ps.status().state === "ready" && !this.browserWindowOpen() && !this.blockedOnOwner("powerschool", s) && powerschoolDue(store.getSyncState("powerschool").lastAttemptAt, now, s.timezone)) {
         await this.syncSource("powerschool");
       }
       await this.runReminders();
@@ -442,6 +481,8 @@ export class SchoolService {
       throw new Error(text);
     }
     this.deps.setSetting(SCHOOL_KEYS.classroomConnectError, null);
+    // Connecting the API is an explicit choice of how Classroom is read.
+    this.deps.setSetting(SCHOOL_KEYS.classroomMode, "api");
     this.deps.broadcast("classroom_connected");
     void this.sync("classroom").catch((e) => this.deps.log("warn", "school: first Classroom sync failed", { error: e instanceof Error ? e.message : String(e) }));
   }
@@ -455,8 +496,10 @@ export class SchoolService {
   }
 
   async disconnectClassroom(): Promise<SchoolStatus> {
+    const wasApi = this.classroomMode() === "api";
     this.deps.classroomAuth.disconnect();
-    store.purgeSource("classroom");
+    // The synced rows belong to whichever mode is reading Classroom; keep them when that is the browser.
+    if (wasApi) store.purgeSource("classroom");
     this.deps.setSetting(SCHOOL_KEYS.classroomConnectError, null);
     this.deps.broadcast("classroom_disconnected");
     return this.status();
@@ -468,33 +511,71 @@ export class SchoolService {
    * source is marked connected and synced (watch `status.powerschool`).
    */
   async powerschoolSignin(): Promise<SchoolSigninResult> {
-    const ps = this.deps.powerschool;
-    const st = ps.status();
+    return this.browserSignin("powerschool");
+  }
+
+  /**
+   * Classroom browser mode: open classroom.google.com in a visible Chrome window
+   * on the Mac and return at once; the owner signs in there (school SSO and any
+   * Google check, by hand). When a To-do page loads, browser mode is chosen,
+   * marked connected and synced (watch `status.classroom`).
+   */
+  async classroomBrowserSignin(): Promise<SchoolSigninResult> {
+    return this.browserSignin("classroom");
+  }
+
+  /** One visible window at a time, and never while a headless read is using the same Chrome profile. */
+  private async browserSignin(source: SchoolSource): Promise<SchoolSigninResult> {
+    const p = source === "powerschool" ? this.deps.powerschool : this.deps.classroomWeb;
+    const label = source === "powerschool" ? "PowerSchool" : "Google Classroom";
+    const other: SchoolSource = source === "powerschool" ? "classroom" : "powerschool";
+    const st = p.status();
     const refuse = async (message: string): Promise<SchoolSigninResult> => ({ started: false, message, status: await this.status() });
     if (st.state === "unavailable") return refuse(st.detail);
-    if (ps.signinInProgress || this.signinTask) return refuse("A PowerSchool sign-in window is already open on the Mac. Finish signing in there.");
-    if (this.inflight.has("powerschool")) return refuse("A PowerSchool sync is running. Try again in a minute.");
+    if (p.signinInProgress || (this.signinTask && this.signinSource === source)) return refuse(`A ${label} sign-in window is already open on the Mac. Finish signing in there.`);
+    if (this.signinTask || this.browserWindowOpen()) return refuse("Another sign-in window is already open on the Mac (JARVIS's browser holds one at a time). Finish that one first.");
+    if (this.inflight.has(source) && this.usesBrowser(source)) return refuse(`A ${label} sync is running. Try again in a minute.`);
+    if (this.inflight.has(other) && this.usesBrowser(other)) return refuse(`A ${other === "powerschool" ? "PowerSchool" : "Google Classroom"} sync is reading through JARVIS's browser. Try again in a minute.`);
+    this.signinSource = source;
     this.signinTask = (async () => {
       try {
-        const outcome = await ps.signIn();
-        this.deps.log(outcome.ok ? "info" : "warn", "school: PowerSchool sign-in finished", { ok: outcome.ok, detail: outcome.message });
+        const outcome = await p.signIn();
+        this.deps.log(outcome.ok ? "info" : "warn", `school: ${label} sign-in finished`, { ok: outcome.ok, detail: outcome.message });
         if (outcome.ok) {
-          this.deps.setSetting(SCHOOL_KEYS.powerschoolConnected, true);
-          await this.sync("powerschool");
+          if (source === "powerschool") this.deps.setSetting(SCHOOL_KEYS.powerschoolConnected, true);
+          else {
+            this.deps.setSetting(SCHOOL_KEYS.classroomBrowserConnected, true);
+            this.deps.setSetting(SCHOOL_KEYS.classroomMode, "browser");
+          }
+          await this.sync(source);
         }
       } catch (e) {
-        this.deps.log("warn", "school: PowerSchool sign-in failed", { error: e instanceof Error ? e.message : String(e) });
+        this.deps.log("warn", `school: ${label} sign-in failed`, { error: e instanceof Error ? e.message : String(e) });
       } finally {
         this.signinTask = null;
-        this.deps.broadcast("powerschool_signin_finished");
+        this.signinSource = null;
+        this.deps.broadcast(`${source}_signin_finished`);
       }
     })();
-    this.deps.broadcast("powerschool_signin_started");
+    this.deps.broadcast(`${source}_signin_started`);
     return {
       started: true,
-      message: "A Chrome window is opening on the Mac. Sign in there with your school account; JARVIS never sees your password. This page updates when it is done.",
+      message:
+        source === "powerschool"
+          ? "A Chrome window is opening on the Mac. Sign in there with your school account; JARVIS never sees your password. This page updates when it is done."
+          : "A Chrome window is opening on the Mac at classroom.google.com. Sign in there with your school Google account (through your school's sign-in page, and answer any Google check yourself); JARVIS never sees your password. This page updates when it is done.",
       status: await this.status(),
     };
+  }
+
+  /** Forget the browser sign-in to Classroom (and, in browser mode, its synced work). The Google session itself stays in JARVIS's Chrome profile. */
+  async disconnectClassroomBrowser(): Promise<SchoolStatus> {
+    const wasBrowser = this.classroomMode() === "browser";
+    this.deps.setSetting(SCHOOL_KEYS.classroomBrowserConnected, false);
+    this.deps.setSetting(SCHOOL_KEYS.classroomBrowserAccount, null);
+    if (wasBrowser) store.purgeSource("classroom");
+    this.deps.broadcast("classroom_disconnected");
+    return this.status();
   }
 
   /** Resolves when the sign-in started by powerschoolSignin() has finished (tests, shutdown). */
@@ -512,7 +593,12 @@ export class SchoolService {
   /** Apply PUT /api/school/settings. Moving the portal to another address means signing in again. */
   async updateSettings(update: SchoolSettingsUpdate): Promise<SchoolStatus> {
     const before = this.deps.settings().powerschoolUrl;
+    const modeBefore = this.classroomMode();
     applySchoolSettings(update, this.deps.setSetting);
+    // Switching how Classroom is read: refresh from the new way at once (its status replaces the old one's errors).
+    if (this.classroomMode() !== modeBefore && this.provider("classroom").status().state === "ready") {
+      void this.sync("classroom").catch((e) => this.deps.log("warn", "school: Classroom sync after a mode change failed", { error: e instanceof Error ? e.message : String(e) }));
+    }
     const after = update.powerschool?.url !== undefined ? portalOrigin(update.powerschool.url) : before;
     if (after && after !== before) {
       this.deps.setSetting(SCHOOL_KEYS.powerschoolConnected, false);

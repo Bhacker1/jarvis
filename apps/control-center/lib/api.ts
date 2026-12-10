@@ -193,6 +193,9 @@ export const api = {
   /** Returns the URL that starts Google sign-in for the school account (open it on the Mac itself). */
   schoolClassroomConnect: () => http<SchoolConnectResult>("/api/school/classroom/connect", { method: "POST" }),
   schoolClassroomDisconnect: () => http<SchoolStatus>("/api/school/classroom/disconnect", { method: "POST" }),
+  /** Classroom browser mode. 202: a visible Chrome window opens on the Mac at classroom.google.com; a `school` WS event fires when it is done. */
+  schoolClassroomBrowserSignin: () => http<SchoolSigninResult>("/api/school/classroom/browser-signin", { method: "POST" }),
+  schoolClassroomBrowserDisconnect: () => http<SchoolStatus>("/api/school/classroom/browser-disconnect", { method: "POST" }),
   /** 202: a visible Chrome window opens on the Mac; a `school` WS event fires when it is done. */
   schoolPowerschoolSignin: () => http<SchoolSigninResult>("/api/school/powerschool/signin", { method: "POST" }),
   schoolPowerschoolDisconnect: () => http<SchoolStatus>("/api/school/powerschool/disconnect", { method: "POST" }),

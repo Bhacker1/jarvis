@@ -95,10 +95,19 @@ export function backlog(now: number): NormalizedAssignment[] {
   return out;
 }
 
-export function harness() {
+/** `classroomWeb`: a real browser-mode provider to hand the service instead of the fake. */
+export function harness(opts: { classroomWeb?: PowerSchoolLike } = {}) {
   const clock = { now: T0 };
-  const settings = new Map<string, unknown>([["timezone", TZ]]);
+  // The API mode is pinned so tests about the Classroom API do not depend on the automatic choice.
+  const settings = new Map<string, unknown>([
+    ["timezone", TZ],
+    ["school.classroom.mode", "api"],
+  ]);
   const classroom = new FakeProvider("classroom", "Google Classroom");
+  /** Classroom in browser mode (most tests pin the API mode below). */
+  const classroomWeb = new FakePortal("classroom", "Google Classroom");
+  classroomWeb.state = { state: "needs_setup", detail: "Not signed in to Google Classroom in JARVIS's browser yet.", missing: ["Sign in with browser."], account: null };
+  classroomWeb.outcome = { ok: true, message: "Signed in to Google Classroom; 7 assignments on the Assigned list." };
   const powerschool = new FakePortal("powerschool", "PowerSchool");
   classroom.state = NOT_CONNECTED;
   powerschool.state = { state: "needs_setup", detail: "Not signed in to PowerSchool yet.", missing: ["Sign in to PowerSchool."], account: "https://oldsaybrookschools.powerschool.com" };
@@ -109,6 +118,7 @@ export function harness() {
   const service = new SchoolService({
     now: () => clock.now,
     classroom,
+    classroomWeb: opts.classroomWeb ?? classroomWeb,
     powerschool,
     settings: () => schoolSettings(<T>(key: string, fallback: T): T => (settings.has(key) && settings.get(key) !== null ? (settings.get(key) as T) : fallback)),
     setSetting: (key, value) => void settings.set(key, value),
@@ -137,7 +147,7 @@ export function harness() {
   const flush = async () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
   };
-  return { clock, settings, classroom, powerschool, outbox, events, auth, net, service, flush };
+  return { clock, settings, classroom, classroomWeb, powerschool, outbox, events, auth, net, service, flush };
 }
 
 export type Harness = ReturnType<typeof harness>;

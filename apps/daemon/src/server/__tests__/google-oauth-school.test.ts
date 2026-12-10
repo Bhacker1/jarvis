@@ -72,6 +72,9 @@ beforeEach(() => {
   repo.setSetting("google_email", "owner@example.com");
   repo.setSetting("google_scopes", PERSONAL_SCOPES);
   repo.setSetting("google_auth_error", null);
+  // These tests are about the Classroom API flow: the owner has chosen the API mode (the automatic
+  // choice would read Classroom through the browser while the API is not connected).
+  repo.setSetting(SCHOOL_KEYS.classroomMode, "api");
   // The service runs on the real clock here: switch quiet hours off (start = end) so the run does not depend on the hour.
   repo.setSetting("pulse.quietStart", "00:00");
   repo.setSetting("pulse.quietEnd", "00:00");

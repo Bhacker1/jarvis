@@ -1,6 +1,6 @@
-// School module (docs/SCHOOL.md): Google Classroom coursework + PowerSchool
-// grades, synced by a plain-code poller (no model in the loop), with Telegram
-// reminders. mk2/boot.ts calls startSchool/stopSchool; routes/school.ts, the
+// School module (docs/SCHOOL.md): Google Classroom coursework (Classroom API, or
+// the owner's To-do pages in JARVIS's browser) + PowerSchool grades, synced by a
+// plain-code poller (no model in the loop), with Telegram reminders. mk2/boot.ts calls startSchool/stopSchool; routes/school.ts, the
 // `school` host connector and the Google OAuth callback use getSchoolService().
 import { SCHOOL_GLOBAL_KIND } from "@jarvis/shared";
 import { DATA_DIR } from "../config";
@@ -16,6 +16,7 @@ import {
 } from "../integrations/google";
 import { hub } from "../server/ws";
 import { ClassroomProvider, translateAuthError, translateConsentError } from "./classroom";
+import { ClassroomWebProvider } from "./classroom-web";
 import { chromePortalBrowser, PowerSchoolProvider } from "./powerschool";
 import { SchoolService, type SchoolServiceDeps } from "./service";
 import { SCHOOL_KEYS, schoolSettings } from "./settings";
@@ -96,8 +97,22 @@ function createService(): SchoolService {
       };
     },
   });
+  const browserCtx = { dataDir: DATA_DIR, log, getSetting: <T>(key: string, fallback: T): T => getSetting<T>(key, fallback) };
+  // Classroom in browser mode: the owner's To-do pages in the same dedicated Chrome profile (classroom-web.ts).
+  const classroomWeb = new ClassroomWebProvider({
+    browser: chromePortalBrowser(browserCtx, "Google Classroom"),
+    config: () => {
+      const s = schoolSettings();
+      return { connected: s.classroomBrowserConnected, debugCapture: s.debugCapture, timezone: s.timezone, account: s.classroomBrowserAccount };
+    },
+    onAccount: (email) => setSetting(SCHOOL_KEYS.classroomBrowserAccount, email),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    dataDir: DATA_DIR,
+    log,
+  });
   const powerschool = new PowerSchoolProvider({
-    browser: chromePortalBrowser({ dataDir: DATA_DIR, log, getSetting: <T>(key: string, fallback: T): T => getSetting<T>(key, fallback) }),
+    browser: chromePortalBrowser(browserCtx),
     config: () => {
       const s = schoolSettings();
       return { origin: s.powerschoolUrl, connected: s.powerschoolConnected, autoRenewSession: s.autoRenewSession, debugCapture: s.debugCapture, timezone: s.timezone, quarter: s.term.quarter };
@@ -111,6 +126,7 @@ function createService(): SchoolService {
   return new SchoolService({
     now: () => Date.now(),
     classroom,
+    classroomWeb,
     powerschool,
     settings: () => schoolSettings(),
     setSetting,

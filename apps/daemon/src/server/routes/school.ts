@@ -101,6 +101,25 @@ r.post("/sync", async (c) => {
 // Where to send the browser to connect the school Google account (must be opened on the Mac itself).
 r.post("/classroom/connect", (c) => c.json(getSchoolService().classroomConnect()));
 
+// Classroom browser mode: opens a VISIBLE Chrome window at classroom.google.com on the Mac; 202 at once,
+// the WS global `school` fires when sign-in finishes.
+r.post("/classroom/browser-signin", async (c) => {
+  try {
+    const res = await getSchoolService().classroomBrowserSignin();
+    return c.json(res, res.started ? 202 : 200);
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
+r.post("/classroom/browser-disconnect", async (c) => {
+  try {
+    return c.json(await getSchoolService().disconnectClassroomBrowser());
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
 r.post("/classroom/disconnect", async (c) => {
   try {
     return c.json(await getSchoolService().disconnectClassroom());

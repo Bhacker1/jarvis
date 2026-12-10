@@ -2,9 +2,11 @@
 // and the timezone in, a decision out. No model is involved anywhere in the
 // sync loop (docs/SCHOOL.md → Sync loop).
 //
-//   Classroom    every 30 minutes
+//   Classroom    every 30 minutes (API mode)
 //   PowerSchool  at most once every 2 hours, and only between 06:00 and 22:00
 //                local time (a manual "Sync now" bypasses both)
+//   Classroom    like PowerSchool in browser mode, backing off to 4 h and 8 h
+//                while it keeps failing
 import { localParts } from "../pulse/quiet";
 import { addLocalDays, HOUR_MS, zonedEpoch } from "./time";
 
@@ -27,9 +29,9 @@ export function inPowerschoolWindow(ms: number, tz?: string | null): boolean {
   return h >= POWERSCHOOL_WINDOW.startHour && h < POWERSCHOOL_WINDOW.endHour;
 }
 
-/** Earliest moment the poller may read the portal again: 2 h after the last attempt, pushed into the 06:00–22:00 window. */
-export function nextPowerschoolSyncAt(lastAttemptAt: number | null, now: number, tz?: string | null): number {
-  const t = lastAttemptAt === null ? now : Math.max(now, lastAttemptAt + POWERSCHOOL_INTERVAL_MS);
+/** Earliest moment the poller may read the portal again: 2 h (or `intervalMs`) after the last attempt, pushed into the 06:00–22:00 window. */
+export function nextPowerschoolSyncAt(lastAttemptAt: number | null, now: number, tz?: string | null, intervalMs = POWERSCHOOL_INTERVAL_MS): number {
+  const t = lastAttemptAt === null ? now : Math.max(now, lastAttemptAt + intervalMs);
   if (inPowerschoolWindow(t, tz)) return t;
   const p = localParts(t, tz);
   // Before 06:00 → today at 06:00; from 22:00 on → tomorrow at 06:00.
@@ -40,4 +42,34 @@ export function nextPowerschoolSyncAt(lastAttemptAt: number | null, now: number,
 
 export function powerschoolDue(lastAttemptAt: number | null, now: number, tz?: string | null): boolean {
   return nextPowerschoolSyncAt(lastAttemptAt, now, tz) <= now;
+}
+
+/** Longest wait between Classroom browser-mode attempts while they keep failing. */
+export const CLASSROOM_WEB_MAX_BACKOFF_MS = 8 * HOUR_MS;
+
+export interface WebSyncHistory {
+  lastAttemptAt: number | null;
+  lastSuccessAt: number | null;
+  /** The last attempt failed. */
+  failing: boolean;
+}
+
+/**
+ * Classroom in browser mode: every 2 h; while failing, wait as long again as it
+ * has been failing (2 h → 4 h → 8 h at most; 4 h when it never worked), so a
+ * broken page or a blocked browser is not hammered.
+ */
+export function classroomWebInterval(h: WebSyncHistory): number {
+  if (!h.failing || h.lastAttemptAt === null) return POWERSCHOOL_INTERVAL_MS;
+  const failingFor = h.lastSuccessAt === null ? 2 * POWERSCHOOL_INTERVAL_MS : h.lastAttemptAt - h.lastSuccessAt;
+  return Math.min(CLASSROOM_WEB_MAX_BACKOFF_MS, Math.max(POWERSCHOOL_INTERVAL_MS, failingFor));
+}
+
+/** Earliest moment the poller may read Classroom's To-do pages again (06:00–22:00 local only). */
+export function nextClassroomWebSyncAt(h: WebSyncHistory, now: number, tz?: string | null): number {
+  return nextPowerschoolSyncAt(h.lastAttemptAt, now, tz, classroomWebInterval(h));
+}
+
+export function classroomWebDue(h: WebSyncHistory, now: number, tz?: string | null): boolean {
+  return nextClassroomWebSyncAt(h, now, tz) <= now;
 }

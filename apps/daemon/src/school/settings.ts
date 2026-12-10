@@ -33,6 +33,12 @@ export const SCHOOL_KEYS = {
   channel: "school.reminders.channel",
   /** Last failure of the School Google consent round-trip, shown on the School page (null when fine). */
   classroomConnectError: "school.classroom.connectError",
+  /** "api" | "browser": how Classroom is read. Unset = the API when it is connected, else the browser. */
+  classroomMode: "school.classroom.mode",
+  /** True once a browser sign-in to Classroom was verified; false after "Disconnect". Not a credential. */
+  classroomBrowserConnected: "school.classroom.browser.connected",
+  /** The Google account the To-do page showed (display only). */
+  classroomBrowserAccount: "school.classroom.browser.account",
 } as const;
 
 export interface SchoolSettings {
@@ -40,7 +46,12 @@ export interface SchoolSettings {
   powerschoolUrl: string;
   powerschoolConnected: boolean;
   autoRenewSession: boolean;
+  /** Save fetched pages (PowerSchool, Classroom browser mode) under <dataDir>/school-debug. */
   debugCapture: boolean;
+  /** The owner's explicit choice; null = automatic (see SchoolService.classroomMode). */
+  classroomMode: "api" | "browser" | null;
+  classroomBrowserConnected: boolean;
+  classroomBrowserAccount: string | null;
   term: { quarter: string; start: string | null; dates: Record<string, { begin: string; end: string }> };
   tag: string;
   remindersEnabled: boolean;
@@ -99,11 +110,16 @@ export function schoolSettings(get: Getter = getSetting): SchoolSettings {
   const tag = get<unknown>(SCHOOL_KEYS.tag, null);
   const channel = get<unknown>(SCHOOL_KEYS.channel, null);
   const quietUntil = get<unknown>("pulse.quietUntil", null);
+  const mode = get<unknown>(SCHOOL_KEYS.classroomMode, null);
+  const account = get<unknown>(SCHOOL_KEYS.classroomBrowserAccount, null);
   return {
     powerschoolUrl: portalOrigin(get<unknown>(SCHOOL_KEYS.powerschoolUrl, null)) ?? DEFAULT_POWERSCHOOL_URL,
     powerschoolConnected: bool(get<unknown>(SCHOOL_KEYS.powerschoolConnected, false), false),
     autoRenewSession: bool(get<unknown>(SCHOOL_KEYS.autoRenewSession, false), false),
     debugCapture: bool(get<unknown>(SCHOOL_KEYS.debugCapture, false), false),
+    classroomMode: mode === "api" || mode === "browser" ? mode : null,
+    classroomBrowserConnected: bool(get<unknown>(SCHOOL_KEYS.classroomBrowserConnected, false), false),
+    classroomBrowserAccount: typeof account === "string" && account.includes("@") ? account.slice(0, 200) : null,
     term: readTerm(get),
     tag: typeof tag === "string" && tag.trim() ? tag.trim().slice(0, 40) : DEFAULT_SCHOOL_TAG,
     remindersEnabled: bool(get<unknown>(SCHOOL_KEYS.remindersEnabled, true), true),
@@ -136,6 +152,7 @@ export function applySchoolSettings(u: SchoolSettingsUpdate, set: (key: string, 
     if (p.autoRenewSession !== undefined) set(SCHOOL_KEYS.autoRenewSession, p.autoRenewSession);
     if (p.debugCapture !== undefined) set(SCHOOL_KEYS.debugCapture, p.debugCapture);
   }
+  if (u.classroom?.mode !== undefined) set(SCHOOL_KEYS.classroomMode, u.classroom.mode);
   const t = u.term;
   if (t) {
     if (t.quarter !== undefined) set(SCHOOL_KEYS.termQuarter, t.quarter);
