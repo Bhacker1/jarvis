@@ -5,6 +5,7 @@ export * from "./ws";
 export * from "./chat";
 export * from "./business";
 export * from "./health";
+export * from "./school";
 // Mark II contracts (docs/MK2-SPEC.md)
 export * from "./approvals";
 export * from "./agent";

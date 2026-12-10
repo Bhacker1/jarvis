@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en" class="ng-scope">
+<head><title>Class Score Detail</title><script src="/scripts/angular/angular.min.js"></script></head>
+<body class="psparent ng-scope" data-ng-app="scoresApp">
+<div id="container">
+<ul id="tools"><li><a id="btnLogout" href="/guardian/home.html?ac=logoff">Sign Out</a></li></ul>
+<div id="content-main" data-ng-controller="scoresController" class="ng-scope">
+<h1>Class Score Detail</h1>
+<table class="linkDescList">
+<thead><tr><th>Course</th><th>Teacher</th><th>Expression</th><th>Final Grade<sup>1</sup></th></tr></thead>
+<tbody><tr><td>Algebra II</td><td>Okafor, Samuel</td><td>2(A-B)</td><td>C+&nbsp;78%</td></tr></tbody>
+</table>
+<div class="box-round" id="assignmentScores">
+<h2>Assignments</h2>
+<table id="scoreTable" class="zebra grid" aria-describedby="scoreTableDescription">
+<thead>
+<tr><th class="center">Due Date</th><th>Category</th><th>Assignment</th><th class="center">Flags</th><th class="center">Score</th><th class="center">%</th><th class="center">Grade</th><th><span class="screen_readers_only">Details</span></th></tr>
+</thead>
+<tbody>
+<!-- ngRepeat: assignment in studentAssignmentScores -->
+<tr data-ng-repeat-start="assignment in studentAssignmentScores" class="ng-scope">
+<td class="ng-binding">12/10/2026</td>
+<td class="categorycol"><span class="psonly ng-binding" style="border-left-color: rgb(102, 153, 204);">Tests</span><span class="mobileonly ng-binding ng-hide">TE</span></td>
+<td class="assignmentcol"><span data-ng-if="!assignment.hasDescription" class="ng-binding ng-scope">Unit 5 Test: Polynomials</span><!-- end ngIf --></td>
+<td class="codeCol flagsCol"><div class="ps-icon ps-icon-collected tt-collected ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].iscollected" title="Collected"></div><div class="ps-icon ps-icon-late tt-late ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].islate" title="Late"></div><div class="ps-icon ps-icon-missing tt-missing ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].ismissing" title="Missing"></div><div class="ps-icon ps-icon-exempt tt-exempt ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isexempt" title="Exempt from Final Grade"></div><div class="ps-icon ps-icon-absent tt-absent ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isabsent" title="Absent"></div><div class="ps-icon ps-icon-incomplete tt-incomplete ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isincomplete" title="Incomplete"></div></td>
+<td class="score"><span class="ng-binding ng-scope">--/100</span></td>
+<td class="ng-binding"></td>
+<td class="ng-binding"></td>
+<td><button type="button" class="link" aria-label="View assignment details">View</button></td>
+</tr>
+<tr data-ng-repeat-end="" class="ng-hide" hidden><td colspan="8"><div class="description ng-binding">Late work loses credit; marked missing until collected.</div></td></tr>
+<tr data-ng-repeat-start="assignment in studentAssignmentScores" class="ng-scope">
+<td class="ng-binding">12/04/2026</td>
+<td class="categorycol"><span class="psonly ng-binding" style="border-left-color: rgb(102, 153, 204);">Quizzes</span><span class="mobileonly ng-binding ng-hide">QU</span></td>
+<td class="assignmentcol"><span data-ng-if="!assignment.hasDescription" class="ng-binding ng-scope">Unit 5 Quiz</span><!-- end ngIf --></td>
+<td class="codeCol flagsCol"><div class="ps-icon ps-icon-collected tt-collected ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].iscollected" title="Collected"></div><div class="ps-icon ps-icon-late tt-late" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].islate" title="Late"></div><div class="ps-icon ps-icon-missing tt-missing ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].ismissing" title="Missing"></div><div class="ps-icon ps-icon-exempt tt-exempt ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isexempt" title="Exempt from Final Grade"></div><div class="ps-icon ps-icon-absent tt-absent ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isabsent" title="Absent"></div><div class="ps-icon ps-icon-incomplete tt-incomplete ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isincomplete" title="Incomplete"></div></td>
+<td class="score"><span class="ng-binding ng-scope">7.5/10</span></td>
+<td class="ng-binding">75</td>
+<td class="ng-binding">C</td>
+<td><button type="button" class="link" aria-label="View assignment details">View</button></td>
+</tr>
+<tr data-ng-repeat-end="" class="ng-hide" hidden><td colspan="8"><div class="description ng-binding">Late work loses credit; marked missing until collected.</div></td></tr>
+<tr data-ng-repeat-start="assignment in studentAssignmentScores" class="ng-scope">
+<td class="ng-binding">12/02/2026</td>
+<td class="categorycol"><span class="psonly ng-binding" style="border-left-color: rgb(102, 153, 204);">Homework</span><span class="mobileonly ng-binding ng-hide">HO</span></td>
+<td class="assignmentcol"><span data-ng-if="!assignment.hasDescription" class="ng-binding ng-scope">5.3 Factoring Practice</span><!-- end ngIf --></td>
+<td class="codeCol flagsCol"><div class="ps-icon ps-icon-collected tt-collected ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].iscollected" title="Collected"></div><div class="ps-icon ps-icon-late tt-late ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].islate" title="Late"></div><div class="ps-icon ps-icon-missing tt-missing" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].ismissing" title="Missing"></div><div class="ps-icon ps-icon-exempt tt-exempt ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isexempt" title="Exempt from Final Grade"></div><div class="ps-icon ps-icon-absent tt-absent ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isabsent" title="Absent"></div><div class="ps-icon ps-icon-incomplete tt-incomplete ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isincomplete" title="Incomplete"></div></td>
+<td class="score"><span class="ng-binding ng-scope">0/10</span></td>
+<td class="ng-binding">0</td>
+<td class="ng-binding">F</td>
+<td><button type="button" class="link" aria-label="View assignment details">View</button></td>
+</tr>
+<tr data-ng-repeat-end="" class="ng-hide" hidden><td colspan="8"><div class="description ng-binding">Late work loses credit; marked missing until collected.</div></td></tr>
+<tr data-ng-repeat-start="assignment in studentAssignmentScores" class="ng-scope">
+<td class="ng-binding">11/24/2026</td>
+<td class="categorycol"><span class="psonly ng-binding" style="border-left-color: rgb(102, 153, 204);">Homework</span><span class="mobileonly ng-binding ng-hide">HO</span></td>
+<td class="assignmentcol"><span data-ng-if="!assignment.hasDescription" class="ng-binding ng-scope">5.1 Polynomial Operations</span><!-- end ngIf --></td>
+<td class="codeCol flagsCol"><div class="ps-icon ps-icon-collected tt-collected" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].iscollected" title="Collected"></div><div class="ps-icon ps-icon-late tt-late ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].islate" title="Late"></div><div class="ps-icon ps-icon-missing tt-missing ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].ismissing" title="Missing"></div><div class="ps-icon ps-icon-exempt tt-exempt ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isexempt" title="Exempt from Final Grade"></div><div class="ps-icon ps-icon-absent tt-absent ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isabsent" title="Absent"></div><div class="ps-icon ps-icon-incomplete tt-incomplete ng-hide" data-ng-show="assignment._assignmentsections[0]._assignmentscores[0].isincomplete" title="Incomplete"></div></td>
+<td class="score"><span class="ng-binding ng-scope">10/10</span></td>
+<td class="ng-binding">100</td>
+<td class="ng-binding">A+</td>
+<td><button type="button" class="link" aria-label="View assignment details">View</button></td>
+</tr>
+<tr data-ng-repeat-end="" class="ng-hide" hidden><td colspan="8"><div class="description ng-binding">Late work loses credit; marked missing until collected.</div></td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+</body>
+</html>

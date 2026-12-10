@@ -15,6 +15,7 @@ import { cn, Orb, type OrbPhase } from "./primitives";
 import { Sidebar, MobileTabs } from "./shell/NavRail";
 import { AgentState, agentStateText } from "./shell/AgentState";
 import { CommandBar } from "./shell/CommandBar";
+import { SchoolChip, useSchoolChipStatus } from "./shell/SchoolChip";
 import { TraceRail } from "./shell/TraceRail";
 
 const TRACE_KEY = "jarvis.traceOpen";
@@ -29,6 +30,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   /** The daemon stopped answering (two polls in a row): everything on screen is stale. */
   const [down, setDown] = useState(false);
   const agent = useAgentState();
+  /** School mode: null until the module is connected (then the chip shows). */
+  const school = useSchoolChipStatus();
 
   useEffect(() => {
     registerSW();
@@ -124,6 +127,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         pending={pending}
         phase={phase}
         status={status}
+        chip={down ? null : <SchoolChip status={school} className="mb-3" />}
         usage={down ? null : <UsageCard sys={sys} />}
         onCommand={() => openCommand("")}
         traceOpen={traceOpen}
@@ -139,6 +143,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <span className="text-[13px] font-semibold tracking-[0.16em] text-fg">JARVIS</span>
             </Link>
             <div className="min-w-0 flex-1">{status}</div>
+            {!down && <SchoolChip status={school} compact />}
             <button
               type="button"
               onClick={() => openCommand("")}

@@ -187,6 +187,109 @@ export function ensureSchema() {
   ensureMk2Schema();
   ensureMk2Columns();
   ensureIMessageSchema();
+  ensureSchoolSchema();
+}
+
+/**
+ * School module tables (docs/SCHOOL.md; apps/daemon/src/school/store.ts owns the
+ * repo functions). Raw DDL like the iMessage tables; idempotent on every boot.
+ *   school_courses       — courses per source (classroom | powerschool)
+ *   school_assignments   — normalised assignments / gradebook score rows; vanished rows get removed_at, never deleted
+ *   school_grades        — term-grade history (one row per observed change)
+ *   school_notifications — reminder dedupe keys (what was already sent or deliberately skipped)
+ *   school_sync_state    — last attempt / success / error per source, plus first-sync seeding
+ */
+export function ensureSchoolSchema() {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS school_courses (
+      source TEXT NOT NULL CHECK (source IN ('classroom','powerschool')),
+      id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      section TEXT,
+      teacher TEXT,
+      period TEXT,
+      room TEXT,
+      link TEXT,
+      current_term TEXT,
+      absences INTEGER,
+      tardies INTEGER,
+      removed_at INTEGER,
+      first_seen_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      PRIMARY KEY (source, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS school_assignments (
+      source TEXT NOT NULL CHECK (source IN ('classroom','powerschool')),
+      id TEXT NOT NULL,
+      course_id TEXT NOT NULL,
+      course_name TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      due_at INTEGER,
+      due_date_only INTEGER NOT NULL DEFAULT 0,
+      link TEXT,
+      max_points REAL,
+      work_type TEXT,
+      submission_state TEXT,
+      late INTEGER NOT NULL DEFAULT 0,
+      missing INTEGER NOT NULL DEFAULT 0,
+      collected INTEGER NOT NULL DEFAULT 0,
+      exempt INTEGER NOT NULL DEFAULT 0,
+      assigned_grade REAL,
+      draft_grade REAL,
+      category TEXT,
+      score_text TEXT,
+      percent REAL,
+      letter TEXT,
+      term TEXT,
+      updated_at INTEGER,
+      score_posted_at INTEGER,
+      removed_at INTEGER,
+      first_seen_at INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      PRIMARY KEY (source, id)
+    );
+    CREATE INDEX IF NOT EXISTS school_assignments_due_idx ON school_assignments(source, removed_at, due_at);
+    CREATE INDEX IF NOT EXISTS school_assignments_course_idx ON school_assignments(source, course_id);
+
+    CREATE TABLE IF NOT EXISTS school_grades (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source TEXT NOT NULL DEFAULT 'powerschool',
+      course_id TEXT NOT NULL,
+      course_name TEXT NOT NULL,
+      term TEXT NOT NULL,
+      letter TEXT,
+      percent REAL,
+      prev_letter TEXT,
+      prev_percent REAL,
+      is_change INTEGER NOT NULL DEFAULT 0,
+      fetched_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS school_grades_course_idx ON school_grades(source, course_id, term, id);
+    CREATE INDEX IF NOT EXISTS school_grades_at_idx ON school_grades(fetched_at);
+
+    CREATE TABLE IF NOT EXISTS school_notifications (
+      dedupe_key TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      sent_at INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX IF NOT EXISTS school_notifications_kind_idx ON school_notifications(kind, sent_at);
+
+    CREATE TABLE IF NOT EXISTS school_sync_state (
+      source TEXT PRIMARY KEY CHECK (source IN ('classroom','powerschool')),
+      last_attempt_at INTEGER,
+      last_success_at INTEGER,
+      last_error TEXT,
+      last_error_code TEXT,
+      last_error_at INTEGER,
+      trouble_since INTEGER,
+      seeded_at INTEGER,
+      courses INTEGER NOT NULL DEFAULT 0,
+      assignments INTEGER NOT NULL DEFAULT 0
+    );
+  `);
 }
 
 /**

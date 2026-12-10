@@ -230,12 +230,28 @@ export interface HeadlessChromeOptions {
   idleMs?: number;
   /** false → a visible window (so the owner can log in once); default true. */
   headless?: boolean;
+  /**
+   * Keep session cookies (what most logins use) across browser restarts. Chrome writes them to
+   * the profile but deletes them at the next startup unless it is told to restore the last
+   * session, so this launches with `--restore-last-session` and closes every tab on shutdown
+   * (nothing is left to re-open; only the cookies come back).
+   */
+  keepSessionCookies?: boolean;
   log?: (level: "debug" | "info" | "warn" | "error", msg: string, extra?: Record<string, unknown>) => void;
 }
 
 export interface PageInfo {
   url: string;
   title: string;
+}
+
+/** A short-lived extra tab (own target + session): work in it leaves the shared page untouched. */
+export interface CdpTab {
+  navigate(url: string, timeoutMs?: number): Promise<PageInfo & { loaded: boolean }>;
+  evaluate<T = unknown>(expression: string, timeoutMs?: number): Promise<T>;
+  info(): Promise<PageInfo>;
+  /** Serialised DOM as rendered right now (scripts have run), capped at `maxChars`. */
+  html(maxChars?: number): Promise<string>;
 }
 
 interface VersionInfo {
@@ -496,6 +512,15 @@ export class HeadlessChrome {
       if (!isOurChrome(this.opts.userDataDir, this.port, version.webSocketDebuggerUrl)) {
         throw new CdpError(`Port ${this.port} is already in use by another browser that is not JARVIS's headless profile; refusing to attach. Quit it or change the browser port setting.`);
       }
+      // A visible window was asked for but the leftover Chrome (ours, from an earlier run) is
+      // headless: nobody could see it, so shut it down and launch a visible one below.
+      if (this.opts.headless === false && /headless/i.test(version.Browser ?? "")) {
+        this.log("info", "browser: leftover headless Chrome closed to open a visible window", { port: this.port });
+        await this.shutDownLeftover(version.webSocketDebuggerUrl);
+        version = null;
+      }
+    }
+    if (version?.webSocketDebuggerUrl) {
       this.reused = true;
       this.log("info", "browser: reusing Chrome already listening", { port: this.port, browser: version.Browser });
     } else {
@@ -515,6 +540,7 @@ export class HeadlessChrome {
         "--disable-sync",
         "--mute-audio",
         "--renderer-process-limit=2",
+        ...(this.opts.keepSessionCookies ? ["--restore-last-session"] : []),
         "about:blank",
       ];
       try {
@@ -563,6 +589,8 @@ export class HeadlessChrome {
       await conn.send("Page.enable", {}, sessionId);
       await conn.send("Runtime.enable", {}, sessionId);
       await conn.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId).catch(() => {});
+      // Tabs brought back by --restore-last-session (after a crash) are never wanted: only the cookies are.
+      if (!this.reused && this.opts.keepSessionCookies) await this.closePages(conn, targetId);
     } catch (e) {
       // Never leave a half-started browser behind: the next ensure() must start clean.
       this.disposeConnection();
@@ -570,6 +598,20 @@ export class HeadlessChrome {
       throw e;
     }
     this.touch();
+  }
+
+  /** Ask a leftover Chrome from OUR profile to quit and wait for its DevTools port to go away. */
+  private async shutDownLeftover(wsUrl: string): Promise<void> {
+    try {
+      const c = await CdpConnection.connect(wsUrl, 5000);
+      await c.send("Browser.close", {}, undefined, 3000).catch(() => {});
+      c.close();
+    } catch {
+      /* already going away */
+    }
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && (await fetchVersion(this.port, 500))) await sleep(250);
+    await sleep(500); // let it release the profile lock
   }
 
   /** Reset the idle timer. */
@@ -593,7 +635,11 @@ export class HeadlessChrome {
   /** Evaluate JS in the page and return the value (by value). Throws CdpError on page exceptions. */
   async evaluate<T = unknown>(expression: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<T> {
     await this.ensure();
-    const { conn, sid } = this.session();
+    return this.evaluateIn<T>(this.session().sid, expression, timeoutMs);
+  }
+
+  private async evaluateIn<T>(sid: string, expression: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<T> {
+    const { conn } = this.session();
     const res = await conn.send<{ result?: { type: string; value?: unknown; description?: string; subtype?: string }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>(
       "Runtime.evaluate",
       { expression, returnByValue: true, awaitPromise: true, timeout: timeoutMs - 1000 },
@@ -613,7 +659,11 @@ export class HeadlessChrome {
 
   async navigate(url: string, timeoutMs = NAVIGATE_TIMEOUT_MS): Promise<PageInfo & { loaded: boolean }> {
     await this.ensure();
-    const { conn, sid } = this.session();
+    return this.navigateIn(this.session().sid, url, timeoutMs);
+  }
+
+  private async navigateIn(sid: string, url: string, timeoutMs = NAVIGATE_TIMEOUT_MS): Promise<PageInfo & { loaded: boolean }> {
+    const { conn } = this.session();
     const loadP = conn.waitFor("Page.loadEventFired", { sessionId: sid, timeoutMs }).then(() => true, () => false);
     const nav = await conn.send<{ errorText?: string; frameId?: string }>("Page.navigate", { url }, sid, timeoutMs);
     if (nav.errorText) {
@@ -622,9 +672,47 @@ export class HeadlessChrome {
     }
     const loaded = await loadP;
     await sleep(loaded ? 350 : 0); // let late JS settle
-    const info = await this.evaluate<PageInfo>(JS.info).catch(() => ({ url, title: "" }));
+    const info = await this.evaluateIn<PageInfo>(sid, JS.info).catch(() => ({ url, title: "" }));
     this.touch();
     return { ...info, loaded };
+  }
+
+  /**
+   * Run `fn` in a temporary extra tab and close it afterwards. The shared page (the one the
+   * browser_* tools drive) is not navigated, so background work never disturbs an agent session.
+   */
+  async withTab<T>(fn: (tab: CdpTab) => Promise<T>): Promise<T> {
+    await this.ensure();
+    const { conn } = this.session();
+    const { targetId } = await conn.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+    try {
+      const { sessionId: sid } = await conn.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+      await conn.send("Page.enable", {}, sid);
+      await conn.send("Runtime.enable", {}, sid);
+      const tab: CdpTab = {
+        navigate: (url, timeoutMs) => this.navigateIn(sid, url, timeoutMs),
+        evaluate: <V = unknown>(expression: string, timeoutMs?: number) => this.evaluateIn<V>(sid, expression, timeoutMs),
+        info: async () => (await this.evaluateIn<PageInfo>(sid, JS.info)) ?? { url: "", title: "" },
+        html: async (maxChars = 3_000_000) => {
+          const h = await this.evaluateIn<string>(sid, `(() => { const h = document.documentElement ? document.documentElement.outerHTML : ''; return h.length > ${Math.floor(maxChars)} ? h.slice(0, ${Math.floor(maxChars)}) : h; })()`);
+          return typeof h === "string" ? h : "";
+        },
+      };
+      return await fn(tab);
+    } finally {
+      this.touch();
+      if (this.conn?.isOpen) await this.conn.send("Target.closeTarget", { targetId }, undefined, 3000).catch(() => {});
+    }
+  }
+
+  /** Close every page target except `keep` (best effort). */
+  private async closePages(conn: CdpConnection, keep?: string | null): Promise<void> {
+    type Targets = { targetInfos?: { targetId: string; type: string }[] };
+    const { targetInfos = [] } = await conn.send<Targets>("Target.getTargets", {}, undefined, 3000).catch((): Targets => ({}));
+    for (const t of targetInfos) {
+      if (t.type !== "page" || t.targetId === keep) continue;
+      await conn.send("Target.closeTarget", { targetId: t.targetId }, undefined, 3000).catch(() => {});
+    }
   }
 
   async info(): Promise<PageInfo> {
@@ -845,6 +933,8 @@ export class HeadlessChrome {
     const conn = this.conn;
     if (conn?.isOpen) {
       try {
+        // With keepSessionCookies the next launch restores "the last session": leave no tab in it.
+        if (!this.reused && this.opts.keepSessionCookies) await this.closePages(conn, this.targetId);
         if (this.targetId) await conn.send("Target.closeTarget", { targetId: this.targetId }, undefined, 3000).catch(() => {});
         if (!this.reused) await conn.send("Browser.close", {}, undefined, 3000).catch(() => {});
       } catch {

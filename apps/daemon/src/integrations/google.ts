@@ -34,10 +34,87 @@ const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 /** Upper bound on text handed back from Drive/Gmail bodies (model context budget). */
 export const GOOGLE_TEXT_CAP = 100_000;
 
-let accessToken: string | null = null;
-let accessExpiry = 0;
-/** In-flight refresh shared by concurrent callers (batched Gmail fetches) so one expiry = one token exchange. */
-let refreshing: Promise<string> | null = null;
+// ---------------------------------------------------------------------------
+// account slots
+// ---------------------------------------------------------------------------
+// One OAuth client, several independent Google accounts. Each slot has its own
+// refresh token (secret), granted-scope / e-mail / auth-error settings and its
+// own in-memory access-token cache, so connecting or losing one account never
+// touches another. "personal" is the original Gmail/Calendar/Drive/Sheets
+// connection; "school" is the read-only Google Classroom account of the School
+// module (docs/SCHOOL.md). The token code below is shared by both.
+
+export type GoogleAccountId = "personal" | "school";
+
+/** Read-only Classroom scopes for the "School Google" slot. Never merged into SCOPES. */
+export const SCHOOL_GOOGLE_SCOPES = [
+  "https://www.googleapis.com/auth/classroom.courses.readonly",
+  "https://www.googleapis.com/auth/classroom.coursework.me.readonly",
+  "https://www.googleapis.com/auth/classroom.student-submissions.me.readonly",
+  "https://www.googleapis.com/auth/userinfo.email",
+];
+
+interface GoogleAccountSlot {
+  id: GoogleAccountId;
+  scopes: readonly string[];
+  /** Secret holding the refresh token ('' = not connected). */
+  refreshTokenSecret: string;
+  scopesSetting: string;
+  emailSetting: string;
+  /** Setting that holds Google's last permanent refusal of the refresh token (null when healthy). */
+  authErrorSetting: string;
+  /** Ask Google to fold earlier grants for this client into the new token (personal only). */
+  includeGrantedScopes: boolean;
+  /** Error text when a call needs this account and it is not connected. */
+  notConnected: string;
+  accessToken: string | null;
+  accessExpiry: number;
+  /** In-flight refresh shared by concurrent callers (batched Gmail fetches) so one expiry = one token exchange. */
+  refreshing: Promise<string> | null;
+}
+
+const PERSONAL: GoogleAccountSlot = {
+  id: "personal",
+  scopes: SCOPES,
+  refreshTokenSecret: "google_refresh_token",
+  scopesSetting: "google_scopes",
+  emailSetting: "google_email",
+  authErrorSetting: "google_auth_error",
+  includeGrantedScopes: true,
+  notConnected: "Google not connected",
+  accessToken: null,
+  accessExpiry: 0,
+  refreshing: null,
+};
+
+const SCHOOL: GoogleAccountSlot = {
+  id: "school",
+  scopes: SCHOOL_GOOGLE_SCOPES,
+  refreshTokenSecret: "school_google_refresh_token",
+  scopesSetting: "school_google_scopes",
+  emailSetting: "school_google_email",
+  authErrorSetting: "school_google_auth_error",
+  includeGrantedScopes: false,
+  notConnected: "School Google account not connected",
+  accessToken: null,
+  accessExpiry: 0,
+  refreshing: null,
+};
+
+const SLOTS: Record<GoogleAccountId, GoogleAccountSlot> = { personal: PERSONAL, school: SCHOOL };
+
+/** Failure of the OAuth token machinery; `code` lets callers translate it (messages are unchanged from before). */
+export class GoogleAuthError extends Error {
+  constructor(
+    message: string,
+    readonly code: "not_configured" | "not_connected" | "invalid_grant" | "token_error",
+    /** Google's `error` string when it sent one (e.g. "invalid_grant", "access_denied"). */
+    readonly googleError?: string,
+  ) {
+    super(message);
+    this.name = "GoogleAuthError";
+  }
+}
 
 /** Seconds until the token expires, with a 60s safety margin; Google omits/garbles expires_in rarely → assume 1h. */
 function expiryFrom(expiresIn: unknown): number {
@@ -59,54 +136,35 @@ export function setGoogleConfig(clientId: string, clientSecret: string) {
   setSecret("google_client_secret", clientSecret.trim());
 }
 
-/** Setting that holds Google's last permanent refusal of the refresh token (null when healthy). */
-const AUTH_ERROR_SETTING = "google_auth_error";
+function clientConfigured(): boolean {
+  return !!secretOr("google_client_id") && !!secretOr("google_client_secret");
+}
 
-function grantedScopes(): string[] {
-  const v = getSetting<unknown>("google_scopes", null);
+function slotGrantedScopes(slot: GoogleAccountSlot): string[] {
+  const v = getSetting<unknown>(slot.scopesSetting, null);
   return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
 }
 
-export function googleStatus(): GoogleStatus {
-  const connected = !!secretOr("google_refresh_token");
-  const granted = grantedScopes();
-  // Only judge re-consent when we actually recorded the grant (Mark I never did).
-  const scopesShort = connected && granted.length > 0 ? SCOPES.some((s) => !granted.includes(s)) : connected && granted.length === 0 ? true : false;
-  // Google rejected the stored refresh token (access revoked, or the weekly expiry of an
-  // OAuth client left in "Testing"): nothing works until the user connects again.
-  const authError = connected ? getSetting<string | null>(AUTH_ERROR_SETTING, null) : null;
-  const needsReconsent = scopesShort || !!authError;
-  return {
-    configured: !!secretOr("google_client_id") && !!secretOr("google_client_secret"),
-    connected,
-    email: getSetting<string | null>("google_email", null),
-    scopes: SCOPES,
-    grantedScopes: granted,
-    needsReconsent,
-    ...(authError ? { authError } : {}),
-  };
-}
-
-export function authUrl(state: string): string {
+function slotAuthUrl(slot: GoogleAccountSlot, state: string): string {
   const clientId = secretOr("google_client_id");
-  if (!clientId) throw new Error("Google client not configured");
+  if (!clientId) throw new GoogleAuthError("Google client not configured", "not_configured");
   const p = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri(),
     response_type: "code",
-    scope: SCOPES.join(" "),
+    scope: slot.scopes.join(" "),
     access_type: "offline",
     prompt: "consent",
-    include_granted_scopes: "true",
+    ...(slot.includeGrantedScopes ? { include_granted_scopes: "true" } : {}),
     state,
   });
   return `${AUTH_ENDPOINT}?${p.toString()}`;
 }
 
-export async function exchangeCode(code: string) {
+async function slotExchangeCode(slot: GoogleAccountSlot, code: string): Promise<void> {
   const clientId = secretOr("google_client_id");
   const clientSecret = secretOr("google_client_secret");
-  if (!clientId || !clientSecret) throw new Error("Google client not configured");
+  if (!clientId || !clientSecret) throw new GoogleAuthError("Google client not configured", "not_configured");
   const body = new URLSearchParams({
     code,
     client_id: clientId,
@@ -120,47 +178,47 @@ export async function exchangeCode(code: string) {
     body,
   });
   const j: any = await r.json();
-  if (!r.ok) throw new Error(j.error_description || j.error || "token exchange failed");
-  if (j.refresh_token) setSecret("google_refresh_token", j.refresh_token);
-  setSetting(AUTH_ERROR_SETTING, null);
-  if (typeof j.scope === "string") setSetting("google_scopes", j.scope.split(/\s+/).filter(Boolean));
-  accessToken = j.access_token;
-  accessExpiry = expiryFrom(j.expires_in);
+  if (!r.ok) throw new GoogleAuthError(j.error_description || j.error || "token exchange failed", "token_error", typeof j.error === "string" ? j.error : undefined);
+  if (j.refresh_token) setSecret(slot.refreshTokenSecret, j.refresh_token);
+  setSetting(slot.authErrorSetting, null);
+  if (typeof j.scope === "string") setSetting(slot.scopesSetting, j.scope.split(/\s+/).filter(Boolean));
+  slot.accessToken = j.access_token;
+  slot.accessExpiry = expiryFrom(j.expires_in);
   try {
     const me: any = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-      headers: { authorization: `Bearer ${accessToken}` },
+      headers: { authorization: `Bearer ${slot.accessToken}` },
     }).then((res) => res.json());
-    if (me.email) setSetting("google_email", me.email);
+    if (me.email) setSetting(slot.emailSetting, me.email);
   } catch {
     /* email is best-effort */
   }
 }
 
-export function disconnectGoogle() {
-  setSecret("google_refresh_token", "");
-  setSetting("google_email", null);
-  setSetting("google_scopes", null);
-  setSetting(AUTH_ERROR_SETTING, null);
-  accessToken = null;
-  accessExpiry = 0;
-  refreshing = null;
+function slotDisconnect(slot: GoogleAccountSlot) {
+  setSecret(slot.refreshTokenSecret, "");
+  setSetting(slot.emailSetting, null);
+  setSetting(slot.scopesSetting, null);
+  setSetting(slot.authErrorSetting, null);
+  slot.accessToken = null;
+  slot.accessExpiry = 0;
+  slot.refreshing = null;
 }
 
-async function getAccessToken(): Promise<string> {
-  if (accessToken && Date.now() < accessExpiry) return accessToken;
-  if (refreshing) return refreshing;
-  refreshing = refreshAccessToken().finally(() => {
-    refreshing = null;
+async function slotAccessToken(slot: GoogleAccountSlot): Promise<string> {
+  if (slot.accessToken && Date.now() < slot.accessExpiry) return slot.accessToken;
+  if (slot.refreshing) return slot.refreshing;
+  slot.refreshing = slotRefreshAccessToken(slot).finally(() => {
+    slot.refreshing = null;
   });
-  return refreshing;
+  return slot.refreshing;
 }
 
-async function refreshAccessToken(): Promise<string> {
-  const refreshToken = secretOr("google_refresh_token");
-  if (!refreshToken) throw new Error("Google not connected");
+async function slotRefreshAccessToken(slot: GoogleAccountSlot): Promise<string> {
+  const refreshToken = secretOr(slot.refreshTokenSecret);
+  if (!refreshToken) throw new GoogleAuthError(slot.notConnected, "not_connected");
   const clientId = secretOr("google_client_id");
   const clientSecret = secretOr("google_client_secret");
-  if (!clientId || !clientSecret) throw new Error("Google client not configured");
+  if (!clientId || !clientSecret) throw new GoogleAuthError("Google client not configured", "not_configured");
   const body = new URLSearchParams({
     refresh_token: refreshToken,
     client_id: clientId,
@@ -176,15 +234,128 @@ async function refreshAccessToken(): Promise<string> {
   if (!r.ok) {
     // invalid_grant is permanent: record it so the connector and the e-mail channel stop
     // reporting "ready" while every Gmail/Calendar call fails.
-    if (j?.error === "invalid_grant") setSetting(AUTH_ERROR_SETTING, String(j.error_description || "invalid_grant").slice(0, 200));
-    throw new Error(j.error_description || "token refresh failed");
+    const permanent = j?.error === "invalid_grant";
+    if (permanent) setSetting(slot.authErrorSetting, String(j.error_description || "invalid_grant").slice(0, 200));
+    throw new GoogleAuthError(j.error_description || "token refresh failed", permanent ? "invalid_grant" : "token_error", typeof j?.error === "string" ? j.error : undefined);
   }
-  if (typeof j.access_token !== "string" || !j.access_token) throw new Error("token refresh returned no access_token");
-  if (getSetting<string | null>(AUTH_ERROR_SETTING, null)) setSetting(AUTH_ERROR_SETTING, null);
-  accessToken = j.access_token;
-  accessExpiry = expiryFrom(j.expires_in);
-  if (typeof j.scope === "string") setSetting("google_scopes", j.scope.split(/\s+/).filter(Boolean));
-  return accessToken!;
+  if (typeof j.access_token !== "string" || !j.access_token) throw new GoogleAuthError("token refresh returned no access_token", "token_error");
+  if (getSetting<string | null>(slot.authErrorSetting, null)) setSetting(slot.authErrorSetting, null);
+  slot.accessToken = j.access_token;
+  slot.accessExpiry = expiryFrom(j.expires_in);
+  if (typeof j.scope === "string") setSetting(slot.scopesSetting, j.scope.split(/\s+/).filter(Boolean));
+  return slot.accessToken!;
+}
+
+// ---------------------------------------------------------------------------
+// personal account (Gmail, Calendar, Drive, Sheets)
+// ---------------------------------------------------------------------------
+
+export function googleStatus(): GoogleStatus {
+  const connected = !!secretOr(PERSONAL.refreshTokenSecret);
+  const granted = slotGrantedScopes(PERSONAL);
+  // Only judge re-consent when we actually recorded the grant (Mark I never did).
+  const scopesShort = connected && granted.length > 0 ? SCOPES.some((s) => !granted.includes(s)) : connected && granted.length === 0 ? true : false;
+  // Google rejected the stored refresh token (access revoked, or the weekly expiry of an
+  // OAuth client left in "Testing"): nothing works until the user connects again.
+  const authError = connected ? getSetting<string | null>(PERSONAL.authErrorSetting, null) : null;
+  const needsReconsent = scopesShort || !!authError;
+  return {
+    configured: clientConfigured(),
+    connected,
+    email: getSetting<string | null>(PERSONAL.emailSetting, null),
+    scopes: SCOPES,
+    grantedScopes: granted,
+    needsReconsent,
+    ...(authError ? { authError } : {}),
+  };
+}
+
+export function authUrl(state: string): string {
+  return slotAuthUrl(PERSONAL, state);
+}
+
+export async function exchangeCode(code: string) {
+  await slotExchangeCode(PERSONAL, code);
+}
+
+export function disconnectGoogle() {
+  slotDisconnect(PERSONAL);
+}
+
+async function getAccessToken(): Promise<string> {
+  return slotAccessToken(PERSONAL);
+}
+
+// ---------------------------------------------------------------------------
+// school account (Google Classroom, read-only; used by src/school/classroom.ts)
+// ---------------------------------------------------------------------------
+
+export interface SchoolGoogleStatus {
+  /** OAuth client id + secret are stored (shared with the personal connection). */
+  configured: boolean;
+  connected: boolean;
+  email: string | null;
+  scopes: string[];
+  grantedScopes: string[];
+  /** Requested scopes the owner did not grant (Google lets you untick them on the consent screen). */
+  missingScopes: string[];
+  /** Google's permanent refusal of the stored refresh token (null when healthy). */
+  authError: string | null;
+  /** True when this is the same Google account as the personal connection (probably the wrong one for Classroom). */
+  sameAsPersonal: boolean;
+}
+
+export function schoolGoogleStatus(): SchoolGoogleStatus {
+  const connected = !!secretOr(SCHOOL.refreshTokenSecret);
+  const granted = slotGrantedScopes(SCHOOL);
+  const email = getSetting<string | null>(SCHOOL.emailSetting, null);
+  const personalEmail = secretOr(PERSONAL.refreshTokenSecret) ? getSetting<string | null>(PERSONAL.emailSetting, null) : null;
+  return {
+    configured: clientConfigured(),
+    connected,
+    email,
+    scopes: [...SCHOOL_GOOGLE_SCOPES],
+    grantedScopes: granted,
+    missingScopes: connected && granted.length > 0 ? SCHOOL_GOOGLE_SCOPES.filter((s) => !granted.includes(s)) : [],
+    authError: connected ? getSetting<string | null>(SCHOOL.authErrorSetting, null) : null,
+    sameAsPersonal: !!email && !!personalEmail && email.toLowerCase() === personalEmail.toLowerCase(),
+  };
+}
+
+/** Consent URL for the school account: read-only Classroom scopes, offline access, forced consent, no login hint. */
+export function schoolGoogleAuthUrl(state: string): string {
+  return slotAuthUrl(SCHOOL, state);
+}
+
+export async function exchangeSchoolGoogleCode(code: string): Promise<void> {
+  await slotExchangeCode(SCHOOL, code);
+  if (!secretOr(SCHOOL.refreshTokenSecret)) {
+    throw new GoogleAuthError("Google did not return a refresh token for the school account. Remove JARVIS under myaccount.google.com → Security → Third-party access for that account, then connect again.", "token_error");
+  }
+}
+
+export function disconnectSchoolGoogle() {
+  slotDisconnect(SCHOOL);
+}
+
+/** Access token for the school account (refreshed on demand; never logged). Throws GoogleAuthError. */
+export function schoolGoogleAccessToken(): Promise<string> {
+  return slotAccessToken(SCHOOL);
+}
+
+/** Drop the cached school access token (after a 401) so the next call refreshes it. */
+export function invalidateSchoolGoogleAccessToken() {
+  SCHOOL.accessToken = null;
+  SCHOOL.accessExpiry = 0;
+}
+
+/** Test hook: forget every cached access token. */
+export function resetGoogleTokenCachesForTests() {
+  for (const slot of Object.values(SLOTS)) {
+    slot.accessToken = null;
+    slot.accessExpiry = 0;
+    slot.refreshing = null;
+  }
 }
 
 function base64url(s: string): string {

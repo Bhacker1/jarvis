@@ -39,6 +39,7 @@ import voiceRouter from "./routes/voice";
 import callsRouter from "./routes/calls";
 import presenceRouter from "./routes/presence";
 import imessageRouter from "./routes/imessage";
+import schoolRouter from "./routes/school";
 import nodesRouter, { nodeWsAuth, nodeWsEvents } from "./routes/nodes";
 
 const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
@@ -92,6 +93,7 @@ app.route("/api/voice", voiceRouter);
 app.route("/api/calls", callsRouter);
 app.route("/api/presence", presenceRouter);
 app.route("/api/imessage", imessageRouter); // owner-only; protocol tokens 403 (docs/IMESSAGE.md)
+app.route("/api/school", schoolRouter); // Classroom + PowerSchool (docs/SCHOOL.md)
 app.route("/api/nodes", nodesRouter); // hub ⇄ Mac node tokens + list (CLOUD-SPEC "Hub routes")
 app.route("/oauth", oauthRouter); // /oauth/spotify/callback etc. (google keeps its own router above)
 

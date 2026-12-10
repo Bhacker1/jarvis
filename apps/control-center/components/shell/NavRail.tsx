@@ -56,6 +56,7 @@ export function Sidebar({
   pending,
   phase,
   status,
+  chip,
   usage,
   onCommand,
   traceOpen,
@@ -66,6 +67,8 @@ export function Sidebar({
   phase: OrbPhase;
   /** The status line under the name (AgentState). */
   status: ReactNode;
+  /** Mode indicator under the brand (the school chip); renders nothing when it has nothing to say. */
+  chip?: ReactNode;
   /** The model + allowance card at the foot. */
   usage: ReactNode;
   onCommand: () => void;
@@ -84,6 +87,8 @@ export function Sidebar({
             <div className="mt-1.5">{status}</div>
           </div>
         </div>
+
+        {chip}
 
         <button
           type="button"
