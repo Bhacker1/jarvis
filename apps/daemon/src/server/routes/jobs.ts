@@ -2,10 +2,11 @@ import { Hono } from "hono";
 import { CreateJobRequest, JobInputRequest } from "@jarvis/shared";
 import * as repo from "../../db/repo";
 import * as orch from "../../orchestrator";
+import { withProgress } from "../../orchestrator/progress-tracker";
 
 const r = new Hono();
 
-r.get("/", (c) => c.json(repo.listJobs(200)));
+r.get("/", (c) => c.json(withProgress(repo.listJobs(200))));
 
 r.post("/", async (c) => {
   const body = await c.req.json().catch(() => null);
@@ -22,7 +23,7 @@ r.get("/:id", (c) => {
   const job = repo.getJob(c.req.param("id"));
   if (!job) return c.json({ error: "not found" }, 404);
   return c.json({
-    job,
+    job: withProgress([job])[0],
     events: repo.listJobEvents(job.id, 0),
     diffs: repo.listDiffs(job.id),
   });

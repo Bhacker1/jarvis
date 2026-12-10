@@ -53,6 +53,45 @@ export const JobDiffFile = z.object({
 });
 export type JobDiffFile = z.infer<typeof JobDiffFile>;
 
+/** Where a run is, as far as the daemon's estimator can tell. */
+export const JobProgressPhase = z.enum(["queued", "planning", "editing", "verifying", "finishing", "done"]);
+export type JobProgressPhase = z.infer<typeof JobProgressPhase>;
+
+/**
+ * Live progress estimate for a job. Computed by the daemon when a job is read and
+ * never persisted. It is an estimate, not a measurement.
+ */
+export const JobProgressInfo = z.object({
+  /** Whole percent, 0–100. At most 97 while running; 100 only once the job has succeeded. null = unknown. */
+  progress: z.number().nullable(),
+  /** Estimated seconds until the job finishes (queued: wait + run). null = unknown / not applicable. */
+  etaSec: z.number().nullable(),
+  progressPhase: JobProgressPhase.nullable(),
+  /** Queued jobs: 1-based place in line. */
+  queuePosition: z.number().nullable(),
+  /** Queued jobs: estimated seconds until it starts. */
+  startsInSec: z.number().nullable(),
+  /** Succeeded jobs: how long the last turn ran, in seconds. */
+  ranSec: z.number().nullable(),
+});
+export type JobProgressInfo = z.infer<typeof JobProgressInfo>;
+
+/** One entry of the global `job_progress` WS event, whose data is `{ items: JobProgressUpdate[] }`. */
+export const JobProgressUpdate = JobProgressInfo.extend({ jobId: z.string() });
+export type JobProgressUpdate = z.infer<typeof JobProgressUpdate>;
+
+/** "~6 min", "<1 min", "~1 h 20 min". Deliberately coarse: these are estimates. */
+export function formatEta(sec: number): string {
+  const s = Number.isFinite(sec) && sec > 0 ? sec : 0;
+  if (s < 45) return "<1 min";
+  const m = s / 60;
+  const r = m < 10 ? Math.max(1, Math.round(m)) : Math.round(m / 5) * 5;
+  if (r < 60) return `~${r} min`;
+  const h = Math.floor(r / 60);
+  const mm = r % 60;
+  return mm === 0 ? `~${h} h` : `~${h} h ${mm} min`;
+}
+
 export const Job = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -74,5 +113,7 @@ export const Job = z.object({
   createdAt: z.number(),
   startedAt: z.number().nullable().optional(),
   finishedAt: z.number().nullable().optional(),
+  // Live progress estimate (see JobProgressInfo); absent when not computed.
+  ...JobProgressInfo.partial().shape,
 });
 export type Job = z.infer<typeof Job>;

@@ -6,6 +6,8 @@ import type { Job, Project } from "@jarvis/shared";
 import { CLAUDE_BIN } from "../../config";
 import * as repo from "../../db/repo";
 import * as orch from "../../orchestrator";
+import { describeProgress, progressPhrase } from "../../orchestrator/progress";
+import { withProgress } from "../../orchestrator/progress-tracker";
 import { defineTool, fmtWhen, jsonResult, needsSetup, ready, resolveId, textResult, userTz } from "./_util";
 
 function resolveProject(ref: string): Project {
@@ -39,7 +41,7 @@ export function jobTranscriptTail(jobId: string): { lastAssistantText: string | 
 }
 
 export function renderJob(j: Job, tz?: string): string {
-  const bits = [j.status, j.review ? `review: ${j.review}` : null, j.projectName ?? null, j.totalCostUsd != null ? `$${j.totalCostUsd.toFixed(2)}` : null, fmtWhen(j.createdAt, tz)].filter(Boolean);
+  const bits = [j.status, describeProgress(j), j.review ? `review: ${j.review}` : null, j.projectName ?? null, j.totalCostUsd != null ? `$${j.totalCostUsd.toFixed(2)}` : null, fmtWhen(j.createdAt, tz)].filter(Boolean);
   return `• ${j.title} (id ${j.id.slice(0, 8)}) — ${bits.join(", ")}${j.error ? `\n   error: ${j.error.slice(0, 160)}` : ""}`;
 }
 
@@ -81,7 +83,7 @@ export function claudeCodeTools(): Tool[] {
     }),
     defineTool({
       name: "list_jobs",
-      description: "List recent Claude Code jobs with status and review state.",
+      description: "List recent Claude Code jobs with status and review state. Running/queued jobs include estimated progress and time left.",
       inputSchema: z.object({
         status: z.enum(["queued", "running", "needs_input", "succeeded", "failed", "cancelled", "active", "all"]).default("all").describe("active = queued/running/needs_input."),
         limit: z.number().int().min(1).max(100).default(20),
@@ -89,10 +91,12 @@ export function claudeCodeTools(): Tool[] {
       risk: "read",
       run(ctx, input) {
         const ACTIVE = new Set(["queued", "running", "needs_input"]);
-        const list = repo
-          .listJobs(200)
-          .filter((j) => (input.status === "all" ? true : input.status === "active" ? ACTIVE.has(j.status) : j.status === input.status))
-          .slice(0, input.limit);
+        const list = withProgress(
+          repo
+            .listJobs(200)
+            .filter((j) => (input.status === "all" ? true : input.status === "active" ? ACTIVE.has(j.status) : j.status === input.status))
+            .slice(0, input.limit),
+        );
         if (!list.length) return textResult("No matching jobs.", "no jobs");
         const tz = userTz(ctx);
         return { content: [{ type: "text", text: list.map((j) => renderJob(j, tz)).join("\n") }, { type: "json", value: list }], summary: `${list.length} job${list.length === 1 ? "" : "s"}` };
@@ -100,15 +104,16 @@ export function claudeCodeTools(): Tool[] {
     }),
     defineTool({
       name: "get_job",
-      description: "Get one Claude Code job: status, last assistant message, final result text, number of changed files and (optionally) the file list.",
+      description: "Get one Claude Code job: status, last assistant message, final result text, number of changed files and (optionally) the file list. For a running or queued job also the estimated progress % and time left.",
       inputSchema: z.object({
         id: z.string().min(1).describe("Job id or ≥6-char prefix."),
         includeFiles: z.boolean().default(true),
       }),
       risk: "read",
       run(_ctx, input) {
-        const job = resolveId(repo.listJobs(500), input.id, "Job");
+        const job = withProgress([resolveId(repo.listJobs(500), input.id, "Job")])[0]!;
         const diffs = repo.listDiffs(job.id);
+        const progress = progressPhrase(job);
         const tail = jobTranscriptTail(job.id);
         const value = {
           id: job.id,
@@ -121,6 +126,10 @@ export function claudeCodeTools(): Tool[] {
           totalCostUsd: job.totalCostUsd ?? null,
           createdAt: job.createdAt,
           finishedAt: job.finishedAt ?? null,
+          progress: job.progress ?? null,
+          etaSec: job.etaSec ?? null,
+          queuePosition: job.queuePosition ?? null,
+          startsInSec: job.startsInSec ?? null,
           lastAssistantText: tail.lastAssistantText,
           resultText: tail.resultText,
           toolUses: tail.toolUses,
@@ -129,6 +138,7 @@ export function claudeCodeTools(): Tool[] {
         };
         const text = [
           `${job.title} — ${job.status}${job.review ? ` (review ${job.review})` : ""}`,
+          progress == null ? null : `${job.status === "queued" ? "Queue" : "Progress"}: ${progress} (estimate)`,
           job.error ? `Error: ${job.error}` : null,
           tail.resultText ? `Result: ${tail.resultText.slice(0, 4000)}` : tail.lastAssistantText ? `Last message: ${tail.lastAssistantText.slice(0, 4000)}` : null,
           `${diffs.length} changed file${diffs.length === 1 ? "" : "s"}${input.includeFiles && diffs.length ? `: ${diffs.map((d) => d.filePath).slice(0, 30).join(", ")}` : ""}`,

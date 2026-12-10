@@ -344,6 +344,41 @@ body::before {
       inset 0 1px 1px rgb(255 255 255 / 0.3),
       0 0 0 1px rgb(255 255 255 / 0.12);
   }
+
+  /* Job progress (components/JobProgress.tsx): a 3px hairline track. The fill is a
+     muted accent while running (with a faint, slow sheen), neutral while queued and
+     a muted green once done. Width eases between the daemon's ~5 s updates. */
+  .progress-track {
+    position: relative;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--bg-2);
+    overflow: hidden;
+  }
+  .progress-fill {
+    position: relative;
+    height: 100%;
+    border-radius: inherit;
+    overflow: hidden;
+    background: var(--rule-strong);
+    transition: width 700ms var(--ease);
+  }
+  .progress-fill[data-tone="running"] {
+    background: color-mix(in srgb, var(--signal) 65%, transparent);
+  }
+  .progress-fill[data-tone="done"] {
+    background: color-mix(in srgb, var(--ok) 45%, transparent);
+  }
+  /* Resting position is off the fill (clipped), so with motion reduced — animations
+     cut to 0ms — nothing is left mid-bar. */
+  .progress-fill[data-live]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.18), transparent);
+    transform: translateX(-100%);
+    animation: progressSheen 2.8s ease-in-out infinite;
+  }
 }
 
 @keyframes orbBreathe {
@@ -406,6 +441,17 @@ body::before {
   animation: pulseDot 1.2s ease-in-out infinite;
 }
 
+/* The running progress fill's sheen: one slow pass, then a rest. */
+@keyframes progressSheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  65%,
+  100% {
+    transform: translateX(100%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur: 0ms;
@@ -417,6 +463,9 @@ body::before {
     animation-iteration-count: 1 !important;
     transition-duration: 0ms !important;
     scroll-behavior: auto !important;
+  }
+  .progress-fill[data-live]::after {
+    display: none;
   }
 }
 

@@ -13,7 +13,9 @@ import {
 } from "lucide-react";
 import type { Job, JobDiffFile, JobEvent } from "@jarvis/shared";
 import { api } from "@/lib/api";
-import { useChannelEvents } from "@/lib/ws";
+import { useChannelEvents, useGlobalEvents } from "@/lib/ws";
+import { applyProgress } from "@/lib/job-progress";
+import { JobProgress } from "@/components/JobProgress";
 import { StatusPill } from "@/components/ui";
 import { Button, Input, Label, Tag, Spinner, cn } from "@/components/primitives";
 import { duration, money } from "@/lib/format";
@@ -43,6 +45,9 @@ export default function JobDetailPage() {
   }, [id]);
 
   useEffect(() => loadDetail(), [loadDetail]);
+
+  // Live progress estimate (~5 s); applyProgress returns the same object when nothing moved.
+  useGlobalEvents(["job_progress"], (e) => setJob((j) => (j ? applyProgress(j, e.data?.items) : j)));
 
   // Refresh job/diff metadata when a turn ends.
   useEffect(() => {
@@ -111,6 +116,8 @@ export default function JobDetailPage() {
           </div>
           {job && <StatusPill status={job.status} />}
         </div>
+
+        {job && <JobProgress job={job} variant="detail" />}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           {running && (
