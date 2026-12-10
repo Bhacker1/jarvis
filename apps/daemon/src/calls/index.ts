@@ -505,6 +505,27 @@ interface Placement {
  * disabled, quiet hours apply (emits a `call.suppressed` event), another call
  * is live or being placed (a "busy" row is recorded) or a Bland rate limit is hit.
  */
+/** A weekly window in local time when no automatic call may ring (e.g. school). days: 0=Sun..6=Sat; start/end "HH:MM", end exclusive. */
+export interface CallHoldWindow { days: number[]; start: string; end: string }
+
+function hhmm(v: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? "").trim());
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+/** The hold window covering `at` (local time), or null. Pure; exported for tests. */
+export function activeHoldWindow(at: Date, windows: unknown): CallHoldWindow | null {
+  if (!Array.isArray(windows)) return null;
+  const day = at.getDay();
+  const mins = at.getHours() * 60 + at.getMinutes();
+  for (const w of windows as CallHoldWindow[]) {
+    if (!w || !Array.isArray(w.days) || !w.days.includes(day)) continue;
+    const a = hhmm(w.start), b = hhmm(w.end);
+    if (a !== null && b !== null && mins >= a && mins < b) return w;
+  }
+  return null;
+}
+
 export async function placeCall(opts: PlaceCallOptions): Promise<PlaceCallResult> {
   const message = String(opts.message ?? "").trim();
   if (!message) return { ok: false, reason: "message is empty" };
@@ -519,6 +540,25 @@ export async function placeCall(opts: PlaceCallOptions): Promise<PlaceCallResult
   }
 
   if (!ownerInitiated) {
+    // calls.holdWindows: the owner's hard no-call windows (e.g. school hours). Every urgency is held; the message goes out as a notification instead.
+    const hold = activeHoldWindow(new Date(deps.now()), repo.getSetting<unknown>("calls.holdWindows", []));
+    if (hold) {
+      hostLog(SCOPE, "info", "call held: inside a no-call window", { source, urgency, window: `${hold.start}-${hold.end}` });
+      try {
+        deps.emitEvent({
+          type: CALL_SUPPRESSED_EVENT_TYPE,
+          title: `Call held back (no-call hours ${hold.start}-${hold.end}): ${message.slice(0, 120)}`,
+          data: { message, urgency, source, holdWindow: hold },
+          source: SCOPE,
+          urgency: "low",
+          fingerprint: `${CALL_SUPPRESSED_EVENT_TYPE}:${message.slice(0, 200)}`,
+        });
+      } catch (e) {
+        hostLog(SCOPE, "warn", "could not emit call.suppressed", { error: e });
+      }
+      await deps.notify(`Call held (no-call hours): ${message.slice(0, 300)}`);
+      return { ok: false, reason: `no-call hours (${hold.start}-${hold.end}); sent as a notification instead` };
+    }
     const quiet = await deps.isQuietHours();
     if (quiet && (urgency !== "high" || !s.allowDuringQuiet)) {
       hostLog(SCOPE, "info", "call suppressed by quiet hours", { source, urgency });

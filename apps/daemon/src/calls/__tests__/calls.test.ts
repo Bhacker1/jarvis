@@ -491,3 +491,31 @@ describe("repo", () => {
     expect(mk2.deleteCall(c.id)).toBe(false);
   });
 });
+
+describe("no-call hold windows (calls.holdWindows)", () => {
+  const school = [{ days: [1, 2, 3, 4, 5], start: "08:00", end: "14:00" }];
+  test("activeHoldWindow: weekday 08:00-13:59 held, 14:00 and weekends free", () => {
+    const at = (iso: string) => new Date(iso); // local time
+    expect(calls.activeHoldWindow(at("2026-12-10T08:00:00"), school)).not.toBeNull(); // Thu
+    expect(calls.activeHoldWindow(at("2026-12-10T13:59:00"), school)).not.toBeNull();
+    expect(calls.activeHoldWindow(at("2026-12-10T07:59:00"), school)).toBeNull();
+    expect(calls.activeHoldWindow(at("2026-12-10T14:00:00"), school)).toBeNull();
+    expect(calls.activeHoldWindow(at("2026-12-12T10:00:00"), school)).toBeNull(); // Sat
+    expect(calls.activeHoldWindow(at("2026-12-10T10:00:00"), "junk")).toBeNull();
+  });
+
+  test("inside the window even a high-urgency call is held and sent as a notification", async () => {
+    const repo = await import("../../db/repo");
+    const notes: string[] = [];
+    calls.__setCallDepsForTests({ now: () => new Date("2026-12-10T10:00:00").getTime(), emitEvent: (e) => void events.push(e), notify: async (t) => void notes.push(t), settings: () => settings, isQuietHours: async () => false, subscriptionCount: () => 1, sendPush: async () => {} , broadcast: () => {} });
+    repo.setSetting("calls.holdWindows", school);
+    try {
+      const r = await calls.placeCall({ message: "Server is down", urgency: "high", source: "pulse" });
+      expect(r.ok).toBe(false);
+      expect(notes.length).toBe(1);
+      expect(notes[0]).toContain("Server is down");
+    } finally {
+      repo.setSetting("calls.holdWindows", []);
+    }
+  });
+});
