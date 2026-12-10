@@ -201,7 +201,7 @@ describe("placing a Bland call", () => {
     ]);
     for (const r of requests) expect(r.headers.authorization).toBe(FAKE_KEY);
     const body = requests[1]!.body!;
-    expect(Object.keys(body).sort()).toEqual(["first_sentence", "max_duration", "phone_number", "record", "task", "voice", "voicemail", "wait_for_greeting"]);
+    expect(Object.keys(body).sort()).toEqual(["first_sentence", "interruptibility", "max_duration", "phone_number", "record", "task", "temperature", "voice", "voicemail", "wait_for_greeting"]);
     expect(body).toMatchObject({
       phone_number: OWNER,
       first_sentence: "JARVIS here, sir. The server is down.",
@@ -209,6 +209,8 @@ describe("placing a Bland call", () => {
       max_duration: 2, // min(calls.maxMinutes 5, calls.bland.maxMinutes 2)
       wait_for_greeting: true,
       record: false,
+      interruptibility: 1,
+      temperature: 0.8,
       voicemail: { action: "leave_message" },
     });
     expect(body.task).toContain("The server is down");

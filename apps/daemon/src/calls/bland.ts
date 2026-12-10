@@ -21,12 +21,19 @@ import type { CallsSettings } from "../server/routes/settings";
 export const BLAND_API_BASE = "https://api.bland.ai/v1";
 export const BLAND_SECRET_KEY = "bland.apiKey";
 /**
- * Bland Curated voice "Oscar" (British male, calm; service BTTS_V2), chosen from
- * the live GET /v1/voices listing on 2026-12-10. Voice names on Bland are not
- * unique ("Oscar" exists twice and the curated one's name has stray spaces), so
+ * Bland Curated voice "Max" ("a warm British voice with smooth intonations";
+ * service BTTS), chosen on 2026-12-10 after the first live call with "Oscar"
+ * (790e17b5-…) sounded flat and robotic. Voice names on Bland are not unique, so
  * the default is the voice id.
  */
-export const BLAND_DEFAULT_VOICE = "790e17b5-d703-42d8-966f-f07430832c38";
+export const BLAND_DEFAULT_VOICE = "013813f0-e96f-4c55-8c2c-b36a6d4d7916";
+/**
+ * 1 = "difficult to interrupt": background chatter and "mm"/"yeah" no longer cut
+ * the agent off mid-sentence (the first live call restarted its opener three times).
+ */
+export const BLAND_INTERRUPTIBILITY = 1;
+/** Slightly above Bland's 0.7 default so phrasing varies instead of looping. */
+export const BLAND_TEMPERATURE = 0.8;
 /** Never dial below this balance (US dollars, GET /v1/me billing.current_balance). */
 export const BLAND_MIN_BALANCE = 0.3;
 /** Warn the owner (at most daily) once the balance drops below this. */
@@ -86,6 +93,9 @@ export function blandTask(message: string, interactive: boolean): string {
     "How to behave:",
     "- The call opens with the alert as your first line (no small talk); do not repeat it unless sir asks you to.",
     "- Reply in one or two short spoken sentences.",
+    "- Sound like a person on the phone, not a script: use contractions (I'm, you've, it's), vary your rhythm, and let a sentence trail into the next with a natural 'right' or 'well' now and then. Avoid stiff phrasing like 'I am calling to inform you'.",
+    "- Never repeat a sentence or phrase you have already said, and never re-introduce yourself. If you are interrupted, pick up where you left off in fresh words rather than starting over; if sir already heard something, move on.",
+    "- Say each sign-off only once (no 'Very good, sir' twice).",
     ...conduct,
     "- Never guess or invent facts, names, numbers or times.",
     "- You cannot take any action on this call and must not promise any. If sir asks you to do something, tell him he will need to tell JARVIS in the app.",
@@ -108,6 +118,9 @@ export interface BlandCallBody {
   max_duration: number;
   wait_for_greeting: boolean;
   record: boolean;
+  /** 0 (block) … 4 (always); see BLAND_INTERRUPTIBILITY. */
+  interruptibility: number;
+  temperature: number;
   voicemail: { action: "leave_message"; message: string };
   /** Caller id (E.164); omitted → Bland's number pool. */
   from?: string;
@@ -130,6 +143,8 @@ export function buildBlandCallBody(input: {
     max_duration: input.maxMinutes,
     wait_for_greeting: true,
     record: false,
+    interruptibility: BLAND_INTERRUPTIBILITY,
+    temperature: BLAND_TEMPERATURE,
     voicemail: { action: "leave_message", message: blandVoicemailMessage(input.message) },
   };
   const from = input.from?.trim();
