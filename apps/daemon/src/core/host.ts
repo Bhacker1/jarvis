@@ -17,7 +17,7 @@ import * as mk2 from "../db/repo-mk2";
 import { setSecret, getSecret as readSecret } from "../secrets";
 import { err, log as info, warn } from "../util/log";
 import { speak as voiceSpeak, transcribe as voiceTranscribe } from "../voice";
-import { OGG_OPUS_MEDIA_TYPE, synthesizeToOggOpus } from "../voice/tts-export";
+import { OGG_OPUS_MEDIA_TYPE, synthesizeToOggOpus, synthesizeVoiceNotes } from "../voice/tts-export";
 
 export {
   MK2_VERSION,
@@ -218,16 +218,23 @@ async function hostSpeak(text: string, opts?: { voice?: string; speed?: number }
   await voiceSpeak(text, opts);
 }
 
-/** ctx.transcribe → the voice module (local Whisper; model loads on first use). */
-async function hostTranscribe(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }> {
+/** ctx.transcribe → the voice module (local Whisper; preloaded at boot once cached, else loads on first use). */
+async function hostTranscribe(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number; ms: number; cold: boolean }> {
   const r = await voiceTranscribe(audio, opts);
-  return { text: r.text, durationSec: r.durationSec };
+  return { text: r.text, durationSec: r.durationSec, ms: r.ms, cold: r.cold };
 }
 
 /** ctx.synthesize → the voice module (Kokoro → ffmpeg ogg/opus; nothing is played). */
 async function hostSynthesize(text: string, opts?: { voice?: string; speed?: number }): Promise<{ audio: Uint8Array; mediaType: string; durationSec: number }> {
   const r = await synthesizeToOggOpus(text, opts);
   return { audio: r.ogg, mediaType: OGG_OPUS_MEDIA_TYPE, durationSec: r.durationSec };
+}
+
+/** ctx.synthesizeVoiceNotes → the voice module (1-3 ogg/opus notes, yielded in order; the next synthesizes while one uploads). */
+async function* hostSynthesizeVoiceNotes(text: string, opts?: { voice?: string; speed?: number; chunking?: "auto" | "single" }): AsyncGenerator<{ audio: Uint8Array; mediaType: string; durationSec: number; index: number; last: boolean }> {
+  for await (const n of synthesizeVoiceNotes(text, opts)) {
+    yield { audio: n.ogg, mediaType: OGG_OPUS_MEDIA_TYPE, durationSec: n.durationSec, index: n.index, last: n.last };
+  }
 }
 
 /**
@@ -247,6 +254,7 @@ export function makeConnectorContext(scope = "connector"): ConnectorContext {
     speak: hostSpeak,
     transcribe: hostTranscribe,
     synthesize: hostSynthesize,
+    synthesizeVoiceNotes: hostSynthesizeVoiceNotes,
   };
 }
 
@@ -293,6 +301,7 @@ export function makeToolContext(actor: Actor, channel?: string, opts: ToolContex
     speak: hostSpeak,
     transcribe: hostTranscribe,
     synthesize: hostSynthesize,
+    synthesizeVoiceNotes: hostSynthesizeVoiceNotes,
     async callTool(name, input) {
       if (!toolExecutor) {
         return {

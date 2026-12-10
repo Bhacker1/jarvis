@@ -46,9 +46,18 @@ export const MK2_SETTING_DEFAULTS = {
   "voice.kokoroVoice": DEFAULT_KOKORO_VOICE,
   "voice.speed": DEFAULT_SPEED,
   "voice.sttModel": DEFAULT_STT_MODEL_ID,
+  /** Kokoro weights: "fp16" ≈ 2× faster synthesis on Apple Silicon (one-time 163 MB download); "q8" = default. */
+  "voice.kokoroDtype": "q8" as "q8" | "fp16",
   "telegram.transcribeVoice": true,
   "telegram.voiceReplies": "mirror" as "off" | "mirror" | "always",
   "telegram.voiceOnly": false,
+  /** Which model answers a spoken message's fast first pass: "fast" = agent.fastModel, "main" = agent.model
+   *  (slower), "off" = no fast pass (every voice note takes the normal full turn). */
+  "telegram.voiceTurn.model": "fast" as "fast" | "main" | "off",
+  /** Thinking effort of that fast pass. */
+  "telegram.voiceTurn.effort": "low" as "low" | "medium" | "high" | "xhigh" | "max",
+  /** Spoken replies: "auto" = a short lead note first, the rest follows (up to 3 notes); "single" = always one note. */
+  "telegram.voiceTurn.chunking": "auto" as "auto" | "single",
   "pulse.intervalMin": 30,
   "pulse.debounceSec": 20,
   "pulse.quietStart": "23:00",
@@ -144,6 +153,8 @@ export const SettingsUpdate = z
         speed: z.number().min(SPEED_MIN).max(SPEED_MAX).optional(),
         /** Whisper model for speech-to-text (voice notes). Loaded on first use. */
         sttModel: hfModelString.optional(),
+        /** Kokoro weights: "q8" (default) or "fp16" (≈ 2× faster, 163 MB download; loads in the background while q8 keeps speaking). */
+        kokoroDtype: z.enum(["q8", "fp16"]).optional(),
       })
       .optional(),
     telegram: z
@@ -154,6 +165,14 @@ export const SettingsUpdate = z
         voiceReplies: z.enum(["off", "mirror", "always"]).optional(),
         /** When a voice note goes out, send it instead of the text (text is the fallback if synthesis fails). */
         voiceOnly: z.boolean().optional(),
+        /** Spoken-message turns: model + effort of the fast first pass, and how the spoken reply is split into notes. */
+        voiceTurn: z
+          .object({
+            model: z.enum(["fast", "main", "off"]).optional(),
+            effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+            chunking: z.enum(["auto", "single"]).optional(),
+          })
+          .optional(),
       })
       .optional(),
     pulse: z
@@ -245,8 +264,14 @@ export function readSettings() {
       kokoroVoice: get("voice.kokoroVoice"),
       speed: get("voice.speed"),
       sttModel: get("voice.sttModel"),
+      kokoroDtype: get("voice.kokoroDtype"),
     },
-    telegram: { transcribeVoice: get("telegram.transcribeVoice"), voiceReplies: get("telegram.voiceReplies"), voiceOnly: get("telegram.voiceOnly") },
+    telegram: {
+      transcribeVoice: get("telegram.transcribeVoice"),
+      voiceReplies: get("telegram.voiceReplies"),
+      voiceOnly: get("telegram.voiceOnly"),
+      voiceTurn: { model: get("telegram.voiceTurn.model"), effort: get("telegram.voiceTurn.effort"), chunking: get("telegram.voiceTurn.chunking") },
+    },
     pulse: {
       intervalMin: get("pulse.intervalMin"),
       debounceSec: get("pulse.debounceSec"),
@@ -335,10 +360,14 @@ export function applySettings(u: SettingsUpdate): string[] {
     if (u.voice.kokoroVoice !== undefined) set("voice.kokoroVoice", u.voice.kokoroVoice);
     if (u.voice.speed !== undefined) set("voice.speed", u.voice.speed);
     if (u.voice.sttModel !== undefined) set("voice.sttModel", u.voice.sttModel);
+    if (u.voice.kokoroDtype !== undefined) set("voice.kokoroDtype", u.voice.kokoroDtype);
   }
   if (u.telegram?.transcribeVoice !== undefined) set("telegram.transcribeVoice", u.telegram.transcribeVoice);
   if (u.telegram?.voiceReplies !== undefined) set("telegram.voiceReplies", u.telegram.voiceReplies);
   if (u.telegram?.voiceOnly !== undefined) set("telegram.voiceOnly", u.telegram.voiceOnly);
+  if (u.telegram?.voiceTurn?.model !== undefined) set("telegram.voiceTurn.model", u.telegram.voiceTurn.model);
+  if (u.telegram?.voiceTurn?.effort !== undefined) set("telegram.voiceTurn.effort", u.telegram.voiceTurn.effort);
+  if (u.telegram?.voiceTurn?.chunking !== undefined) set("telegram.voiceTurn.chunking", u.telegram.voiceTurn.chunking);
   if (u.pulse) {
     if (u.pulse.intervalMin !== undefined) set("pulse.intervalMin", u.pulse.intervalMin);
     if (u.pulse.debounceSec !== undefined) set("pulse.debounceSec", u.pulse.debounceSec);

@@ -1,4 +1,4 @@
-// /api/settings round trip against the in-memory DB: telegram.voiceReplies
+// /api/settings round trip against the in-memory DB: telegram.voiceReplies, voice.kokoroDtype
 // (read default, PUT each value, reject bad ones) via the Hono app.
 import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -23,8 +23,8 @@ describe("telegram.voiceReplies via /api/settings", () => {
   test("GET reports the default (mirror) next to transcribeVoice", async () => {
     const res = await app.request("/");
     expect(res.status).toBe(200);
-    const doc = (await res.json()) as { telegram: { transcribeVoice: boolean; voiceReplies: string; voiceOnly: boolean } };
-    expect(doc.telegram).toEqual({ transcribeVoice: true, voiceReplies: "mirror", voiceOnly: false });
+    const doc = (await res.json()) as { telegram: { transcribeVoice: boolean; voiceReplies: string; voiceOnly: boolean; voiceTurn: unknown } };
+    expect(doc.telegram).toEqual({ transcribeVoice: true, voiceReplies: "mirror", voiceOnly: false, voiceTurn: { model: "fast", effort: "low", chunking: "auto" } });
   });
 
   test("PUT round-trips every value and reports the changed key", async () => {
@@ -88,5 +88,85 @@ describe("token-diet settings via /api/settings", () => {
     expect(res.status).toBe(400);
     const body = (await res.json()) as { issues: { path: string }[] };
     expect(body.issues.map((i) => i.path).sort()).toEqual(["agent.compactAtTokens", "agent.coreTools.0"]);
+  });
+});
+
+describe("telegram.voiceTurn via /api/settings", () => {
+  type VoiceTurn = { model: string; effort: string; chunking: string };
+  const cases = [
+    ["model", "telegram.voiceTurn.model", ["main", "off", "fast"]],
+    ["effort", "telegram.voiceTurn.effort", ["medium", "high", "xhigh", "max", "low"]],
+    ["chunking", "telegram.voiceTurn.chunking", ["single", "auto"]],
+  ] as const;
+
+  test("GET reports the defaults (fast / low / auto)", async () => {
+    const doc = (await (await app.request("/")).json()) as { telegram: { voiceTurn: VoiceTurn } };
+    expect(doc.telegram.voiceTurn).toEqual({ model: "fast", effort: "low", chunking: "auto" });
+  });
+
+  test("PUT round-trips every value under telegram.voiceTurn and reports the flat key", async () => {
+    for (const [field, key, values] of cases) {
+      for (const v of values) {
+        const res = await put({ telegram: { voiceTurn: { [field]: v } } });
+        expect(res.status).toBe(200);
+        const doc = (await res.json()) as { telegram: { voiceTurn: VoiceTurn }; changed: string[] };
+        expect(doc.telegram.voiceTurn[field]).toBe(v);
+        expect(doc.changed).toEqual([key]);
+        expect(repo.getSetting<string | null>(key, null)).toBe(v);
+        expect(settings.readSettings().telegram.voiceTurn[field]).toBe(v);
+      }
+    }
+    // The loops end on the defaults; a multi-field PUT reports each key.
+    const res = await put({ telegram: { voiceTurn: { model: "main", effort: "high", chunking: "single" } } });
+    const doc = (await res.json()) as { telegram: { voiceTurn: VoiceTurn }; changed: string[] };
+    expect(doc.telegram.voiceTurn).toEqual({ model: "main", effort: "high", chunking: "single" });
+    expect(doc.changed).toEqual(["telegram.voiceTurn.model", "telegram.voiceTurn.effort", "telegram.voiceTurn.chunking"]);
+    await put({ telegram: { voiceTurn: { model: "fast", effort: "low", chunking: "auto" } } });
+  });
+
+  test("bad values are rejected with their paths and change nothing", async () => {
+    for (const [field, key] of cases) {
+      const res = await put({ telegram: { voiceTurn: { [field]: "bogus" } } });
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error: string; issues: { path: string }[] };
+      expect(body.error).toBe("invalid settings");
+      expect(body.issues.map((i) => i.path)).toEqual([key]);
+    }
+    expect(settings.readSettings().telegram.voiceTurn).toEqual({ model: "fast", effort: "low", chunking: "auto" });
+  });
+
+  test("a corrupt stored value reads back as the default", async () => {
+    for (const [, key] of cases) repo.setSetting(key, 42);
+    expect(settings.readSettings().telegram.voiceTurn).toEqual({ model: "fast", effort: "low", chunking: "auto" });
+    for (const [, key] of cases) repo.setSetting(key, settings.MK2_SETTING_DEFAULTS[key]);
+  });
+});
+
+describe("voice.kokoroDtype via /api/settings", () => {
+  test("GET default q8; PUT fp16 round-trips; a bad value is rejected with its path and changes nothing", async () => {
+    const doc = (await (await app.request("/")).json()) as { voice: { kokoroDtype: string } };
+    expect(doc.voice.kokoroDtype).toBe("q8");
+    expect(settings.MK2_SETTING_DEFAULTS["voice.kokoroDtype"]).toBe("q8");
+
+    const res = await put({ voice: { kokoroDtype: "fp16" } });
+    expect(res.status).toBe(200);
+    const after = (await res.json()) as { voice: { kokoroDtype: string }; changed: string[] };
+    expect(after.voice.kokoroDtype).toBe("fp16");
+    expect(after.changed).toEqual(["voice.kokoroDtype"]);
+    expect(repo.getSetting<string | null>("voice.kokoroDtype", null)).toBe("fp16");
+    expect(settings.readSettings().voice.kokoroDtype).toBe("fp16");
+
+    for (const bad of ["q4f16", "FP16", 16]) {
+      const r = await put({ voice: { kokoroDtype: bad } });
+      expect(r.status).toBe(400);
+      const body = (await r.json()) as { error: string; issues: { path: string }[] };
+      expect(body.error).toBe("invalid settings");
+      expect(body.issues.map((i) => i.path)).toEqual(["voice.kokoroDtype"]);
+    }
+    expect(settings.readSettings().voice.kokoroDtype).toBe("fp16");
+
+    const back = await put({ voice: { kokoroDtype: "q8" } });
+    expect(((await back.json()) as { voice: { kokoroDtype: string } }).voice.kokoroDtype).toBe("q8");
+    expect(settings.readSettings().voice.kokoroDtype).toBe("q8");
   });
 });

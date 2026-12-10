@@ -32,7 +32,7 @@ import {
   prefixedId,
 } from "@jarvis/core";
 import type { ProviderInfo } from "@jarvis/shared";
-import { MAIN_CONVERSATION_ID, PULSE_CONVERSATION_ID, agentChannel } from "@jarvis/shared";
+import { MAIN_CONVERSATION_ID, PULSE_CONVERSATION_ID, agentChannel, pickFallbackAck } from "@jarvis/shared";
 import { CLAUDE_BIN, DATA_DIR, PORT } from "../config";
 import * as repo from "../db/repo";
 import * as mk2 from "../db/repo-mk2";
@@ -57,6 +57,21 @@ import { formatMinutes, parseChannelCommand } from "./commands";
 import { agentPendingApprovals } from "./approval-context";
 import { SeqCounter, PERSISTED_EVENT_TYPES, toJobEvent } from "./stream";
 import { isLoadEverything, normaliseCoreTools } from "./core-tools";
+import {
+  VOICE_FAST_BUDGET_MS,
+  VOICE_REPLY_CONTEXT,
+  clearVoiceCarry,
+  recordVoiceCarry,
+  renderVoiceCarry,
+  runFastVoicePass,
+  spokenWords,
+  voiceCarryKey,
+  voiceTurnEffort,
+  voiceTurnModel,
+  type FastVoiceOutcome,
+  type VoiceCarryStore,
+} from "./voice-turn";
+import type { VoiceTurnTrace } from "../voice/latency";
 
 export { PersistedApprovalBroker } from "./approvals";
 export { parseChannelCommand, splitForChannel, formatMinutes } from "./commands";
@@ -96,6 +111,13 @@ const cliSessionStore: CliSessionStore = {
   },
 };
 
+/** Fast voice exchanges the claude-cli session has not seen yet (voice-turn.ts), in the settings table. */
+const carryStore: VoiceCarryStore = {
+  get: (key) => repo.getSetting<unknown>(key, null),
+  set: (key, value) => repo.setSetting(key, value),
+  delete: (key) => repo.deleteSetting(key),
+};
+
 /**
  * Drop everything the agent keeps per conversation outside the messages table: the CLI
  * session (a cleared conversation must not be resumed with its old memory intact), the
@@ -111,6 +133,7 @@ export function forgetConversationState(conversationId: string): void {
     repo.deleteSetting(cliSessionKey(conversationId));
     repo.deleteSetting(historyFromKey(conversationId));
     repo.deleteSetting(`conversation.summaryCount.${conversationId}`);
+    repo.deleteSetting(voiceCarryKey(conversationId));
   } catch (e) {
     hostLog(SCOPE, "warn", "could not reset conversation state", { error: e, conversationId });
   }
@@ -655,6 +678,8 @@ export interface RunAgentTurnOptions {
   contextExtra?: string;
   maxIterations?: number;
   model?: string;
+  /** Per-turn thinking effort. Default `agent.effort`. */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
   turnId?: string;
   onEvent?: (e: TurnEvent) => void;
   signal?: AbortSignal;
@@ -821,6 +846,9 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
     const pending = getApprovalBroker().listPending();
     const extraParts: string[] = [];
     if (!fresh && conversation.summary?.trim()) extraParts.push(`earlier in this conversation (summary):\n${conversation.summary.trim()}`);
+    // claude-cli: fast voice exchanges answered outside the CLI session ride along until a turn succeeds.
+    const carry = !fresh && base.id === "claude-cli" ? renderVoiceCarry(carryStore, conversationId) : null;
+    if (carry) extraParts.push(carry.text);
     if (opts.contextExtra?.trim()) extraParts.push(opts.contextExtra.trim());
 
     const context: TurnContext = {
@@ -854,7 +882,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
       },
       provider: p,
       model,
-      effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
+      effort: (opts.effort ?? s.agent.effort) as "low" | "medium" | "high" | "xhigh" | "max",
       context,
       persona: { voiceEnabled: !!s.voice?.enabled, extraGuidance: opts.extraGuidance },
       ...(guidanceConnectorIds ? { guidanceConnectorIds } : {}),
@@ -910,7 +938,7 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
           }),
           ...(registryNow && cli.id === "claude-cli" && cliDeferTools() ? { guidanceConnectorIds: alwaysLoadedConnectorIds(registryNow, opts.alwaysLoad ?? []) } : {}),
           model,
-          effort: s.agent.effort as "low" | "medium" | "high" | "xhigh" | "max",
+          effort: (opts.effort ?? s.agent.effort) as "low" | "medium" | "high" | "xhigh" | "max",
           context,
           persona: { voiceEnabled: !!s.voice?.enabled, extraGuidance: opts.extraGuidance },
           onEvent: emit,
@@ -946,6 +974,13 @@ export async function runAgentTurn(opts: RunAgentTurnOptions): Promise<RunAgentT
     }
     if (result2.status === "failed") {
       hostLog(SCOPE, "error", `turn ${result2.turnId} failed`, { error: result2.error ?? "unknown error", conversationId, provider: usedProvider.id });
+    }
+    if (carry && result2.status === "succeeded") {
+      try {
+        clearVoiceCarry(carryStore, conversationId, carry.upTo);
+      } catch (e) {
+        hostLog(SCOPE, "warn", "could not clear the voice carry-over", { error: e });
+      }
     }
 
     // Persist the transcript (model/provider stamped) and tell listeners.
@@ -1123,8 +1158,17 @@ function statusText(): string {
   return lines.join("\n");
 }
 
+export interface InboundHooks {
+  /** True when the reply to this message will be spoken (the channel's voice-reply policy). Enables the fast voice turn. */
+  spoken?: boolean;
+  /** Deliver an interim spoken acknowledgement ahead of the reply. Called at most once per message; must not throw. */
+  interim?: (text: string) => void;
+  /** Latency trace of a voice turn (voice/latency.ts). */
+  trace?: VoiceTurnTrace;
+}
+
 /** Inbound text from any channel → command or a turn on that channel's active conversation. Returns the reply text. */
-export async function handleInbound(msg: InboundMessage): Promise<string> {
+export async function handleInbound(msg: InboundMessage, hooks: InboundHooks = {}): Promise<string> {
   const channel = msg.channel || "web";
   const via = msg.senderId ? `${channel}:${msg.senderId}` : channel;
   const cmd = parseChannelCommand(msg.text ?? "");
@@ -1152,7 +1196,7 @@ export async function handleInbound(msg: InboundMessage): Promise<string> {
       // may talk to JARVIS but never decides an approval — the channel marks them
       // canApprove:false. Their bare "yes"/"no" with nothing pending is conversation.
       if (msg.canApprove === false) {
-        if (!cmd.code && pending.length === 0) return runInboundTurn(msg, channel, msg.text);
+        if (!cmd.code && pending.length === 0) return runInboundTurn(msg, channel, msg.text, hooks);
         return "Only the owner can approve or deny an action. That takes a direct message from a paired account, or the Control Center.";
       }
       let target: string | null = cmd.code;
@@ -1160,7 +1204,7 @@ export async function handleInbound(msg: InboundMessage): Promise<string> {
         if (pending.length === 1) target = pending[0]!.id;
         else if (pending.length === 0) {
           // A bare "yes"/"no" with nothing pending is just conversation.
-          return runInboundTurn(msg, channel, msg.text);
+          return runInboundTurn(msg, channel, msg.text, hooks);
         } else return `Several approvals are pending — which one? ${pending.map((a) => `${a.code}: ${a.effect}`).join("; ")}`;
       }
       const resolved = await resolveApproval(target, decision, via);
@@ -1168,7 +1212,7 @@ export async function handleInbound(msg: InboundMessage): Promise<string> {
       return decision === "approved" ? `Approved ${resolved.code} — ${resolved.effect}. Proceeding.` : `Denied ${resolved.code} — ${resolved.effect}. I'll leave it.`;
     }
     default:
-      return runInboundTurn(msg, channel, cmd.text);
+      return runInboundTurn(msg, channel, cmd.text, hooks);
   }
 }
 
@@ -1219,24 +1263,170 @@ export async function enqueueInboundTurn<T>(conversationId: string, fn: () => Pr
   }
 }
 
-async function runInboundTurn(msg: InboundMessage, channel: string, text: string): Promise<string> {
+async function runInboundTurn(msg: InboundMessage, channel: string, text: string, hooks: InboundHooks = {}): Promise<string> {
   if (!text.trim() && !(msg.attachments?.length)) return "";
   const conversationId = getActiveConversation(channel);
   const images = (msg.attachments ?? [])
     .filter((a) => a.dataBase64 && /^image\/(png|jpeg|gif|webp)$/.test(a.mediaType))
     .map((a) => ({ mediaType: a.mediaType, dataBase64: a.dataBase64! }));
   const label = msg.senderName ? ` from ${msg.senderName}` : "";
+  const input = { text: text.trim() || `(attachment${label})`, images: images.length ? images : undefined };
+  // Outside the queued callback: enqueueInboundTurn re-runs it after a ConversationBusyError.
+  const voice: VoiceTurnState = { acked: false };
   const r = await enqueueInboundTurn(conversationId, () =>
-    runAgentTurn({
-      conversationId,
-      channel,
-      input: { text: text.trim() || `(attachment${label})`, images: images.length ? images : undefined },
-    }),
+    hooks.spoken === true
+      ? runVoiceInboundTurn(conversationId, channel, input, msg, hooks, voice)
+      : runAgentTurn({
+          conversationId,
+          channel,
+          input,
+        }),
   );
   if (!r) return BUSY_REPLY;
   if (r.status === "succeeded" || r.status === "refused") return r.text || (r.status === "refused" ? "I can't help with that." : "");
   if (r.status === "cancelled") return "That request was cancelled.";
   return r.text || `Something went wrong: ${r.error ?? "unknown error"}`;
+}
+
+// Fast voice turn (voice-turn.ts): a spoken message first gets one tool-less completion; when
+// that cannot answer, a short spoken acknowledgement goes out and the same message runs as a
+// normal full turn.
+
+/** Per-message state that survives enqueueInboundTurn's busy retries (pass once, ack once). */
+interface VoiceTurnState {
+  /** undefined = not decided yet; null = fast pass not attempted. */
+  outcome?: FastVoiceOutcome | null;
+  acked: boolean;
+}
+
+let voiceFastBudgetMs = VOICE_FAST_BUDGET_MS;
+/** Tests: shrink the fast pass budget; null restores the default. */
+export function _setVoiceFastBudgetForTests(ms: number | null): void {
+  voiceFastBudgetMs = ms ?? VOICE_FAST_BUDGET_MS;
+}
+
+const ZERO_USAGE = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+
+async function runVoiceInboundTurn(
+  conversationId: string,
+  channel: string,
+  input: { text: string; images?: { mediaType: string; dataBase64: string }[] },
+  msg: InboundMessage,
+  hooks: InboundHooks,
+  state: VoiceTurnState,
+): Promise<RunAgentTurnResult> {
+  const s = readSettingsSafe();
+  const trace = hooks.trace;
+  const mode = voiceTurnModel(repo.getSetting);
+  const effort = voiceTurnEffort(repo.getSetting);
+  const fastModel = mode === "main" ? s.agent.model : s.agent.fastModel;
+  const address = String(s.persona.address ?? "");
+  const p = getProvider();
+  trace?.mark("agent_start");
+
+  if (state.outcome === undefined) {
+    let ready = false;
+    try {
+      ready = p.describe().ready;
+    } catch {
+      /* not ready */
+    }
+    const transcribed = (msg.raw as { voice?: { transcribed?: boolean } } | undefined)?.voice?.transcribed !== false;
+    if (mode === "off" || input.images?.length || !ready || !transcribed) state.outcome = null;
+    // A spoken "yes" must reach the full turn, which sees the pending approvals.
+    else if (getApprovalBroker().listPending().length > 0) state.outcome = { kind: "escalate", reason: "approval", ack: pickFallbackAck(spokenWords(input.text), address) };
+    else {
+      const conversation = ensureConversation(conversationId, channel);
+      const mem = await memoryContext(input.text, { touch: false });
+      const history = loadHistory(conversationId)
+        // Tool-result rows are role "user" but not the user's words.
+        .filter((m) => !(Array.isArray(m.content) && m.content.some((b) => (b as { type?: unknown } | null)?.type === "tool_result")))
+        .map((m) => ({ role: m.role, text: m.text ?? "" }));
+      state.outcome = await runFastVoicePass({
+        complete: (o) => p.complete(o),
+        model: fastModel,
+        effort,
+        budgetMs: voiceFastBudgetMs,
+        context: {
+          address,
+          nowIso: new Date().toISOString(),
+          timezone: String(s.timezone || MK2_SETTING_DEFAULTS.timezone),
+          profileSummary: mem.profileSummary,
+          memories: mem.memories,
+          summary: conversation.summary?.trim() ?? "",
+          history,
+          message: input.text,
+        },
+      });
+    }
+  }
+
+  const outcome = state.outcome;
+  if (outcome?.kind === "answer") {
+    // A web turn may have started while the pass ran: retry once it is done (outcome kept).
+    const busy = running.get(conversationId);
+    if (busy) throw new ConversationBusyError(conversationId, busy.turnId);
+    const turnId = persistFastVoiceExchange(conversationId, channel, p, input.text, outcome.text, fastModel);
+    trace?.set({ path: "fast", model: fastModel, effort });
+    trace?.mark("agent_done");
+    return { status: "succeeded", text: outcome.text, turnId, usage: { ...ZERO_USAGE } };
+  }
+
+  const escalated = outcome?.kind === "escalate";
+  if (escalated && !state.acked) {
+    state.acked = true;
+    hostLog(SCOPE, "info", "voice turn escalated", { reason: outcome.reason });
+    try {
+      hooks.interim?.(outcome.ack);
+    } catch (e) {
+      hostLog(SCOPE, "warn", "voice acknowledgement failed", { error: e });
+    }
+  }
+  trace?.set({ path: escalated ? "escalated" : "full", model: s.agent.model, effort: s.agent.effort });
+  let iterations = 0;
+  const onEvent = trace
+    ? (e: TurnEvent) => {
+        if (e.type === "text_delta") trace.mark("agent_first_token");
+        else if (e.type === "tool_use_start") trace.addToolCalls();
+        else if (e.type === "usage") trace.set({ iterations: ++iterations });
+      }
+    : undefined;
+  const r = await runAgentTurn({
+    conversationId,
+    channel,
+    input,
+    ...(escalated ? { contextExtra: VOICE_REPLY_CONTEXT } : {}),
+    ...(onEvent ? { onEvent } : {}),
+  });
+  trace?.mark("agent_done");
+  return r;
+}
+
+/** Persist and announce a fast voice answer the way a full turn would. Never loses the reply. */
+function persistFastVoiceExchange(conversationId: string, channel: string, p: Provider, userText: string, answer: string, model: string): string {
+  const turnId = prefixedId("turn", Date.now());
+  try {
+    publishTurnEvent(conversationId, { type: "user_message", text: userText, createdAt: Date.now() });
+    publishTurnEvent(conversationId, { type: "turn_start", turnId });
+    publishTurnEvent(conversationId, { type: "assistant_message", text: answer });
+    publishTurnEvent(conversationId, { type: "turn_end", status: "succeeded" });
+  } catch (e) {
+    hostLog(SCOPE, "warn", "could not publish the fast voice turn", { error: e });
+  }
+  try {
+    const user = p.userMessage(userText);
+    const messages: StoredMessage[] = [
+      { ...user, model: user.model ?? model, provider: user.provider ?? p.id },
+      { role: "assistant", content: [{ type: "text", text: answer }], text: answer, model, provider: p.id, createdAt: Date.now() },
+    ];
+    mk2.appendMessages(conversationId, messages);
+    bus.emit("messages_persisted", { conversationId, messages });
+    bus.emit("turn_completed", { conversationId, turnId, channel, status: "succeeded", userText, assistantText: answer, isPulse: false });
+    if (p.id === "claude-cli") recordVoiceCarry(carryStore, conversationId, { user: userText, assistant: answer, at: Date.now() });
+  } catch (e) {
+    hostLog(SCOPE, "error", "could not persist the fast voice turn", { error: e });
+  }
+  return turnId;
 }
 
 // ---------------------------------------------------------------------------

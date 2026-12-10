@@ -70,13 +70,19 @@ export interface ToolContext {
    *  Resolves when playback finishes. Absent on hosts without audio. */
   speak?(text: string, opts?: { voice?: string; speed?: number }): Promise<void>;
   /** Transcribe spoken audio to text (daemon: local Whisper via ffmpeg + transformers.js; the
-   *  model loads on first use). `audio` is a complete file (ogg/opus, mp3, m4a, wav…).
-   *  Absent on hosts without speech-to-text — channels must degrade gracefully. */
-  transcribe?(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number }>;
+   *  model is preloaded in the background at boot once cached, else loads on first use). `audio`
+   *  is a complete file (ogg/opus, mp3, m4a, wav…). `ms` = decode + recognition wall time; `cold`
+   *  = this call had to load the model. Absent on hosts without speech-to-text — channels must
+   *  degrade gracefully. */
+  transcribe?(audio: Uint8Array, opts?: { mediaType?: string; language?: string }): Promise<{ text: string; durationSec: number; ms?: number; cold?: boolean }>;
   /** Render speech to a compressed audio file for sending over a channel (daemon: the same local
    *  Kokoro voice as `speak`, encoded by ffmpeg to ogg/opus). Nothing is played locally. Absent on
    *  hosts without text-to-speech — channels must fall back to text only. */
   synthesize?(text: string, opts?: { voice?: string; speed?: number }): Promise<{ audio: Uint8Array; mediaType: string; durationSec: number }>;
+  /** Render speech as one or more voice notes, yielded in order as each becomes ready (daemon: a short
+   *  lead note first, the rest synthesizing while it uploads; `chunking: "single"` forces one note).
+   *  Absent → channels use `synthesize`. */
+  synthesizeVoiceNotes?(text: string, opts?: { voice?: string; speed?: number; chunking?: "auto" | "single" }): AsyncIterable<{ audio: Uint8Array; mediaType: string; durationSec: number; index: number; last: boolean }>;
 }
 
 export interface Tool<I = any> {
@@ -262,6 +268,11 @@ export interface OutboundMessage {
   /** Also deliver the text as spoken audio where the channel supports it (Telegram voice note).
    *  The text is always sent; the audio is best-effort. Set by the host for replies to voice notes. */
   voice?: boolean;
+  /** More of this reply follows (a spoken acknowledgement ahead of the real answer): channels keep any in-progress indicator up. */
+  interim?: boolean;
+  /** Host-side observer of voice-note delivery (latency instrumentation): called best-effort when a note
+   *  is ready ("synthesized") and when the channel's API accepted it ("uploaded"). Never serialised. */
+  onVoiceProgress?: (e: { stage: "synthesized" | "uploaded"; index: number; last: boolean; at: number }) => void;
 }
 
 export interface ChannelCapabilities {
@@ -279,6 +290,7 @@ export interface Channel {
   /** Secrets/settings needed; same shape as connectors so the UI can reuse the drawer. */
   requirements: ConnectorRequirement[];
   status(ctx: ConnectorContext): Promise<ConnectorStatus> | ConnectorStatus;
+  /** The host's onInbound may return a promise that settles (never rejects) once the message has been fully handled — reply sent, or nothing to send; channels may observe it. */
   start(ctx: ConnectorContext, onInbound: (m: InboundMessage) => void): Promise<void> | void;
   stop(): Promise<void> | void;
   /** Send to a specific target (allowlisted sender id / chat id); target undefined = the owner's default. */

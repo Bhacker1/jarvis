@@ -2,19 +2,26 @@
 // child, transcript post-processing, transcribe() with an injected pipeline, loader
 // status transitions. Nothing here downloads anything.
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { isKokoroCached } from "../kokoro";
 import {
   DEFAULT_STT_MODEL_ID,
   STT_SAMPLE_RATE,
   _setDecoderForTests,
   _setWhisperForTests,
+  _setWhisperLoaderForTests,
   decodeToPcm16k,
+  isWhisperCached,
   loadWhisper,
   normalizeTranscript,
+  preloadWhisper,
   sttLoaderStatus,
   transcribe,
   unloadWhisper,
   type DecoderChild,
+  type WhisperPipeline,
 } from "../stt";
 
 const enc = new TextEncoder();
@@ -148,6 +155,7 @@ describe("transcribe() with an injected pipeline", () => {
     expect(r.text).toBe("Good evening, sir.");
     expect(r.durationSec).toBeCloseTo(3, 3);
     expect(r.ms).toBeGreaterThanOrEqual(0);
+    expect(r.cold).toBe(false); // the pipeline was already in place
     expect(calls).toHaveLength(1);
     expect(calls[0]!.samples).toBe(3 * STT_SAMPLE_RATE);
     expect(calls[0]!.opts).toEqual({ return_timestamps: false });
@@ -199,5 +207,150 @@ describe("loader status transitions", () => {
     expect(await loadWhisper(DEFAULT_STT_MODEL_ID)).toBe(pipe);
     unloadWhisper();
     expect(sttLoaderStatus()).toMatchObject({ ready: false, loading: false, modelId: null });
+  });
+});
+
+describe("cold starts and preloadWhisper() with a fake loader", () => {
+  const calls: { samples: number; silent: boolean; opts: Record<string, unknown> }[] = [];
+  let restoreDecoder: () => void;
+  let restoreLoader: () => void = () => {};
+  let clipSeconds = 2;
+  let active = 0;
+  let maxActive = 0;
+  let loads = 0;
+  beforeAll(() => {
+    restoreDecoder = _setDecoderForTests({ ffmpeg: () => "/fake/ffmpeg", spawn: () => fakeChild(samplesFor(clipSeconds), { chunk: 8192 }) });
+  });
+  afterAll(() => {
+    restoreDecoder();
+    unloadWhisper();
+  });
+  afterEach(() => {
+    restoreLoader();
+    restoreLoader = () => {};
+    calls.length = 0;
+    active = maxActive = loads = 0;
+    clipSeconds = 2;
+    unloadWhisper();
+  });
+  const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** A pipeline that records each call and how many ran at once (the ONNX session is not re-entrant). */
+  const trackingPipe = (text: string, opts: { delayMs?: number; failFirst?: boolean } = {}): WhisperPipeline => {
+    let n = 0;
+    return async (pcm, o) => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      try {
+        calls.push({ samples: pcm.length, silent: pcm.every((x) => x === 0), opts: o ?? {} });
+        await tick(opts.delayMs ?? 0);
+        if (opts.failFirst && n++ === 0) throw new Error("onnx warm-up boom");
+        return { text };
+      } finally {
+        active--;
+      }
+    };
+  };
+  const useLoader = (pipe: WhisperPipeline, opts: { delayMs?: number; fail?: boolean } = {}) => {
+    restoreLoader = _setWhisperLoaderForTests(async () => {
+      loads++;
+      await tick(opts.delayMs ?? 0);
+      if (opts.fail) throw new Error("no weights");
+      return pipe;
+    });
+  };
+
+  test("transcribe() is cold when it had to load the model, warm afterwards", async () => {
+    useLoader(trackingPipe("hello"));
+    const first = await transcribe(new Uint8Array([1]));
+    expect(first).toMatchObject({ text: "hello", cold: true });
+    const second = await transcribe(new Uint8Array([1]));
+    expect(second.cold).toBe(false);
+    expect(loads).toBe(1);
+  });
+
+  test("an empty decode reports cold: false and never loads", async () => {
+    useLoader(trackingPipe("x"));
+    clipSeconds = 0;
+    expect(await transcribe(new Uint8Array([1]))).toMatchObject({ text: "", durationSec: 0, cold: false });
+    expect(loads).toBe(0);
+  });
+
+  test("preloadWhisper() loads and runs exactly one warm-up on 1 s of silence; the next transcribe is warm", async () => {
+    useLoader(trackingPipe("ok"));
+    expect(await preloadWhisper()).toBe(true);
+    expect(loads).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ samples: STT_SAMPLE_RATE, silent: true, opts: { return_timestamps: false } });
+    expect(sttLoaderStatus()).toMatchObject({ ready: true, modelId: DEFAULT_STT_MODEL_ID });
+    const r = await transcribe(new Uint8Array([1]));
+    expect(r).toMatchObject({ text: "ok", cold: false });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("preloadWhisper({ warmup: false }) only loads", async () => {
+    useLoader(trackingPipe("ok"));
+    expect(await preloadWhisper(DEFAULT_STT_MODEL_ID, { warmup: false })).toBe(true);
+    expect(loads).toBe(1);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("a failed load resolves false (no throw); a later transcribe still loads lazily", async () => {
+    useLoader(trackingPipe("never"), { fail: true });
+    expect(await preloadWhisper()).toBe(false);
+    expect(sttLoaderStatus()).toMatchObject({ ready: false, loading: false, error: "no weights" });
+    restoreLoader();
+    useLoader(trackingPipe("later"));
+    expect(await transcribe(new Uint8Array([1]))).toMatchObject({ text: "later", cold: true });
+  });
+
+  test("a failed warm-up resolves false (no throw); the loaded model still serves transcribe", async () => {
+    useLoader(trackingPipe("fine", { failFirst: true }));
+    expect(await preloadWhisper()).toBe(false);
+    expect(await transcribe(new Uint8Array([1]))).toMatchObject({ text: "fine", cold: false });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("warm-up and a concurrent transcribe share one load and never run the pipeline re-entrantly", async () => {
+    useLoader(trackingPipe("both", { delayMs: 20 }), { delayMs: 10 });
+    const [ok, r] = await Promise.all([preloadWhisper(), transcribe(new Uint8Array([1]))]);
+    expect(ok).toBe(true);
+    expect(r).toMatchObject({ text: "both", cold: true }); // it waited on the preload's load
+    expect(loads).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(maxActive).toBe(1);
+  });
+});
+
+describe("model cache detection", () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-stt-cache-"));
+  });
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  test("isWhisperCached: missing → false, empty dir → false, populated → true", () => {
+    const id = "onnx-community/whisper-tiny.en";
+    expect(isWhisperCached(id, dir)).toBe(false);
+    const modelDir = path.join(dir, "onnx-community", "whisper-tiny.en");
+    fs.mkdirSync(modelDir, { recursive: true });
+    expect(isWhisperCached(id, dir)).toBe(false);
+    fs.writeFileSync(path.join(modelDir, "config.json"), "{}");
+    expect(isWhisperCached(id, dir)).toBe(true);
+    expect(isWhisperCached(DEFAULT_STT_MODEL_ID, dir)).toBe(false);
+  });
+
+  test("path-escaping ids are never 'cached'; a missing base dir never throws", () => {
+    expect(isWhisperCached("../onnx-community", dir)).toBe(false);
+    expect(isWhisperCached("onnx-community//x", dir)).toBe(false);
+    expect(isWhisperCached(DEFAULT_STT_MODEL_ID, path.join(dir, "nope"))).toBe(false);
+  });
+
+  test("isKokoroCached needs the default (q8) weight file, not just the directory", () => {
+    expect(isKokoroCached(dir)).toBe(false);
+    const k = path.join(dir, "onnx-community", "Kokoro-82M-v1.0-ONNX");
+    fs.mkdirSync(path.join(k, "onnx"), { recursive: true });
+    expect(isKokoroCached(dir)).toBe(false);
+    fs.writeFileSync(path.join(k, "onnx", "model_quantized.onnx"), "w");
+    expect(isKokoroCached(dir)).toBe(true);
   });
 });

@@ -53,6 +53,20 @@ export class ChannelBase {
     }
   }
 
+  /** Like dispatch(), but settles when the handler's returned promise does (at once for a void handler). Never rejects. */
+  protected dispatchTracked(m: InboundMessage): Promise<void> {
+    const fail = (e: unknown) => this.ctx?.log("error", `${this.id} inbound handler threw`, { error: e instanceof Error ? e.message : String(e) });
+    try {
+      // The host may return a promise (see Channel.start); anything else counts as handled now.
+      const r: unknown = this.onInbound?.(m);
+      if (r && typeof (r as { then?: unknown }).then === "function") return Promise.resolve(r as PromiseLike<unknown>).then(() => undefined, fail);
+      return Promise.resolve();
+    } catch (e) {
+      fail(e);
+      return Promise.resolve();
+    }
+  }
+
   protected logError(msg: string, e: unknown): void {
     this.ctx?.log("error", `${this.id}: ${msg}`, { error: e instanceof Error ? e.message : String(e) });
   }

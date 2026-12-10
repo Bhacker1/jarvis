@@ -2,6 +2,7 @@
 // WAV synthesis for the UI, speaker playback (queued), model preload, and the
 // instant acknowledgement (`/ack`: fast-model line ≤ 8 words or a deterministic
 // fallback, as a cached WAV — the UI plays it while the real turn runs).
+// `/latency` reports the recent Telegram voice-turn timings (voice/latency.ts).
 import { Hono } from "hono";
 import { z } from "zod";
 import { VoiceAckRequest } from "@jarvis/shared";
@@ -22,6 +23,7 @@ import {
   synthesize,
   voiceSettings,
 } from "../../voice";
+import { VOICE_TURN_HISTORY, voiceLatencyReport } from "../../voice/latency";
 import { hostLog } from "../../core/host";
 
 const r = new Hono();
@@ -46,6 +48,12 @@ async function parseBody(c: { req: { json(): Promise<unknown> } }) {
 r.get("/status", (c) => c.json(getVoiceStatus()));
 
 r.get("/voices", (c) => c.json(listVoices()));
+
+r.get("/latency", (c) => {
+  const q = c.req.query("limit") ?? "";
+  const n = /^\d+$/.test(q) ? Number(q) : NaN;
+  return c.json(voiceLatencyReport(n >= 1 && n <= VOICE_TURN_HISTORY ? n : undefined));
+});
 
 r.post("/preload", (c) => {
   void preload();

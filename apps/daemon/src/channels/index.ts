@@ -23,7 +23,8 @@ import { WebChannel } from "./host/web";
 import { buildChannelInfo } from "./info";
 import { addAllowlistWith, confirmPairingWith, PairingError, replaceAllowlistWith, revokePairingWith, type PairingNotice } from "./pairing-ops";
 import { isEmailAddress, parseList, plainText, splitText, truncateText } from "./text";
-import { voiceReplyFlag } from "./voice-reply";
+import { handleInboundReply } from "./voice-reply";
+import type { InboundHooks } from "../agent";
 import { demoteToContact, IMESSAGE_CHANNEL_ID, isOwnerHandle, migrateIMessageAllowlist } from "../imessage/migrate";
 import { getIMessageService, seenStore, startIMessageService, stopIMessageService } from "../imessage";
 import * as repo from "../db/repo";
@@ -191,7 +192,7 @@ async function loadAgent(): Promise<Record<string, unknown> | null> {
 }
 
 /** Hand one inbound message to the agent and return its reply (never throws). */
-export async function dispatchInbound(m: InboundMessage): Promise<string> {
+export async function dispatchInbound(m: InboundMessage, hooks?: InboundHooks): Promise<string> {
   // Defence in depth: every path to the agent (channel handlers, the node registry's
   // fallback when a hub entry is not running) passes the iMessage authority gate.
   if (!mayCommandAgent(m.channel, m, { getSetting: <T,>(k: string, f: T) => repo.getSetting<T>(k, f) })) {
@@ -202,7 +203,9 @@ export async function dispatchInbound(m: InboundMessage): Promise<string> {
   const fn = mod?.handleInbound;
   if (typeof fn !== "function") return SETUP_REPLY;
   try {
-    const reply = await (fn as (msg: InboundMessage) => Promise<unknown>)(m);
+    const call = fn as (msg: InboundMessage, hooks?: InboundHooks) => Promise<unknown>;
+    // hooks only when given, so single-argument callers see exactly today's call
+    const reply = await (hooks ? call(m, hooks) : call(m));
     return typeof reply === "string" ? reply : "";
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -241,23 +244,21 @@ function wireIMessage(entry: Entry): void {
   }
 }
 
-function inboundHandlerFor(entry: Entry): (m: InboundMessage) => void {
+function inboundHandlerFor(entry: Entry): (m: InboundMessage) => Promise<void> | void {
+  // The returned promise settles (never rejects) once the reply is out, so channels can hold an in-progress indicator until then.
   return (m) => {
     const msg: InboundMessage = { ...m, channel: m.channel || entry.channel.id };
     if (!mayCommandAgent(entry.channel.id, msg, entry.ctx)) {
       hostLog(SCOPE, "debug", `${entry.channel.id}: non-owner message kept away from the agent (proxy responder handles it)`);
       return;
     }
-    void (async () => {
-      const reply = await dispatchInbound(msg);
-      if (!reply) return;
-      try {
-        // Telegram: answer a voice note with a voice note (setting telegram.voiceReplies); text is always sent.
-        await sendToChannel(entry.channel.id, msg.senderId, { text: reply, replyTo: msg, voice: voiceReplyFlag(entry.channel.id, msg, entry.ctx.getSetting) });
-      } catch (e) {
-        hostLog(SCOPE, "error", `reply on ${entry.channel.id} failed`, { error: e });
-      }
-    })();
+    // Spoken Telegram notes take the fast voice turn (acknowledgement + latency trace); everything else is unchanged.
+    return handleInboundReply(entry.channel.id, msg, {
+      dispatch: dispatchInbound,
+      send: (out) => sendToChannel(entry.channel.id, msg.senderId, out),
+      getSetting: entry.ctx.getSetting,
+      log: (level, m, extra) => hostLog(SCOPE, level, m, extra),
+    });
   };
 }
 

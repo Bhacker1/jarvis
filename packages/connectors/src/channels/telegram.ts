@@ -95,6 +95,8 @@ export interface TelegramVoiceDeps {
   log: ConnectorContext["log"];
   /** Fired right before the (slow) download + transcription, e.g. to show a typing indicator. Errors are ignored. */
   onStart?: () => Promise<unknown> | unknown;
+  /** Date.now() when the message reached us (latency instrumentation); defaults to the call's start. */
+  receivedAt?: number;
 }
 
 const shortReason = (e: unknown) => errMsg(e).replace(/\s+/g, " ").trim().slice(0, 120) || "unknown error";
@@ -118,23 +120,33 @@ export async function enrichTelegramVoice(inbound: InboundMessage, m: TelegramMe
   const hadCaption = !!(m.text ?? m.caption ?? "").trim();
   const raw = (inbound.raw && typeof inbound.raw === "object" ? (inbound.raw as Record<string, unknown>) : {}) as Record<string, unknown>;
   const t0 = Date.now();
+  const receivedAt = deps.receivedAt ?? t0;
+  let downloadMs: number | undefined;
   try {
     try {
       await deps.onStart?.();
     } catch {
       /* typing indicator is best-effort */
     }
+    const td = Date.now();
     const audio = await deps.getFile(media.file_id);
+    downloadMs = Date.now() - td;
+    const ts = Date.now();
     const r = await deps.transcribe(audio, { mediaType });
+    const sttMs = Date.now() - ts;
+    // `cold` (model had to load) is optional on the transcriber's result; read it defensively.
+    const cold = (r as { cold?: unknown }).cold;
     const secs = Math.round(r.durationSec > 0 ? r.durationSec : (media.duration ?? 0));
     const spoken = r.text ? `[${label}, ${secs}s] ${r.text}` : `[${label}, ${secs}s — nothing intelligible]`;
     const text = hadCaption || !inbound.text.includes(placeholder) ? `${inbound.text}\n${spoken}` : inbound.text.replace(placeholder, spoken);
     deps.log("info", "telegram: transcribed voice message", { seconds: secs, chars: r.text.length, ms: Date.now() - t0 });
-    return { ...inbound, text, raw: { ...raw, voice: { durationSec: r.durationSec, transcribed: true, ms: Date.now() - t0 } } };
+    const voice = { durationSec: r.durationSec, transcribed: true, ms: Date.now() - t0, receivedAt, downloadMs, sttMs, ...(typeof cold === "boolean" ? { cold } : {}) };
+    return { ...inbound, text, raw: { ...raw, voice } };
   } catch (e) {
     const reason = shortReason(e);
     deps.log("error", "telegram: voice transcription failed", { error: reason, ms: Date.now() - t0 });
-    return { ...inbound, text: `${inbound.text} (transcription failed: ${reason})`, raw: { ...raw, voice: { durationSec: media.duration ?? null, transcribed: false, error: reason } } };
+    const voice = { durationSec: media.duration ?? null, transcribed: false, error: reason, receivedAt, ...(downloadMs !== undefined ? { downloadMs } : {}) };
+    return { ...inbound, text: `${inbound.text} (transcription failed: ${reason})`, raw: { ...raw, voice } };
   }
 }
 
@@ -164,6 +176,13 @@ export function telegramVoiceOnly(ctx: Pick<ConnectorContext, "getSetting">): bo
   return v === true || v === 1 || (typeof v === "string" && /^(true|1|yes|on)$/i.test(v.trim()));
 }
 
+/** Setting `telegram.voiceTurn.chunking`: "auto" (a short lead note first, the rest follows; default) | "single" (always one note). */
+export const TELEGRAM_VOICE_CHUNKING_KEY = "telegram.voiceTurn.chunking";
+export function telegramVoiceChunking(ctx: Pick<ConnectorContext, "getSetting">): "auto" | "single" {
+  const v = ctx.getSetting<unknown>(TELEGRAM_VOICE_CHUNKING_KEY, "auto");
+  return typeof v === "string" && v.trim().toLowerCase() === "single" ? "single" : "auto";
+}
+
 /** Did the inbound arrive as a voice note (enrichTelegramVoice's "[voice note, Ns]" marker or a voice:<file_id> attachment)? */
 export function isSpokenInbound(msg: Pick<InboundMessage, "text" | "attachments">): boolean {
   if (msg.attachments?.some((a) => a.name.startsWith("voice:"))) return true;
@@ -177,6 +196,45 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
     (t as { unref?: () => void }).unref?.();
     p.then(resolve, reject).finally(() => clearTimeout(t));
   });
+}
+
+export interface ChatActionKeepAlive {
+  stop(): void;
+  readonly active: boolean;
+}
+
+/**
+ * Send a chat action now and again every `intervalMs` until stop() or `maxMs` elapses
+ * (Telegram clears an action after ~5 s, so a long turn needs it re-sent). Errors from
+ * `send` are swallowed. Timers are unref'd.
+ */
+export function startChatActionKeepAlive(send: () => Promise<unknown> | unknown, opts: { intervalMs: number; maxMs: number }): ChatActionKeepAlive {
+  let active = true;
+  const tick = () => {
+    if (!active) return;
+    try {
+      void Promise.resolve(send()).catch(() => {});
+    } catch {
+      /* best-effort */
+    }
+  };
+  const interval = setInterval(tick, opts.intervalMs);
+  const cap = setTimeout(() => ka.stop(), opts.maxMs);
+  (interval as { unref?: () => void }).unref?.();
+  (cap as { unref?: () => void }).unref?.();
+  const ka: ChatActionKeepAlive = {
+    stop() {
+      if (!active) return;
+      active = false;
+      clearInterval(interval);
+      clearTimeout(cap);
+    },
+    get active() {
+      return active;
+    },
+  };
+  tick();
+  return ka;
 }
 
 export class TelegramChannel extends ChannelBase implements Channel {
@@ -198,6 +256,8 @@ export class TelegramChannel extends ChannelBase implements Channel {
   /** Date.now() of the last watchdog-triggered restart; restarts are capped at one per RESTART_MIN_GAP_MS. */
   private lastRestartAt = 0;
   private restarting = false;
+  /** Live "recording voice…" indicators by chat id (voice note in, spoken reply expected). */
+  private voiceIndicators = new Map<string, ChatActionKeepAlive>();
 
   /** Timing knobs (ms); overridable for tests. */
   static WATCHDOG_INTERVAL_MS = 15_000;
@@ -205,6 +265,9 @@ export class TelegramChannel extends ChannelBase implements Channel {
   static RESTART_MIN_GAP_MS = 60_000;
   static DEATH_RESTART_DELAY_MS = 15_000;
   static STOP_TIMEOUT_MS = 10_000;
+  /** Re-send "record_voice" this often (Telegram clears it after ~5 s), for at most VOICE_INDICATOR_MAX_MS. */
+  static VOICE_INDICATOR_INTERVAL_MS = 4_000;
+  static VOICE_INDICATOR_MAX_MS = 10 * 60_000;
 
   constructor() {
     super("telegram");
@@ -243,16 +306,7 @@ export class TelegramChannel extends ChannelBase implements Channel {
           if (!inbound) return;
           if (isAllowed(ctx, this.id, inbound.senderId)) {
             inbound.canApprove = telegramCanApprove(getAllowlist(ctx, this.id), like);
-            // Only paired chats get their audio downloaded; unpaired traffic never touches the file API.
-            const enriched = (like.voice || like.audio) && ctx.transcribe && transcribeVoiceEnabled(ctx)
-              ? await enrichTelegramVoice(inbound, like, {
-                  getFile: (id) => telegramGetFile(token, id),
-                  transcribe: ctx.transcribe,
-                  log: ctx.log,
-                  onStart: () => bot.api.sendChatAction(like.chat.id, "typing").catch(() => {}),
-                })
-              : inbound;
-            this.dispatch(enriched);
+            await this.handlePairedMessage(like, inbound);
             return;
           }
           const req = requestPairing(ctx, this.id, inbound.senderId, { name: inbound.senderName });
@@ -305,7 +359,69 @@ export class TelegramChannel extends ChannelBase implements Channel {
     }
   }
 
+  /**
+   * A message from a paired chat: transcribe voice/audio, then hand it to the host. For a voice
+   * note that will get a spoken reply, "recording voice…" shows at once and is kept up until the
+   * host reports the turn handled (or send() delivers the reply). The host's handling is NOT
+   * awaited: grammy processes updates sequentially and a whole agent turn would block the poller.
+   */
+  async handlePairedMessage(like: TelegramMessageLike, inbound: InboundMessage, deps: { getFile?: (id: string) => Promise<Uint8Array> } = {}): Promise<void> {
+    const receivedAt = Date.now();
+    const ctx = this.requireCtx();
+    const token = secretOrSetting(ctx, TELEGRAM_TOKEN_KEY);
+    const chatId = like.chat.id;
+    const expectVoiceReply = !!like.voice && !!ctx.synthesize && telegramVoiceReplyMode(ctx) !== "off";
+    if (expectVoiceReply) this.beginVoiceIndicator(chatId);
+    const indicator = expectVoiceReply ? this.voiceIndicators.get(String(chatId)) : undefined;
+    // End only our own indicator: a newer voice note on the same chat may have replaced it.
+    const endOurs = () => {
+      if (indicator && this.voiceIndicators.get(String(chatId)) === indicator) this.endVoiceIndicator(chatId);
+    };
+    let enriched: InboundMessage;
+    try {
+      // Only paired chats get their audio downloaded; unpaired traffic never touches the file API.
+      enriched = (like.voice || like.audio) && ctx.transcribe && transcribeVoiceEnabled(ctx)
+        ? await enrichTelegramVoice(inbound, like, {
+            getFile: deps.getFile ?? ((id) => (token ? telegramGetFile(token, id) : Promise.reject(new Error("Telegram bot token missing")))),
+            transcribe: ctx.transcribe,
+            log: ctx.log,
+            receivedAt,
+            onStart: expectVoiceReply || !token ? undefined : () => sendTelegramChatAction(token, chatId, "typing").catch(() => {}),
+          })
+        : inbound;
+    } catch (e) {
+      endOurs();
+      throw e;
+    }
+    if (!indicator) {
+      this.dispatch(enriched);
+      return;
+    }
+    void this.dispatchTracked(enriched).finally(endOurs);
+  }
+
+  /** Show "recording voice…" in `chatId`, re-sent until endVoiceIndicator()/send()/stop() or the hard cap. Replaces any existing one. */
+  beginVoiceIndicator(chatId: string | number): void {
+    const token = this.ctx ? secretOrSetting(this.ctx, TELEGRAM_TOKEN_KEY) : undefined;
+    if (!token) return;
+    const key = String(chatId);
+    this.voiceIndicators.get(key)?.stop();
+    const ka = startChatActionKeepAlive(() => sendTelegramChatAction(token, chatId, "record_voice"), {
+      intervalMs: TelegramChannel.VOICE_INDICATOR_INTERVAL_MS,
+      maxMs: TelegramChannel.VOICE_INDICATOR_MAX_MS,
+    });
+    this.voiceIndicators.set(key, ka);
+  }
+
+  endVoiceIndicator(chatId: string | number): void {
+    const key = String(chatId);
+    this.voiceIndicators.get(key)?.stop();
+    this.voiceIndicators.delete(key);
+  }
+
   async stop(): Promise<void> {
+    for (const ka of this.voiceIndicators.values()) ka.stop();
+    this.voiceIndicators.clear();
     this.clearWatchdog();
     this.clearRestartTimer();
     const bot = this.bot;
@@ -408,38 +524,78 @@ export class TelegramChannel extends ChannelBase implements Channel {
     const token = secretOrSetting(ctx, TELEGRAM_TOKEN_KEY);
     if (!token) throw new Error("Telegram bot token missing (secret `telegram.botToken`).");
     const chatId = this.resolveTarget(target, msg);
-    const text = plainify(msg.text);
-    const wantVoice = !!text && !!ctx.synthesize && wantsTelegramVoice(telegramVoiceReplyMode(ctx), msg);
-    const voiceOnly = wantVoice && telegramVoiceOnly(ctx);
-    // Voice-only: the spoken reply replaces the text; the text is sent only if the voice note fails.
-    let voice = voiceOnly ? await this.sendVoiceNote(token, chatId, msg.text, ctx.synthesize!) : false;
-    // Text first (default): the reply stays searchable and quotable; the voice note is a bonus.
-    if (text && !voice) await sendTelegramText(token, chatId, text);
-    for (const img of msg.images ?? []) {
-      try {
-        await sendTelegramPhoto(token, chatId, img.dataBase64, img.mediaType);
-      } catch (e) {
-        this.logError("sendPhoto failed", e);
+    try {
+      const text = plainify(msg.text);
+      const wantVoice = !!text && !!(ctx.synthesize || ctx.synthesizeVoiceNotes) && wantsTelegramVoice(telegramVoiceReplyMode(ctx), msg);
+      const voiceOnly = wantVoice && telegramVoiceOnly(ctx);
+      // Voice-only: the spoken reply replaces the text. Unless every note went out (nothing sent, or a later
+      // note failed) the FULL text follows — the user must never lose part of a reply; repeating what an
+      // earlier note already said is the lesser evil.
+      let notes = voiceOnly ? await this.sendVoiceNotes(token, chatId, msg.text, msg) : { sent: 0, complete: false };
+      // Text first (default): the reply stays searchable and quotable; the voice notes are a bonus.
+      if (text && !notes.complete) await sendTelegramText(token, chatId, text);
+      for (const img of msg.images ?? []) {
+        try {
+          await sendTelegramPhoto(token, chatId, img.dataBase64, img.mediaType);
+        } catch (e) {
+          this.logError("sendPhoto failed", e);
+        }
       }
+      if (wantVoice && !voiceOnly) notes = await this.sendVoiceNotes(token, chatId, msg.text, msg);
+      ctx.log("debug", "telegram sent", { chat: maskId(chatId), chars: text.length, images: msg.images?.length ?? 0, voice: notes.complete, notes: notes.sent, voiceOnly });
+    } finally {
+      // The reply is out (or failed): drop "recording voice…" — unless more of it is still coming.
+      if (!msg.interim) this.endVoiceIndicator(chatId);
     }
-    if (wantVoice && !voiceOnly) voice = await this.sendVoiceNote(token, chatId, msg.text, ctx.synthesize!);
-    ctx.log("debug", "telegram sent", { chat: maskId(chatId), chars: text.length, images: msg.images?.length ?? 0, voice, voiceOnly });
   }
 
-  /** Best-effort spoken rendition of a reply (never throws): "recording" indicator → synthesize → sendVoice. */
-  private async sendVoiceNote(token: string, chatId: string, text: string, synthesize: NonNullable<ConnectorContext["synthesize"]>): Promise<boolean> {
+  /**
+   * Best-effort spoken rendition of a reply as 1..n voice notes, uploaded strictly in order (never throws):
+   * "recording" indicator → each note as it becomes ready → sendVoice. `complete` = the last note went out.
+   * Uses ctx.synthesizeVoiceNotes when present, else one note from ctx.synthesize.
+   */
+  private async sendVoiceNotes(token: string, chatId: string, text: string, msg: Pick<OutboundMessage, "onVoiceProgress">): Promise<{ sent: number; complete: boolean }> {
     const ctx = this.requireCtx();
     const t0 = Date.now();
+    let sent = 0;
+    let seconds = 0;
+    let complete = false;
+    // Instrumentation only: an observer that throws must not cost the user their reply.
+    const progress = (stage: "synthesized" | "uploaded", n: { index: number; last: boolean }) => {
+      try {
+        msg.onVoiceProgress?.({ stage, index: n.index, last: n.last, at: Date.now() });
+      } catch {
+        /* ignore */
+      }
+    };
+    const synthesize = ctx.synthesize;
+    const single = async function* () {
+      const out = await synthesize!(text);
+      yield { ...out, index: 0, last: true };
+    };
     try {
       await sendTelegramChatAction(token, chatId, "record_voice").catch(() => {});
-      const out = await synthesize(text);
-      if (!out.audio.byteLength) return false;
-      await sendTelegramVoice(token, chatId, out.audio, { durationSec: out.durationSec });
-      ctx.log("info", "telegram: sent voice reply", { chat: maskId(chatId), seconds: Math.round(out.durationSec), ms: Date.now() - t0 });
-      return true;
+      const notes = ctx.synthesizeVoiceNotes ? ctx.synthesizeVoiceNotes(text, { chunking: telegramVoiceChunking(ctx) }) : single();
+      for await (const n of notes) {
+        if (!n.audio.byteLength) break;
+        progress("synthesized", n);
+        await sendTelegramVoice(token, chatId, n.audio, { durationSec: n.durationSec });
+        sent++;
+        seconds += n.durationSec;
+        progress("uploaded", n);
+        if (n.last) {
+          complete = true;
+          break;
+        }
+        // Posting a message clears the chat action, and the next note is still being prepared.
+        await sendTelegramChatAction(token, chatId, "record_voice").catch(() => {});
+      }
+      if (complete) ctx.log("info", "telegram: sent voice reply", { chat: maskId(chatId), notes: sent, seconds: Math.round(seconds), ms: Date.now() - t0 });
+      else ctx.log("warn", "telegram: voice reply incomplete; the text reply stands", { chat: maskId(chatId), sent, ms: Date.now() - t0 });
+      return { sent, complete };
     } catch (e) {
-      ctx.log("warn", "telegram: voice reply failed; the text reply stands", { error: shortReason(e), ms: Date.now() - t0 });
-      return false;
+      ctx.log("warn", "telegram: voice reply failed; the text reply stands", { error: shortReason(e), sent, ms: Date.now() - t0 });
+      return { sent, complete: false };
     }
   }
 }

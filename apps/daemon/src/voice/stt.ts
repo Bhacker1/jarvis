@@ -1,18 +1,22 @@
 // Local speech-to-text: Whisper (onnx-community/whisper-*.en, q8, CPU) through
 // @huggingface/transformers, fed 16 kHz mono PCM decoded by ffmpeg. Mirrors the
 // Kokoro loader: dynamic import, lazy singleton, weights cached under
-// <DATA_DIR>/models (never node_modules), never loaded at boot.
+// <DATA_DIR>/models (never node_modules). Preloaded (and warmed up) in the background
+// at boot only when the weights are already cached: boot never blocks on it and never
+// triggers a first download — an uncached model still loads on the first voice note.
 //
 //   loadWhisper(modelId?)            — lazy singleton; concurrent callers share one load
+//   isWhisperCached(modelId?)        — weights already on disk? (gates the boot preload)
+//   preloadWhisper(modelId?)         — background load + one throw-away recognition; never throws
 //   decodeToPcm16k(input)            — ffmpeg → Float32Array (16 kHz mono), 10-minute cap
-//   transcribe(audio, opts)          — decode + recognise; "" on silence
+//   transcribe(audio, opts)          — decode + recognise; "" on silence; `cold` when it had to load
 //   sttLoaderStatus()/unloadWhisper() — status + shutdown, like kokoro.ts
 import fs from "node:fs";
 import path from "node:path";
 import type { AutomaticSpeechRecognitionPipeline } from "@huggingface/transformers";
 import { DATA_DIR } from "../config";
 import { log, warn } from "../util/log";
-import { MODEL_DIR, type LoaderStatus } from "./kokoro";
+import { MODEL_DIR, isModelCached, type LoaderStatus } from "./kokoro";
 
 export const DEFAULT_STT_MODEL_ID = "onnx-community/whisper-base.en";
 export const STT_SAMPLE_RATE = 16_000;
@@ -49,6 +53,8 @@ export interface TranscribeResult {
   durationSec: number;
   /** Wall-clock ms for decode + recognition. */
   ms: number;
+  /** True when this call had to wait for the model to load (it was not ready when recognition began). */
+  cold: boolean;
 }
 
 /** The callable part of transformers' ASR pipeline (structural so tests can inject a fake). */
@@ -75,6 +81,24 @@ export function sttModelSizeMb(modelId: string): number | null {
   return MODEL_SIZE_MB[modelId] ?? null;
 }
 
+/** True when the weights for `modelId` are already in transformers' cache (sync; never throws). */
+export function isWhisperCached(modelId: string = DEFAULT_STT_MODEL_ID, dir: string = MODEL_DIR): boolean {
+  return isModelCached(modelId, dir);
+}
+
+async function createPipeline(modelId: string): Promise<WhisperPipeline> {
+  fs.mkdirSync(MODEL_DIR, { recursive: true });
+  const tf = await import("@huggingface/transformers");
+  tf.env.cacheDir = MODEL_DIR;
+  tf.env.allowLocalModels = true;
+  // transformers' pipeline() overload union is too wide for tsc; narrow it to the ASR task.
+  const makePipeline = tf.pipeline as unknown as (task: "automatic-speech-recognition", model: string, opts: { dtype: string; device: string }) => Promise<AutomaticSpeechRecognitionPipeline>;
+  const pipe = await makePipeline("automatic-speech-recognition", modelId, { dtype: "q8", device: "cpu" });
+  return pipe as unknown as WhisperPipeline;
+}
+
+let pipelineFactory: (modelId: string) => Promise<WhisperPipeline> = createPipeline;
+
 /** Resolves the shared Whisper pipeline; concurrent callers share one load. Switching model ids reloads. */
 export function loadWhisper(modelId: string = DEFAULT_STT_MODEL_ID): Promise<WhisperPipeline> {
   if (instance && instanceModelId === modelId) return Promise.resolve(instance);
@@ -82,16 +106,7 @@ export function loadWhisper(modelId: string = DEFAULT_STT_MODEL_ID): Promise<Whi
   if (instance) unloadWhisper(); // a different model was requested
   const t0 = Date.now();
   loadingModelId = modelId;
-  loading = (async () => {
-    fs.mkdirSync(MODEL_DIR, { recursive: true });
-    const tf = await import("@huggingface/transformers");
-    tf.env.cacheDir = MODEL_DIR;
-    tf.env.allowLocalModels = true;
-    // transformers' pipeline() overload union is too wide for tsc; narrow it to the ASR task.
-    const makePipeline = tf.pipeline as unknown as (task: "automatic-speech-recognition", model: string, opts: { dtype: string; device: string }) => Promise<AutomaticSpeechRecognitionPipeline>;
-    const pipe = await makePipeline("automatic-speech-recognition", modelId, { dtype: "q8", device: "cpu" });
-    return pipe as unknown as WhisperPipeline;
-  })();
+  loading = pipelineFactory(modelId);
   const mine = loading;
   return mine.then(
     (pipe) => {
@@ -134,6 +149,15 @@ export function _setWhisperForTests(pipe: WhisperPipeline | null, modelId: strin
   loading = null;
   loadingModelId = null;
   lastError = null;
+}
+
+/** Test hook: replace the real transformers load (so loads/cold starts run without a model). Returns a restore function. */
+export function _setWhisperLoaderForTests(factory: (modelId: string) => Promise<WhisperPipeline>): () => void {
+  const prev = pipelineFactory;
+  pipelineFactory = factory;
+  return () => {
+    pipelineFactory = prev;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -289,13 +313,15 @@ const isEnglishOnly = (modelId: string) => /\.en$/i.test(modelId);
 // One recognition at a time: the ONNX session is not re-entrant and this keeps peak memory modest.
 let lock: Promise<unknown> = Promise.resolve();
 
-/** Decode + recognise. Loads the model on first use (not at boot). */
+/** Decode + recognise. Uses the boot-preloaded model, or loads it now (reported as `cold`). */
 export async function transcribe(audio: Uint8Array, opts: TranscribeOptions = {}): Promise<TranscribeResult> {
   const t0 = Date.now();
   const modelId = opts.modelId || DEFAULT_STT_MODEL_ID;
   const pcm = await decodeToPcm16k(audio);
   const durationSec = pcm.length / STT_SAMPLE_RATE;
-  if (pcm.length === 0) return { text: "", durationSec: 0, ms: Date.now() - t0 };
+  if (pcm.length === 0) return { text: "", durationSec: 0, ms: Date.now() - t0, cold: false };
+  // After decode: a boot preload that finished meanwhile still counts as warm.
+  const cold = !(instance && instanceModelId === modelId);
   const pipe = await loadWhisper(modelId);
   const genOpts: Record<string, unknown> = { return_timestamps: false };
   if (durationSec > CHUNK_SECONDS) {
@@ -308,6 +334,33 @@ export async function transcribe(audio: Uint8Array, opts: TranscribeOptions = {}
   const out = await run;
   const text = normalizeTranscript(Array.isArray(out) ? out.map((o) => o.text).join(" ") : out.text);
   const ms = Date.now() - t0;
-  log(`voice: transcribed ${durationSec.toFixed(1)}s of audio in ${ms}ms (${text.length} chars)`);
-  return { text, durationSec, ms };
+  log(`voice: transcribed ${durationSec.toFixed(1)}s of audio in ${ms}ms (${text.length} chars)${cold ? " (cold start)" : ""}`);
+  return { text, durationSec, ms, cold };
+}
+
+/**
+ * Load `modelId` now and (by default) run one throw-away recognition on 1 s of silence
+ * through the same lock as transcribe(), so the first real voice note skips both the
+ * load and ONNX's first-inference initialisation. Never throws; false on any failure
+ * (the lazy path in transcribe() still works later).
+ */
+export async function preloadWhisper(modelId: string = DEFAULT_STT_MODEL_ID, opts: { warmup?: boolean } = {}): Promise<boolean> {
+  let pipe: WhisperPipeline;
+  try {
+    pipe = await loadWhisper(modelId); // loadWhisper already warns on failure
+  } catch {
+    return false;
+  }
+  if (opts.warmup === false) return true;
+  try {
+    const t0 = Date.now();
+    const run = lock.then(() => pipe(new Float32Array(STT_SAMPLE_RATE), { return_timestamps: false }));
+    lock = run.catch(() => {});
+    await run;
+    log(`voice: Whisper ${modelId} warmed up in ${Date.now() - t0}ms`);
+    return true;
+  } catch (e) {
+    warn(`voice: Whisper ${modelId} warm-up failed (${(e as Error)?.message ?? String(e)})`);
+    return false;
+  }
 }
