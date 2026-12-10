@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { DEFAULT_FAST_MODEL, DEFAULT_MODEL, DEFAULT_PULSE_MODEL } from "@jarvis/shared";
 import { DEFAULT_CORE_TOOLS } from "../../agent/core-tools";
+import { BLAND_DEFAULT_VOICE } from "../../calls/bland";
 import { DEFAULT_CONCURRENCY } from "../../config";
 import * as repo from "../../db/repo";
 import { getSecret, setSecret } from "../../secrets";
@@ -67,10 +68,11 @@ export const MK2_SETTING_DEFAULTS = {
   "pulse.model": DEFAULT_PULSE_MODEL as string | null,
   "shell.allow": ["^(ls|cat|git status|git log|pwd|whoami|date|df|du|uptime)\\b"] as string[],
   "approvals.timeoutMin": 30,
-  // Calls (MK2-API "Calls"). Only the free `pwa` backend is implemented; the
-  // Twilio-related fields are accepted and stored but unused until that backend lands.
+  // Calls (MK2-API "Calls"). Backends: the free `pwa` ring and `bland` (real phone
+  // calls through Bland.ai; "auto" uses it once the bland.apiKey secret is set).
+  // The Twilio-related fields are accepted and stored but unused until that backend lands.
   "calls.enabled": false,
-  "calls.backend": "auto" as "auto" | "pwa" | "twilio",
+  "calls.backend": "auto" as "auto" | "pwa" | "twilio" | "bland",
   "calls.to": "",
   "calls.from": "",
   "calls.publicBaseUrl": "",
@@ -79,12 +81,25 @@ export const MK2_SETTING_DEFAULTS = {
   "calls.maxMinutes": 5,
   "calls.allowDuringQuiet": false,
   "calls.onHighUrgency": true,
+  /** The owner's mobile (E.164) — the number the Bland backend dials. */
+  "calls.ownerPhone": "+18605108692",
+  /** Bland voice id or name (default: the curated British "Oscar", see calls/bland.ts). */
+  "calls.bland.voice": BLAND_DEFAULT_VOICE as string,
+  /** Hard cap per Bland call; the effective cap is min(calls.maxMinutes, this). */
+  "calls.bland.maxMinutes": 2,
+  /** Bland calls cost money: at most this many per rolling hour / day (0 = none). */
+  "calls.bland.maxPerHour": 3,
+  "calls.bland.maxPerDay": 8,
+  /** Bland caller id (E.164); "" = Bland's number pool. */
+  "calls.bland.from": "",
   timezone: systemTimezone(),
 } as const;
 
 type Mk2Key = keyof typeof MK2_SETTING_DEFAULTS;
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const E164 = /^\+[1-9]\d{6,14}$/;
+const E164_OR_EMPTY = /^(\+[1-9]\d{6,14})?$/;
 
 const regexString = z.string().min(1).max(500).refine(
   (s) => {
@@ -190,11 +205,11 @@ export const SettingsUpdate = z
     calls: z
       .object({
         enabled: z.boolean().optional(),
-        backend: z.enum(["auto", "pwa", "twilio"]).optional(),
+        backend: z.enum(["auto", "pwa", "twilio", "bland"]).optional(),
         /** Owner E.164 number (Twilio backend; "" clears). */
-        to: z.string().max(32).regex(/^(\+[1-9]\d{6,14})?$/, "E.164 number like +15551234567").optional(),
+        to: z.string().max(32).regex(E164_OR_EMPTY, "E.164 number like +15551234567").optional(),
         /** Twilio caller id ("" = use twilio.from). */
-        from: z.string().max(32).regex(/^(\+[1-9]\d{6,14})?$/, "E.164 number like +15551234567").optional(),
+        from: z.string().max(32).regex(E164_OR_EMPTY, "E.164 number like +15551234567").optional(),
         /** https base reaching this daemon's /hooks/twilio/* ("" = one-way calls only). */
         publicBaseUrl: z.string().max(300).refine((u) => u === "" || /^https:\/\/[^\s/]+(\/.*)?$/.test(u), { message: "https URL" }).optional(),
         voice: z.enum(["kokoro", "twilio"]).optional(),
@@ -202,6 +217,18 @@ export const SettingsUpdate = z
         maxMinutes: z.number().int().min(1).max(60).optional(),
         allowDuringQuiet: z.boolean().optional(),
         onHighUrgency: z.boolean().optional(),
+        /** The owner's mobile, dialled by the Bland backend (required E.164). */
+        ownerPhone: z.string().max(32).regex(E164, "E.164 number like +15551234567").optional(),
+        bland: z
+          .object({
+            voice: z.string().trim().min(1).max(80).optional(),
+            maxMinutes: z.number().int().min(1).max(10).optional(),
+            maxPerHour: z.number().int().min(0).max(20).optional(),
+            maxPerDay: z.number().int().min(0).max(100).optional(),
+            /** Caller id ("" = Bland's number pool). */
+            from: z.string().max(32).regex(E164_OR_EMPTY, "E.164 number like +15551234567").optional(),
+          })
+          .optional(),
       })
       .optional(),
     timezone: timezoneString.optional(),
@@ -290,7 +317,7 @@ export function readSettings() {
 /** The nested `calls` settings block (also read by the calls module). */
 export interface CallsSettings {
   enabled: boolean;
-  backend: "auto" | "pwa" | "twilio";
+  backend: "auto" | "pwa" | "twilio" | "bland";
   to: string;
   from: string;
   publicBaseUrl: string;
@@ -299,6 +326,8 @@ export interface CallsSettings {
   maxMinutes: number;
   allowDuringQuiet: boolean;
   onHighUrgency: boolean;
+  ownerPhone: string;
+  bland: { voice: string; maxMinutes: number; maxPerHour: number; maxPerDay: number; from: string };
 }
 
 export function readCallsSettings(): CallsSettings {
@@ -313,6 +342,14 @@ export function readCallsSettings(): CallsSettings {
     maxMinutes: get("calls.maxMinutes"),
     allowDuringQuiet: get("calls.allowDuringQuiet"),
     onHighUrgency: get("calls.onHighUrgency"),
+    ownerPhone: get("calls.ownerPhone"),
+    bland: {
+      voice: get("calls.bland.voice"),
+      maxMinutes: get("calls.bland.maxMinutes"),
+      maxPerHour: get("calls.bland.maxPerHour"),
+      maxPerDay: get("calls.bland.maxPerDay"),
+      from: get("calls.bland.from"),
+    },
   } as CallsSettings;
 }
 export type SettingsDocument = ReturnType<typeof readSettings>;
@@ -390,6 +427,12 @@ export function applySettings(u: SettingsUpdate): string[] {
     if (c.maxMinutes !== undefined) set("calls.maxMinutes", c.maxMinutes);
     if (c.allowDuringQuiet !== undefined) set("calls.allowDuringQuiet", c.allowDuringQuiet);
     if (c.onHighUrgency !== undefined) set("calls.onHighUrgency", c.onHighUrgency);
+    if (c.ownerPhone !== undefined) set("calls.ownerPhone", c.ownerPhone);
+    if (c.bland?.voice !== undefined) set("calls.bland.voice", c.bland.voice);
+    if (c.bland?.maxMinutes !== undefined) set("calls.bland.maxMinutes", c.bland.maxMinutes);
+    if (c.bland?.maxPerHour !== undefined) set("calls.bland.maxPerHour", c.bland.maxPerHour);
+    if (c.bland?.maxPerDay !== undefined) set("calls.bland.maxPerDay", c.bland.maxPerDay);
+    if (c.bland?.from !== undefined) set("calls.bland.from", c.bland.from.trim());
   }
   if (u.timezone !== undefined) set("timezone", u.timezone);
   return changed;

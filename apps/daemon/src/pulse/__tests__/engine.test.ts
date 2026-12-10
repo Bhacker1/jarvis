@@ -1,5 +1,5 @@
 // Pulse turn end to end against an in-memory DB with a fake agent turn.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import { DEFAULT_PULSE_MODEL, findModel } from "@jarvis/shared";
 
@@ -22,6 +22,13 @@ engine.setChannelSenderForTests(async (channelId, _target, msg) => {
   if (channelId === "broken") throw new Error("channel down");
   sent.push({ channelId, text: msg.text, urgency: msg.urgency });
 });
+// calls.onHighUrgency: never reach the real calls module from these tests.
+const rung: { text: string; source?: string }[] = [];
+const recordingCaller = async (input: { text: string; source?: string }) => {
+  rung.push(input);
+  return { ok: false as const, reason: "calls disabled" };
+};
+engine.setHighUrgencyCallerForTests(recordingCaller);
 
 function tool(name: string) {
   const t = pulseConnector.tools(host.makeConnectorContext("pulse")).find((x) => x.name === name);
@@ -42,6 +49,7 @@ beforeAll(() => {
 afterAll(() => {
   engine.setRunTurnForTests(null);
   engine.setChannelSenderForTests(null);
+  engine.setHighUrgencyCallerForTests(null);
   fs.rmSync(process.env.JARVIS_DATA_DIR!, { recursive: true, force: true });
 });
 
@@ -262,6 +270,68 @@ describe("deliverNotification + quiet hours", () => {
     expect(s.reason).toBe("window");
     repo.setSetting("pulse.quietEnd", "00:00");
     expect(engine.isQuietHours()).toBe(false);
+  });
+});
+
+describe("calls.onHighUrgency hook", () => {
+  afterEach(() => {
+    engine.setHighUrgencyCallerForTests(recordingCaller);
+  });
+
+  test("high urgency rings once with the text and source; text channels still deliver", async () => {
+    sent.length = 0;
+    rung.length = 0;
+    engine.setHighUrgencyCallerForTests(async (input) => {
+      rung.push(input);
+      return { ok: true, call: { id: "c1", backend: "bland" } };
+    });
+    const r = await engine.deliverNotification({ text: "server down", urgency: "high", source: "pulse" });
+    expect(rung).toEqual([{ text: "server down", source: "pulse" }]);
+    expect(r.delivered.sort()).toEqual(["push", "web"]);
+    expect(sent.map((s) => s.text)).toEqual(["server down", "server down"]);
+    expect(r.call).toEqual({ placed: true, callId: "c1", backend: "bland" });
+
+    // notify tells the agent a call is under way, even when no text channel took the message.
+    const ctx = host.makeToolContext(host.userActor("web"), "web");
+    const ok = await tool("notify").run(ctx, { text: "disk full", urgency: "high" });
+    expect((ok.content[0] as any).text).toEndWith(". Also calling the user's phone (bland).");
+    const none = await tool("notify").run(ctx, { text: "disk full", urgency: "high", channel: "broken" });
+    expect(none.isError).toBeFalsy();
+    expect((none.content[0] as any).text).toContain("the user is being called");
+
+    engine.setHighUrgencyCallerForTests(recordingCaller);
+    const declined = await engine.deliverNotification({ text: "server down", urgency: "high", source: "pulse" });
+    expect(declined.call).toEqual({ placed: false, reason: "calls disabled" });
+  });
+
+  test("normal urgency does not ring", async () => {
+    rung.length = 0;
+    const r = await engine.deliverNotification({ text: "fyi", urgency: "normal", source: "test" });
+    expect(rung).toEqual([]);
+    expect(r.call).toBeUndefined();
+  });
+
+  test("high with the call channel among the targets does not ring twice", async () => {
+    rung.length = 0;
+    const one = await engine.deliverNotification({ text: "urgent", urgency: "high", channel: "call", source: "test" });
+    expect(one.delivered).toEqual(["call"]);
+    repo.setSetting("pulse.channels", ["web", "call"]);
+    const both = await engine.deliverNotification({ text: "urgent", urgency: "high", source: "test" });
+    repo.setSetting("pulse.channels", ["web", "push"]);
+    expect(both.delivered.sort()).toEqual(["call", "web"]);
+    expect(rung).toEqual([]);
+    expect(one.call).toBeUndefined();
+  });
+
+  test("a throwing caller does not break delivery", async () => {
+    sent.length = 0;
+    engine.setHighUrgencyCallerForTests(async () => {
+      throw new Error("calls exploded");
+    });
+    const r = await engine.deliverNotification({ text: "fire", urgency: "high", source: "test" });
+    expect(r.delivered.sort()).toEqual(["push", "web"]);
+    expect(sent.length).toBe(2);
+    expect(r.call).toEqual({ placed: false, reason: "calls exploded" });
   });
 });
 

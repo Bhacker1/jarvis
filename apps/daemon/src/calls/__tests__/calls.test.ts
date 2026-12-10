@@ -73,7 +73,7 @@ function install() {
   turnCalls = [];
   quiet = false;
   subs = 1;
-  settings = { enabled: true, backend: "auto", to: "", from: "", publicBaseUrl: "", voice: "kokoro", twilioVoice: "Polly.Brian-Neural", maxMinutes: 5, allowDuringQuiet: false, onHighUrgency: true };
+  settings = { enabled: true, backend: "auto", to: "", from: "", publicBaseUrl: "", voice: "kokoro", twilioVoice: "Polly.Brian-Neural", maxMinutes: 5, allowDuringQuiet: false, onHighUrgency: true, ownerPhone: "+18605108692", bland: { voice: "oscar", maxMinutes: 2, maxPerHour: 3, maxPerDay: 8, from: "" } };
   turnReply = async () => ({ status: "succeeded", text: "Certainly." });
   calls.__setCallDepsForTests({
     now: () => clock.t,
@@ -89,6 +89,7 @@ function install() {
     settings: () => settings,
     broadcast: (rec) => void broadcasts.push(rec),
     emitEvent: (e) => void events.push(e),
+    blandApiKey: () => null,
   });
 }
 

@@ -29,9 +29,10 @@ beforeEach(() => {
     subscriptionCount: () => 1,
     runTurn: async () => ({ status: "succeeded", text: replyText }),
     isQuietHours: async () => quiet,
-    settings: () => ({ enabled: true, backend: "auto", to: "", from: "", publicBaseUrl: "", voice: "kokoro", twilioVoice: "Polly.Brian-Neural", maxMinutes: 5, allowDuringQuiet: false, onHighUrgency: true }),
+    settings: () => ({ enabled: true, backend: "auto", to: "", from: "", publicBaseUrl: "", voice: "kokoro", twilioVoice: "Polly.Brian-Neural", maxMinutes: 5, allowDuringQuiet: false, onHighUrgency: true, ownerPhone: "+18605108692", bland: { voice: "oscar", maxMinutes: 2, maxPerHour: 3, maxPerDay: 8, from: "" } }),
     broadcast: () => {},
     emitEvent: () => {},
+    blandApiKey: () => null,
   });
 });
 afterAll(() => {
@@ -71,7 +72,7 @@ describe("/api/calls", () => {
   test("POST / places a call; GET / and GET /:id return it", async () => {
     const r = await api("POST", "/", { message: "  Your car is ready  ", urgency: "high", interactive: false });
     expect(r.status).toBe(200);
-    expect(r.json).toMatchObject({ ok: true, backend: "pwa", status: "ringing" });
+    expect(r.json).toMatchObject({ ok: true, backend: "pwa", status: "ringing", note: null });
     expect(typeof r.json.callId).toBe("string");
     expect(r.json.call.message).toBe("Your car is ready");
     expect(r.json.call.interactive).toBe(false);

@@ -1662,16 +1662,19 @@ interface CallRow {
   duration_sec: number | null;
   transcript_json: string | null;
   error: string | null;
+  provider_call_id: string | null;
+  summary: string | null;
 }
 
-const CALL_COLUMNS = `id, backend, "to", status, message, urgency, interactive, started_at, answered_at, ended_at, duration_sec, transcript_json, error`;
+const CALL_COLUMNS = `id, backend, "to", status, message, urgency, interactive, started_at, answered_at, ended_at, duration_sec, transcript_json, error, provider_call_id, summary`;
 
 function toCallRecord(r: CallRow): CallRecord {
   const urgency = r.urgency === "low" || r.urgency === "high" ? r.urgency : "normal";
   return {
     id: r.id,
-    backend: r.backend === "twilio" ? "twilio" : "pwa",
+    backend: r.backend === "twilio" || r.backend === "bland" ? r.backend : "pwa",
     to: r.to ?? null,
+    providerCallId: r.provider_call_id ?? null,
     status: r.status as CallStatus,
     message: r.message,
     urgency,
@@ -1681,6 +1684,7 @@ function toCallRecord(r: CallRow): CallRecord {
     endedAt: r.ended_at ?? null,
     durationSec: r.duration_sec ?? null,
     transcript: fromJson<CallTranscriptEntry[]>(r.transcript_json, []),
+    summary: r.summary ?? null,
     error: r.error ?? null,
   };
 }
@@ -1695,13 +1699,14 @@ export function createCall(data: {
   interactive?: boolean;
   startedAt?: number;
   error?: string | null;
+  providerCallId?: string | null;
 }): CallRecord {
   const id = data.id ?? uuid();
   sqlite
     .query(
-      `INSERT INTO calls (${CALL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '[]', ?)`,
+      `INSERT INTO calls (${CALL_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '[]', ?, ?, NULL)`,
     )
-    .run(id, data.backend, data.to ?? null, data.status ?? "queued", data.message, data.urgency ?? "normal", data.interactive === false ? 0 : 1, data.startedAt ?? now(), data.error ?? null);
+    .run(id, data.backend, data.to ?? null, data.status ?? "queued", data.message, data.urgency ?? "normal", data.interactive === false ? 0 : 1, data.startedAt ?? now(), data.error ?? null, data.providerCallId ?? null);
   return getCall(id)!;
 }
 
@@ -1728,9 +1733,19 @@ export function listActiveCalls(): CallRecord[] {
   return listCalls({ status: ["queued", "ringing", "in-progress"], limit: 50 });
 }
 
+/** Rows of one backend started after `since` (rate limits), optionally ignoring some statuses. */
+export function countCalls(opts: { backend: CallBackend; since: number; excludeStatuses?: CallStatus[] }): number {
+  const exclude = opts.excludeStatuses ?? [];
+  const notIn = exclude.length ? ` AND status NOT IN (${exclude.map(() => "?").join(", ")})` : "";
+  const r = sqlite
+    .query<{ c: number }, (string | number)[]>(`SELECT COUNT(*) AS c FROM calls WHERE backend = ? AND started_at > ?${notIn}`)
+    .get(opts.backend, opts.since, ...exclude);
+  return r?.c ?? 0;
+}
+
 export function updateCall(
   id: string,
-  patch: Partial<Pick<CallRecord, "status" | "answeredAt" | "endedAt" | "durationSec" | "error" | "to">>,
+  patch: Partial<Pick<CallRecord, "status" | "answeredAt" | "endedAt" | "durationSec" | "error" | "to" | "providerCallId" | "summary">>,
 ): CallRecord | null {
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
@@ -1758,6 +1773,14 @@ export function updateCall(
     sets.push(`"to" = ?`);
     params.push(patch.to);
   }
+  if (patch.providerCallId !== undefined) {
+    sets.push("provider_call_id = ?");
+    params.push(patch.providerCallId);
+  }
+  if (patch.summary !== undefined) {
+    sets.push("summary = ?");
+    params.push(patch.summary);
+  }
   if (!sets.length) return getCall(id);
   params.push(id);
   sqlite.query(`UPDATE calls SET ${sets.join(", ")} WHERE id = ?`).run(...params);
@@ -1776,6 +1799,12 @@ export function appendCallTranscript(id: string, entry: Omit<CallTranscriptEntry
   });
   const ok = tx(id, { role: entry.role, text: entry.text, at: entry.at ?? now() });
   return ok ? getCall(id) : null;
+}
+
+/** Replace a call's whole transcript (the Bland backend reports it once the call ends). */
+export function setCallTranscript(id: string, entries: CallTranscriptEntry[]): CallRecord | null {
+  const res = sqlite.query("UPDATE calls SET transcript_json = ? WHERE id = ?").run(toJson(entries), id);
+  return Number((res as { changes?: number }).changes ?? 0) > 0 ? getCall(id) : null;
 }
 
 export function deleteCall(id: string): boolean {

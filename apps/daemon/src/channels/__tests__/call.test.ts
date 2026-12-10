@@ -104,11 +104,14 @@ describe("calls connector", () => {
     repo.removePushSubscription("https://push.example/abc");
   });
 
-  test("exposes call_user [send] in category comms", () => {
+  test("exposes call_user [send] + get_call [read] in category comms", () => {
     expect(callsConnector.id).toBe("calls");
     expect(callsConnector.category).toBe("comms");
     const tools = callsConnector.tools(fakeCtx());
-    expect(tools.map((t) => [t.name, t.risk])).toEqual([["call_user", "send"]]);
+    expect(tools.map((t) => [t.name, t.risk])).toEqual([
+      ["call_user", "send"],
+      ["get_call", "read"],
+    ]);
     expect(callsConnector.status(fakeCtx())).toMatchObject({ state: "needs_setup" });
   });
 

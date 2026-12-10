@@ -53,7 +53,7 @@ const Empty = z.object({});
 const notifyTool: Tool<z.infer<typeof NotifyInput>> = {
   name: "notify",
   description:
-    "Send the user a proactive notification on their configured channels (web, macOS notification, push, paired chat apps). During quiet hours only urgency \"high\" is delivered; lower urgencies are held in the Pulse feed. Call at most once per pulse.",
+    "Send the user a proactive notification on their configured channels (web, macOS notification, push, paired chat apps). During quiet hours only urgency \"high\" is delivered; lower urgencies are held in the Pulse feed. With urgency \"high\" the user may also be rung by phone (setting calls.onHighUrgency). Call at most once per pulse.",
   inputSchema: NotifyInput,
   risk: "write",
   async run(ctx: ToolContext, input) {
@@ -83,13 +83,16 @@ const notifyTool: Tool<z.infer<typeof NotifyInput>> = {
     if (res.suppressed) {
       return text(`Quiet hours are active, so this ${input.urgency} notification was held in the Pulse feed and not delivered. Use urgency "high" only if it truly cannot wait.`);
     }
+    const via = res.call?.placed ? ` (${res.call.backend ?? "call"})` : "";
     if (res.delivered.length === 0) {
       const why = Object.entries(res.failed)
         .map(([k, v]) => `${k}: ${v}`)
         .join("; ");
+      if (res.call?.placed) return text(`No text channel accepted the notification${why ? ` (${why})` : ""}, but the user is being called on their phone${via}.`);
       return fail(`Notification reached no channel${why ? ` (${why})` : ""}.`);
     }
-    return { content: [{ type: "text", text: `Delivered to ${res.delivered.join(", ")}.` }], summary: `notified via ${res.delivered.join(", ")}` };
+    const calling = res.call?.placed ? ` Also calling the user's phone${via}.` : "";
+    return { content: [{ type: "text", text: `Delivered to ${res.delivered.join(", ")}.${calling}` }], summary: `notified via ${res.delivered.join(", ")}` };
   },
 };
 

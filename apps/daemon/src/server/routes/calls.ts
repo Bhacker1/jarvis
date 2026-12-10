@@ -34,7 +34,7 @@ function fail(c: Context, e: unknown, what: string) {
 
 function placed(c: Context, res: calls.PlaceCallResult) {
   if (!res.ok) return c.json({ ok: false, reason: res.reason, callId: res.call?.id ?? null, status: res.call?.status ?? null }, 409);
-  return c.json({ ok: true, callId: res.call.id, backend: res.call.backend, status: res.call.status, call: res.call });
+  return c.json({ ok: true, callId: res.call.id, backend: res.call.backend, status: res.call.status, note: res.note ?? null, call: res.call });
 }
 
 r.post("/", async (c) => {

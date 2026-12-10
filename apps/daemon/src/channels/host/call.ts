@@ -1,7 +1,8 @@
-// `call` Channel — "notify" delivered as a phone-style call through the calls
-// module (PWA backend). Notify-only (inbound false): the owner talks back over
-// the call's own /say loop, not through this channel. Listing "call" in
-// pulse.channels lets Pulse ring the owner for what it would otherwise notify.
+// `call` Channel — "notify" delivered as a call through the calls module (a PWA
+// ring, or a Bland phone call for urgency high). Notify-only (inbound false):
+// the owner talks back on the call itself (the PWA's /say loop or the phone),
+// not through this channel. Listing "call" in pulse.channels lets Pulse ring
+// the owner for what it would otherwise notify.
 import type { Channel, ChannelCapabilities, ConnectorContext, ConnectorStatus, InboundMessage, OutboundMessage } from "@jarvis/core";
 import { plainText } from "../text";
 
