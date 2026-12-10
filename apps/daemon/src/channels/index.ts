@@ -241,14 +241,15 @@ function wireIMessage(entry: Entry): void {
   }
 }
 
-function inboundHandlerFor(entry: Entry): (m: InboundMessage) => void {
+function inboundHandlerFor(entry: Entry): (m: InboundMessage) => Promise<void> | void {
+  // The returned promise settles (never rejects) once the reply is out, so channels can hold an in-progress indicator until then.
   return (m) => {
     const msg: InboundMessage = { ...m, channel: m.channel || entry.channel.id };
     if (!mayCommandAgent(entry.channel.id, msg, entry.ctx)) {
       hostLog(SCOPE, "debug", `${entry.channel.id}: non-owner message kept away from the agent (proxy responder handles it)`);
       return;
     }
-    void (async () => {
+    return (async () => {
       const reply = await dispatchInbound(msg);
       if (!reply) return;
       try {

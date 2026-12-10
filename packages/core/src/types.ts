@@ -264,6 +264,8 @@ export interface OutboundMessage {
   /** Also deliver the text as spoken audio where the channel supports it (Telegram voice note).
    *  The text is always sent; the audio is best-effort. Set by the host for replies to voice notes. */
   voice?: boolean;
+  /** More of this reply follows (a spoken acknowledgement ahead of the real answer): channels keep any in-progress indicator up. */
+  interim?: boolean;
 }
 
 export interface ChannelCapabilities {
@@ -281,6 +283,7 @@ export interface Channel {
   /** Secrets/settings needed; same shape as connectors so the UI can reuse the drawer. */
   requirements: ConnectorRequirement[];
   status(ctx: ConnectorContext): Promise<ConnectorStatus> | ConnectorStatus;
+  /** The host's onInbound may return a promise that settles (never rejects) once the message has been fully handled — reply sent, or nothing to send; channels may observe it. */
   start(ctx: ConnectorContext, onInbound: (m: InboundMessage) => void): Promise<void> | void;
   stop(): Promise<void> | void;
   /** Send to a specific target (allowlisted sender id / chat id); target undefined = the owner's default. */
