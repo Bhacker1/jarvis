@@ -3,9 +3,10 @@ import { EventUrgency } from "./pulse";
 
 // Wire shapes for outbound calls (docs/MK2-API.md "Calls"). The free `pwa`
 // backend rings the installed Control Center PWA (web push + WS global `call`);
-// `twilio` is reserved for the phone backend.
+// `bland` places a real phone call through Bland.ai (a hosted voice agent speaks
+// the alert); `twilio` is reserved for a self-hosted phone backend.
 
-export const CallBackend = z.enum(["pwa", "twilio"]);
+export const CallBackend = z.enum(["pwa", "twilio", "bland"]);
 export type CallBackend = z.infer<typeof CallBackend>;
 
 export const CallStatus = z.enum(["queued", "ringing", "in-progress", "completed", "failed", "no-answer", "busy", "declined", "answered"]);
@@ -24,8 +25,10 @@ export type CallTranscriptEntry = z.infer<typeof CallTranscriptEntry>;
 export const CallRecord = z.object({
   id: z.string(),
   backend: CallBackend,
-  /** Owner E.164 for twilio; null for the PWA backend. */
+  /** Dialled E.164 number for twilio/bland; null for the PWA backend. */
   to: z.string().nullable(),
+  /** The backend's own call id (Bland `call_id`); null for the PWA backend. */
+  providerCallId: z.string().nullable(),
   status: CallStatus,
   /** What JARVIS says when the call is answered. */
   message: z.string(),
@@ -37,6 +40,8 @@ export const CallRecord = z.object({
   endedAt: z.number().nullable(),
   durationSec: z.number().nullable(),
   transcript: z.array(CallTranscriptEntry),
+  /** Post-call summary of what was said (Bland); null when there is none. */
+  summary: z.string().nullable(),
   error: z.string().nullable(),
 });
 export type CallRecord = z.infer<typeof CallRecord>;

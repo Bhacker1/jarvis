@@ -718,7 +718,9 @@ export const db = drizzle(sqlite, { schema });
 /**
  * Columns added after the Mark II tables shipped (append-only; raw SQL because
  * schema.ts is frozen for these): protocol_runs.undo_json / report_text and
- * protocols.report (roadmap 6 — rollback + run reports). Idempotent on every boot.
+ * protocols.report (roadmap 6 — rollback + run reports); calls.provider_call_id /
+ * summary (Bland backend). Runs after ensureMk2Schema, so every table here exists
+ * on a fresh DB too. Idempotent on every boot.
  */
 function ensureMk2Columns() {
   const addColumn = (table: string, column: string, ddl: string) => {
@@ -728,4 +730,6 @@ function ensureMk2Columns() {
   addColumn("protocol_runs", "undo_json", "TEXT");
   addColumn("protocol_runs", "report_text", "TEXT");
   addColumn("protocols", "report", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("calls", "provider_call_id", "TEXT");
+  addColumn("calls", "summary", "TEXT");
 }

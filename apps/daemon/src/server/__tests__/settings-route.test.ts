@@ -1,4 +1,4 @@
-// /api/settings round trip against the in-memory DB: telegram.voiceReplies, voice.kokoroDtype
+// /api/settings round trip against the in-memory DB: telegram.voiceReplies, voice.kokoroDtype, calls.* Bland keys
 // (read default, PUT each value, reject bad ones) via the Hono app.
 import { afterAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
@@ -168,5 +168,34 @@ describe("voice.kokoroDtype via /api/settings", () => {
     const back = await put({ voice: { kokoroDtype: "q8" } });
     expect(((await back.json()) as { voice: { kokoroDtype: string } }).voice.kokoroDtype).toBe("q8");
     expect(settings.readSettings().voice.kokoroDtype).toBe("q8");
+  });
+});
+
+describe("calls Bland keys via /api/settings", () => {
+  type Calls = { backend: string; ownerPhone: string; bland: { voice: string; maxMinutes: number; maxPerHour: number; maxPerDay: number; from: string } };
+  test("defaults, a nested round trip, and strict E.164 for ownerPhone", async () => {
+    const { BLAND_DEFAULT_VOICE } = await import("../../calls/bland");
+    const doc = (await (await app.request("/")).json()) as { calls: Calls };
+    expect(doc.calls).toMatchObject({ backend: "auto", ownerPhone: "+18605108692", bland: { voice: BLAND_DEFAULT_VOICE, maxMinutes: 2, maxPerHour: 3, maxPerDay: 8, from: "" } });
+
+    const res = await put({ calls: { backend: "bland", ownerPhone: "+15551234567", bland: { voice: " Oscar ", maxMinutes: 3, maxPerHour: 0, maxPerDay: 5, from: "+15550001111" } } });
+    expect(res.status).toBe(200);
+    const after = (await res.json()) as { calls: Calls; changed: string[] };
+    expect(after.calls).toMatchObject({ backend: "bland", ownerPhone: "+15551234567", bland: { voice: "Oscar", maxMinutes: 3, maxPerHour: 0, maxPerDay: 5, from: "+15550001111" } });
+    expect(after.changed).toEqual(["calls.backend", "calls.ownerPhone", "calls.bland.voice", "calls.bland.maxMinutes", "calls.bland.maxPerHour", "calls.bland.maxPerDay", "calls.bland.from"]);
+
+    for (const [body, path] of [
+      [{ ownerPhone: "8605108692" }, "calls.ownerPhone"],
+      [{ ownerPhone: "" }, "calls.ownerPhone"],
+      [{ bland: { maxMinutes: 11 } }, "calls.bland.maxMinutes"],
+      [{ bland: { from: "555" } }, "calls.bland.from"],
+    ] as const) {
+      const bad = await put({ calls: body });
+      expect(bad.status).toBe(400);
+      expect(((await bad.json()) as { issues: { path: string }[] }).issues.map((i) => i.path)).toEqual([path]);
+    }
+    expect(settings.readCallsSettings().ownerPhone).toBe("+15551234567");
+
+    for (const k of ["calls.backend", "calls.ownerPhone", "calls.bland.voice", "calls.bland.maxMinutes", "calls.bland.maxPerHour", "calls.bland.maxPerDay", "calls.bland.from"]) repo.deleteSetting(k);
   });
 });

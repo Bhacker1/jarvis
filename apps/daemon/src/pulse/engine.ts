@@ -128,6 +128,8 @@ export interface DeliveryResult {
   /** True when quiet hours held the message back (feed-only). */
   suppressed: boolean;
   urgency: Urgency;
+  /** calls.onHighUrgency outcome; set only when the high-urgency call hook ran. */
+  call?: { placed: boolean; callId?: string; backend?: string; reason?: string };
 }
 
 type ChannelSender = (channelId: string, target: string | undefined, msg: { text: string; urgency: Urgency }) => Promise<void>;
@@ -146,6 +148,29 @@ async function loadChannelSender(): Promise<ChannelSender | null> {
     if (typeof fn === "function") return fn as ChannelSender;
   } catch (e) {
     hostLog(SCOPE, "debug", "channels module not loadable", { error: e });
+  }
+  return null;
+}
+
+type HighUrgencyCaller = (input: { text: string; source?: string }) => Promise<
+  { ok: true; call: { id: string; backend: string }; note?: string } | { ok: false; reason: string }
+>;
+
+let highUrgencyCallerOverride: HighUrgencyCaller | null = null;
+/** Tests: capture calls.onHighUrgency calls instead of ringing anyone. */
+export function setHighUrgencyCallerForTests(fn: HighUrgencyCaller | null) {
+  highUrgencyCallerOverride = fn;
+}
+
+async function loadHighUrgencyCaller(): Promise<HighUrgencyCaller | null> {
+  if (highUrgencyCallerOverride) return highUrgencyCallerOverride;
+  try {
+    const mod = (await import("../calls")) as unknown as Record<string, unknown>;
+    const fn = mod.callForHighUrgency;
+    if (typeof fn === "function") return fn as HighUrgencyCaller;
+    hostLog(SCOPE, "debug", "calls.callForHighUrgency not available");
+  } catch (e) {
+    hostLog(SCOPE, "debug", "calls module not loadable", { error: e });
   }
   return null;
 }
@@ -176,7 +201,8 @@ async function fallbackSend(channelId: string, msg: { text: string; urgency: Urg
 /**
  * Deliver a notification to the user's channels. Quiet hours are enforced here
  * (not only in the prompt): anything below urgency "high" is downgraded to
- * feed-only while quiet. Never throws.
+ * feed-only while quiet. A delivered "high" notification may also ring the
+ * owner (calls.onHighUrgency; see `result.call`). Never throws.
  */
 export async function deliverNotification(input: NotificationInput): Promise<DeliveryResult> {
   const text = (input.text ?? "").toString().trim();
@@ -220,6 +246,20 @@ export async function deliverNotification(input: NotificationInput): Promise<Del
   );
   if (result.delivered.length === 0) {
     hostLog(SCOPE, "warn", "notification reached no channel", { failed: result.failed, source: input.source });
+  }
+  // calls.onHighUrgency: the caller owns the policy (enabled, dedupe, quiet, limits, backend).
+  // Skipped when the "call" channel already rang the owner for this text.
+  if (urgency === "high" && !channels.includes("call")) {
+    try {
+      const caller = await loadHighUrgencyCaller();
+      if (caller) {
+        const r = await caller({ text, source: input.source });
+        result.call = r.ok ? { placed: true, callId: r.call.id, backend: r.call.backend } : { placed: false, reason: r.reason };
+      }
+    } catch (e) {
+      result.call = { placed: false, reason: (e as Error)?.message ?? String(e) };
+      hostLog(SCOPE, "warn", "high-urgency call failed", { error: e, source: input.source });
+    }
   }
   return result;
 }
