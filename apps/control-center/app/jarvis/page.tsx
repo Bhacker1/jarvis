@@ -2,13 +2,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  Send,
+  ArrowUp,
+  AudioLines,
   Mic,
-  Volume2,
-  VolumeX,
   Plus,
-  Wrench,
-  Sparkles,
   Trash2,
   Square,
   ImagePlus,
@@ -20,7 +17,6 @@ import {
   ChevronDown,
   Pencil,
   Settings as SettingsIcon,
-  Ear,
   CircleHelp,
 } from "lucide-react";
 import {
@@ -50,6 +46,7 @@ import {
 } from "@/lib/voice";
 import { EARS_IOS_CAVEATS, earsSupported, isIosSafari, presenceApi, startEars, type EarsHandle, type EarsUiState } from "@/lib/ears";
 import { Button, Spinner, cn, Input } from "@/components/ui";
+import { Orb, Popover, Toggle } from "@/components/primitives";
 import { Markdown } from "@/components/Markdown";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { DebriefCard } from "@/components/DebriefCard";
@@ -61,6 +58,7 @@ import {
   reduceJobEvent,
   pendingApprovals,
   settleTranscript,
+  repairSpacing,
   buildTranscript,
   addPendingUser,
   type TranscriptState,
@@ -189,7 +187,12 @@ export default function JarvisPage() {
   const streamed = useTranscript(events);
   // The stream can miss `turn_end` (the socket dropped while the phone was locked). Once
   // the daemon confirms nothing is running, settle the transcript until a new turn starts.
-  const base = useMemo(() => (idleAtTurn !== null && idleAtTurn === streamed.turns ? settleTranscript(streamed) : streamed), [streamed, idleAtTurn]);
+  // Stored replies, as the message store reads them back (see repairSpacing).
+  const [storedTexts, setStoredTexts] = useState<string[]>([]);
+  const base = useMemo(
+    () => repairSpacing(idleAtTurn !== null && idleAtTurn === streamed.turns ? settleTranscript(streamed) : streamed, storedTexts),
+    [streamed, idleAtTurn, storedTexts],
+  );
   const turnsRef = useRef(0);
   turnsRef.current = streamed.turns;
 
@@ -254,10 +257,15 @@ export default function JarvisPage() {
     liveTurnRef.current = false;
     spokenRef.current = null;
     stickRef.current = true;
+    setStoredTexts([]);
     let alive = true;
     api
-      .agentConversation(activeId, 1)
-      .then((d) => alive && setServerBusy(!!d.busy))
+      .agentConversation(activeId, 80)
+      .then((d) => {
+        if (!alive) return;
+        setServerBusy(!!d.busy);
+        setStoredTexts(d.messages.flatMap((m) => (m.role === "assistant" && m.text ? [m.text] : [])));
+      })
       .catch(() => {});
     return () => {
       alive = false;
@@ -627,12 +635,12 @@ export default function JarvisPage() {
   const empty = transcript.items.length === 0 && !busy;
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-11rem)] max-w-6xl gap-5 md:h-[calc(100dvh-7.5rem)]">
+    <div className="mx-auto -mb-24 flex h-[calc(100dvh-8.75rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-w-3xl flex-col md:mb-0 md:h-[calc(100dvh-4rem)]">
       <CallSheet initialCallId={incomingCallId} />
       {camStream && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4" role="dialog" aria-label="Camera">
-          <div className="w-full max-w-lg border border-rule bg-bg-1 p-3">
-            <video ref={camVideoRef} autoPlay playsInline muted className="aspect-video w-full bg-black object-cover" />
+        <div className="enter-fade fixed inset-0 z-50 grid place-items-center bg-black/60 p-4 backdrop-blur-[3px]" role="dialog" aria-label="Camera">
+          <div className="glass-solid w-full max-w-lg rounded-3xl p-3">
+            <video ref={camVideoRef} autoPlay playsInline muted className="aspect-video w-full rounded-2xl bg-black object-cover" />
             <div className="mt-3 flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setCamStream(null)}>Cancel</Button>
               <Button onClick={() => void snapCamera()} title="Capture">
@@ -642,157 +650,115 @@ export default function JarvisPage() {
           </div>
         </div>
       )}
-      {/* Conversation list — desktop */}
-      <aside className="hidden w-60 shrink-0 flex-col lg:flex">
-        <div className="mb-3 flex items-center justify-between px-1">
-          <span className="label text-fg-2">Conversations</span>
-          <button onClick={newConversation} title="New conversation" className="p-1 text-fg-2 hover:bg-bg-1 hover:text-fg" aria-label="New conversation">
-            <Plus size={16} strokeWidth={1.5} />
-          </button>
-        </div>
-        {convError && <div className="mb-2 text-xs text-fg">{convError}</div>}
-        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-1">
-          {conversations.length === 0 && !convError && (
-            <ConversationRow
-              c={{ id: MAIN_CONVERSATION_ID, title: "Main", channelOrigin: null, summary: null, createdAt: 0, updatedAt: 0 }}
-              active
-              onSelect={() => {}}
-            />
-          )}
-          {conversations.map((c) => (
-            <ConversationRow
-              key={c.id}
-              c={c}
-              active={c.id === activeId}
-              onSelect={() => setActiveId(c.id)}
-              onDelete={() => deleteConversation(c.id)}
-              onRename={(t) => renameConversation(c.id, t)}
-            />
-          ))}
-        </div>
-      </aside>
-
       {/* Chat column */}
-      <section className="flex min-w-0 flex-1 flex-col">
-        {/* Header */}
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="relative h-9 w-9 shrink-0" aria-live="polite" aria-label={speaking ? "JARVIS is speaking" : undefined}>
-              <div
-                className={cn(
-                  "relative grid h-9 w-9 place-items-center border border-rule-strong text-fg",
-                  speaking && "border-fg bg-bg-1",
-                )}
-              >
-                <Sparkles size={16} strokeWidth={1.5} />
-              </div>
-            </div>
-            <div className="min-w-0">
-              <button
-                onClick={() => setConvMenu((v) => !v)}
-                className="flex max-w-full items-center gap-1 text-left text-base font-semibold text-fg lg:pointer-events-none"
-                aria-haspopup="listbox"
-                aria-expanded={convMenu}
-              >
-                <span className="truncate">{title}</span>
-                <ChevronDown size={16} strokeWidth={1.5} className="shrink-0 text-fg-3 lg:hidden" />
-              </button>
-              <p className="truncate text-[11px] text-fg-3">
-                {provider ? (
-                  provider.ready ? (
-                    <>
-                      <span className="text-fg-2">●</span> {provider.label}
-                      {provider.model ? ` · ${provider.model}` : ""}
-                    </>
-                  ) : (
-                    <>
-                      <span className="text-fg">●</span> no provider
-                    </>
-                  )
-                ) : (
-                  "connecting…"
-                )}
-                {active?.channelOrigin && active.channelOrigin !== "web" ? ` · from ${active.channelOrigin}` : ""}
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Header: which conversation this is, voice, new chat */}
+        <div className="relative z-20 mb-3 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <button
+              onClick={() => setConvMenu((v) => !v)}
+              className="-ml-2 flex max-w-full items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition-state hover:bg-bg-1"
+              aria-haspopup="listbox"
+              aria-expanded={convMenu}
+              title="Switch conversation"
+            >
+              <span className="truncate text-[17px] font-semibold tracking-tight text-fg">{title}</span>
+              <ChevronDown size={16} strokeWidth={1.75} className={cn("shrink-0 text-fg-3 transition-state", convMenu && "rotate-180")} />
+            </button>
+            {(earsOn || (active?.channelOrigin && active.channelOrigin !== "web")) && (
+              <p className="truncate text-[12px] text-fg-3" aria-live="polite">
+                {active?.channelOrigin && active.channelOrigin !== "web" ? `From ${active.channelOrigin}` : ""}
                 {earsOn && (
-                  <span className={cn("ml-1", earsState === "error" ? "text-fg" : earsState === "capturing" ? "text-fg" : "text-fg-2")}>
-                    {" · "}
+                  <span className={cn(earsState === "error" || earsState === "capturing" ? "text-fg" : "text-fg-2")}>
+                    {active?.channelOrigin && active.channelOrigin !== "web" ? " · " : ""}
                     {earsState === "capturing"
                       ? earsHeard
-                        ? `hearing: “${earsHeard}”`
-                        : "listening…"
+                        ? `Hearing: “${earsHeard}”`
+                        : "Listening…"
                       : earsState === "paused"
-                        ? "ears paused while I speak"
+                        ? "Not listening while I speak"
                         : earsState === "error"
-                          ? earsDetail ?? "ears unavailable"
-                          : `listening for “${presenceRef.current.wakeWord}”`}
+                          ? earsDetail ?? "Listening is unavailable"
+                          : `Listening for “${presenceRef.current.wakeWord}”`}
                   </span>
                 )}
               </p>
-            </div>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {mounted && earsSupported() && (
-              <Button
-                variant="ghost"
-                size="sm"
-                title={earsOn ? `Listening for “${presenceRef.current.wakeWord}” — tap to stop` : `Listen for “${presenceRef.current.wakeWord}” while this page is open`}
-                onClick={toggleEars}
-                className={cn(earsOn && "border-fg-3 bg-bg-1 text-fg", earsOn && earsState === "capturing" && "border-fg")}
-                aria-pressed={earsOn}
-              >
-                <Ear size={16} strokeWidth={1.5} className={cn(earsOn && earsState === "listening" && "animate-pulse")} />
-                <span className="sr-only">{earsOn ? "Stop listening for the wake word" : "Listen for the wake word"}</span>
-              </Button>
-            )}
             {mounted && speechOutputSupported() && speaking && (
-              <Button variant="ghost" size="sm" title="Stop speaking" onClick={() => stopSpeaking()} className="text-fg">
-                <Square size={16} strokeWidth={1.5} />
-                <span className="sr-only">Stop speaking</span>
+              <Button variant="danger" onClick={() => stopSpeaking()} title="Stop speaking" aria-label="Stop speaking">
+                <Square size={14} strokeWidth={2} /> <span className="hidden sm:inline">Stop</span>
               </Button>
             )}
-            {mounted && speechOutputSupported() && (
-              <Button
-                variant="ghost"
-                size="sm"
-                title={speakOn ? "Voice replies on" : "Read replies aloud"}
-                onClick={toggleSpeak}
-                className={cn(speakOn && "border-fg-3 bg-bg-1 text-fg", speaking && "border-fg")}
-                aria-pressed={speakOn}>
-                {speakOn ? <Volume2 size={16} strokeWidth={1.5} className={cn(speaking && "animate-pulse")} /> : <VolumeX size={16} strokeWidth={1.5} />}
-                <span className="sr-only">{speakOn ? "Voice replies on" : "Read replies aloud"}</span>
-              </Button>
+            {mounted && (earsSupported() || speechOutputSupported()) && (
+              <Popover
+                label="Voice"
+                trigger={
+                  <>
+                    <AudioLines size={16} strokeWidth={1.75} className={cn(speaking && "animate-pulse")} />
+                    <span className="hidden sm:inline">Voice</span>
+                    {(earsOn || speakOn) && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-signal shadow-[0_0_8px_var(--signal)]" />}
+                  </>
+                }
+                triggerClassName="btn-ghost inline-flex h-9 items-center gap-2 rounded-[10px] px-3 text-[13px] font-medium transition-state"
+                panelClassName="w-72"
+              >
+                <div className="flex flex-col gap-0.5">
+                  {speechOutputSupported() && (
+                    <div className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-fg">Read replies aloud</div>
+                        <div className="text-[12px] text-fg-3">JARVIS speaks every answer</div>
+                      </div>
+                      <Toggle checked={speakOn} onChange={() => toggleSpeak()} label="Read replies aloud" />
+                    </div>
+                  )}
+                  {earsSupported() && (
+                    <div className="flex items-center justify-between gap-3 rounded-xl px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-medium text-fg">Listen for “{presenceRef.current.wakeWord}”</div>
+                        <div className="text-[12px] text-fg-3">Hands-free while this page is open</div>
+                      </div>
+                      <Toggle checked={earsOn} onChange={() => toggleEars()} label={`Listen for ${presenceRef.current.wakeWord}`} />
+                    </div>
+                  )}
+                </div>
+              </Popover>
             )}
-            <Button variant="ghost" size="sm" onClick={newConversation} title="New conversation">
-              <Plus size={16} strokeWidth={1.5} className="sm:mr-1" />
-              <span className="hidden sm:inline">New</span>
+            <Button variant="ghost" onClick={newConversation} title="Start a new chat" aria-label="New chat">
+              <Plus size={16} strokeWidth={1.75} />
+              <span className="hidden sm:inline">New chat</span>
             </Button>
           </div>
-        </div>
 
-        {/* Mobile conversation picker */}
-        <>
           {convMenu && (
-            <div
-              className="border border-rule mb-3 p-2 lg:hidden"
-              role="listbox"
-            >
-              {conversations.map((c) => (
-                <ConversationRow
-                  key={c.id}
-                  c={c}
-                  active={c.id === activeId}
-                  onSelect={() => {
-                    setActiveId(c.id);
-                    setConvMenu(false);
-                  }}
-                  onDelete={() => deleteConversation(c.id)}
-                  onRename={(t) => renameConversation(c.id, t)}
-                />
-              ))}
-              {conversations.length === 0 && <div className="px-2 py-1 text-xs text-fg-3">Only the main conversation so far.</div>}
-            </div>
+            <>
+              <div aria-hidden className="fixed inset-0 z-10" onClick={() => setConvMenu(false)} />
+              <div
+                role="listbox"
+                aria-label="Conversations"
+                className="glass-solid enter-pop absolute left-0 top-full z-20 mt-1 flex max-h-[60dvh] w-[min(23rem,calc(100vw-2rem))] flex-col gap-0.5 overflow-y-auto rounded-2xl p-1.5"
+              >
+                {convError && <div className="px-3 py-2 text-[12px] text-danger">{convError}</div>}
+                {conversations.length === 0 && !convError && <div className="px-3 py-2 text-[12px] text-fg-3">Only the main conversation so far.</div>}
+                {conversations.map((c) => (
+                  <ConversationRow
+                    key={c.id}
+                    c={c}
+                    active={c.id === activeId}
+                    onSelect={() => {
+                      setActiveId(c.id);
+                      setConvMenu(false);
+                    }}
+                    onDelete={() => deleteConversation(c.id)}
+                    onRename={(t) => renameConversation(c.id, t)}
+                  />
+                ))}
+              </div>
+            </>
           )}
-        </>
+        </div>
 
         {/* Phone ears: how it behaves (iOS Safari especially) */}
         {earsOn && (earsHelp || earsState === "error") && (
@@ -837,10 +803,10 @@ export default function JarvisPage() {
         )}
 
         {/* Transcript */}
-        <div ref={listRef} onScroll={onListScroll} className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+        <div ref={listRef} onScroll={onListScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden pb-4 pr-1">
           {standaloneApprovals.length > 0 && (
             <div className="space-y-2">
-              <div className="px-1 label text-signal">Needs your decision</div>
+              <div className="px-1 text-[12px] font-medium text-signal">Needs your decision</div>
               {standaloneApprovals.map((a) => (
                 <ApprovalCard
                   key={a.id}
@@ -862,8 +828,8 @@ export default function JarvisPage() {
                 <span className="mono text-fg-2">{awaitingApproval.code}</span>
               </div>
             ) : (
-              <div className="flex items-center gap-2 text-sm text-fg-3">
-                <Spinner /> JARVIS is thinking…
+              <div className="flex items-center gap-2.5 text-[13px] text-fg-3">
+                <Orb phase="thinking" size={14} /> Thinking…
               </div>
             ))}
           <div ref={endRef} />
@@ -873,19 +839,19 @@ export default function JarvisPage() {
           {!busy && (liveTurnRef.current || transcript.turns > 0) && transcript.lastFinalText ? `JARVIS replied: ${transcript.lastFinalText.slice(0, 240)}` : ""}
         </div>
 
-        {/* Composer */}
-        <div className="safe-bottom mt-3">
+        {/* Composer: one glass bar — attach, type, speak, send */}
+        <div className="safe-bottom mt-2">
           {sendError && (
-            <div className="mb-2 flex items-center justify-between gap-2 border border-signal px-3 py-2 text-xs text-fg">
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2 text-[12px] text-fg">
               <span className="min-w-0 flex-1 break-words">{sendError}</span>
-              <button onClick={() => setSendError(null)} aria-label="Dismiss" className="shrink-0">
-                <X size={16} strokeWidth={1.5} />
+              <button onClick={() => setSendError(null)} aria-label="Dismiss" className="shrink-0 text-fg-3 hover:text-fg">
+                <X size={16} strokeWidth={1.75} />
               </button>
             </div>
           )}
           {queued && (
-            <div className="mb-2 flex items-center gap-2 border border-rule-strong px-3 py-2 text-xs text-fg-2">
-              <span className="label shrink-0 text-fg-3">Queued</span>
+            <div className="mb-2 flex items-center gap-2 rounded-xl border border-rule bg-bg-1 px-3.5 py-2 text-[12px] text-fg-2">
+              <span className="shrink-0 font-medium text-fg-3">Queued</span>
               <span className="min-w-0 flex-1 truncate">{queued.text}</span>
               <button
                 onClick={() => {
@@ -896,97 +862,133 @@ export default function JarvisPage() {
                 title="Remove from queue"
                 className="shrink-0 text-fg-3 hover:text-fg"
               >
-                <X size={16} strokeWidth={1.5} />
+                <X size={16} strokeWidth={1.75} />
               </button>
             </div>
           )}
-          {images.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-2">
-              {images.map((im, i) => (
-                <div key={i} className="relative">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={im.preview} alt={`attachment ${i + 1}`} className="h-16 w-16 border border-rule object-cover" />
-                  <button
-                    onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
-                    aria-label="Remove image"
-                    className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center bg-bg-1 text-fg"
-                  >
-                    <X size={16} strokeWidth={1.5} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="flex items-end gap-2">
-            {mounted && speechInputSupported() && (
-              <Button variant={listening ? "danger" : "ghost"} size="md" title="Voice input" onClick={toggleMic} className="shrink-0" aria-label="Voice input">
-                <Mic size={16} strokeWidth={1.5} className={listening ? "animate-pulse" : ""} />
-              </Button>
+          <div className="glass rounded-[26px] p-2 transition-state focus-within:border-rule-strong">
+            {images.length > 0 && (
+              <div className="flex flex-wrap gap-2 px-1.5 pb-2 pt-1.5">
+                {images.map((im, i) => (
+                  <div key={i} className="relative">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={im.preview} alt={`attachment ${i + 1}`} className="h-16 w-16 rounded-xl border border-rule object-cover" />
+                    <button
+                      onClick={() => setImages((prev) => prev.filter((_, j) => j !== i))}
+                      aria-label="Remove image"
+                      className="glass-solid absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full text-fg"
+                    >
+                      <X size={12} strokeWidth={2} />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
-            <label className="shrink-0 cursor-pointer focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-signal" title="Attach image">
-              <span className="inline-flex border border-rule bg-bg-1 px-3.5 py-2 text-sm text-fg hover:bg-bg-1">
-                <ImagePlus size={16} strokeWidth={1.5} />
-              </span>
+            <div className="flex items-end gap-1">
+              <Popover
+                label="Attach a photo"
+                side="top"
+                align="start"
+                trigger={<Plus size={18} strokeWidth={1.75} />}
+                triggerClassName="grid h-10 w-10 shrink-0 place-items-center rounded-full text-fg-2 transition-state hover:bg-bg-2 hover:text-fg"
+              >
+                {(close) => (
+                  <>
+                    <label className="flex h-10 cursor-pointer items-center gap-3 rounded-xl px-3 text-[13px] text-fg transition-state hover:bg-bg-2 focus-within:bg-bg-2">
+                      <ImagePlus size={16} strokeWidth={1.75} className="text-fg-3" />
+                      Choose a photo
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif,image/webp"
+                        aria-label="Choose a photo"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) addImageFile(f);
+                          e.target.value = "";
+                          close();
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        void openCamera();
+                      }}
+                      className="flex h-10 w-full items-center gap-3 rounded-xl px-3 text-left text-[13px] text-fg transition-state hover:bg-bg-2"
+                    >
+                      <Camera size={16} strokeWidth={1.75} className="text-fg-3" />
+                      Take a photo
+                    </button>
+                  </>
+                )}
+              </Popover>
               <input
+                ref={camInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/gif,image/webp"
-                aria-label="Attach image"
-                className="sr-only"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) addImageFile(f);
+                  if (f) void attachPhoto(f);
                   e.target.value = "";
                 }}
               />
-            </label>
-            <button type="button" onClick={openCamera} title="Take a photo" aria-label="Take a photo" className="inline-flex shrink-0 border border-rule bg-bg-1 px-3.5 py-2 text-sm text-fg hover:bg-bg-1">
-              <Camera size={16} strokeWidth={1.5} />
-            </button>
-            <input
-              ref={camInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void attachPhoto(f);
-                e.target.value = "";
-              }}
-            />
-            <textarea
-              ref={taRef}
-              value={input}
-              rows={1}
-              onChange={(e) => {
-                setInput(e.target.value);
-                const el = e.target;
-                el.style.height = "";
-                el.style.height = Math.min(160, el.scrollHeight) + "px";
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-              onPaste={onPaste}
-              placeholder={listening ? "Listening…" : busy ? (queued ? "JARVIS is working… one message queued" : "JARVIS is working… Enter queues your next message") : earsOn ? `Message JARVIS… or say “${presenceRef.current.wakeWord}”` : "Message JARVIS…"}
-              aria-label="Message JARVIS"
-              className="max-h-40 min-h-[40px] w-full flex-1 resize-none border border-rule bg-bg px-3 py-2 rounded-[2px] text-sm text-fg placeholder:text-fg-3 transition-state hover:border-rule-strong focus-visible:border-signal"
-            />
-            {busy ? (
-              <Button variant="danger" onClick={cancel} title="Cancel this turn" className="shrink-0" aria-label="Cancel this turn">
-                <Square size={16} strokeWidth={1.5} />
-              </Button>
-            ) : (
-              <Button onClick={() => send()} disabled={!input.trim() && images.length === 0} title="Send (Enter)" aria-label="Send" className="shrink-0">
-                <Send size={16} strokeWidth={1.5} />
-              </Button>
-            )}
-          </div>
-          <div className="mt-1.5 hidden text-[11px] text-fg-3 sm:block">
-            Enter to send · Shift+Enter for a new line · paste an image or take a photo to attach
+              <textarea
+                ref={taRef}
+                value={input}
+                rows={1}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  const el = e.target;
+                  el.style.height = "";
+                  el.style.height = Math.min(160, el.scrollHeight) + "px";
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }}
+                onPaste={onPaste}
+                placeholder={listening ? "Listening…" : busy ? (queued ? "Working… one message queued" : "Working… press Enter to queue your next message") : "Message JARVIS"}
+                aria-label="Message JARVIS"
+                className="no-ring max-h-40 min-h-10 w-full flex-1 resize-none bg-transparent px-1.5 py-2.5 text-[15px] leading-snug text-fg placeholder:text-fg-3"
+              />
+              {mounted && speechInputSupported() && (
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  title={listening ? "Stop dictating" : "Dictate"}
+                  aria-label={listening ? "Stop dictating" : "Dictate"}
+                  aria-pressed={listening}
+                  className={cn(
+                    "grid h-10 w-10 shrink-0 place-items-center rounded-full transition-state",
+                    listening ? "bg-danger/15 text-danger" : "text-fg-2 hover:bg-bg-2 hover:text-fg",
+                  )}
+                >
+                  <Mic size={18} strokeWidth={1.75} className={listening ? "animate-pulse" : ""} />
+                </button>
+              )}
+              {busy ? (
+                <button type="button" onClick={cancel} title="Stop" aria-label="Stop this reply" className="btn-danger grid h-10 w-10 shrink-0 place-items-center rounded-full transition-state">
+                  <Square size={14} strokeWidth={2} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => send()}
+                  disabled={!input.trim() && images.length === 0}
+                  title="Send"
+                  aria-label="Send"
+                  className="btn-primary grid h-10 w-10 shrink-0 place-items-center rounded-full transition-state disabled:cursor-not-allowed disabled:opacity-35 disabled:saturate-50"
+                >
+                  <ArrowUp size={18} strokeWidth={2.25} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -1019,12 +1021,12 @@ function ConversationRow({
       role="option"
       aria-selected={active}
       className={cn(
-        "group flex items-center gap-2 px-2.5 py-2 text-sm transition-state",
-        active ? "bg-bg-1 text-fg" : "text-fg-2 hover:bg-bg-1 hover:text-fg",
+        "group flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-state",
+        active ? "bg-bg-2 text-fg" : "text-fg-2 hover:bg-bg-1 hover:text-fg",
       )}
     >
       <button onClick={onSelect} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <MessageSquare size={16} strokeWidth={1.5} className={cn("shrink-0", active ? "text-fg" : "text-fg-3")} />
+        <MessageSquare size={16} strokeWidth={1.75} className={cn("shrink-0", active ? "text-signal" : "text-fg-3")} />
         {editing ? (
           <Input
             autoFocus
@@ -1048,8 +1050,7 @@ function ConversationRow({
           <span className="min-w-0 flex-1">
             <span className="block truncate">{label}</span>
             <span className="block truncate text-[11px] text-fg-3">
-              {isMain ? "shared across channels" : c.lastMessageAt ? timeAgo(c.lastMessageAt) : c.channelOrigin ?? ""}
-              {c.messageCount ? ` · ${c.messageCount}` : ""}
+              {isMain ? "Shared with your phone and other channels" : c.lastMessageAt ? timeAgo(c.lastMessageAt) : "New"}
             </span>
           </span>
         )}
@@ -1061,13 +1062,14 @@ function ConversationRow({
             setEditing(true);
           }}
           title="Rename"
-          className="hidden text-fg-3 hover:text-fg group-focus-within:block group-hover:block"
+          aria-label="Rename"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-fg-3 opacity-0 transition-state hover:bg-bg-2 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
         >
           <Pencil size={16} strokeWidth={1.5} />
         </button>
       )}
       {onDelete && !isPulse && (
-        <button onClick={onDelete} title={isMain ? "Clear history" : "Delete"} className="hidden text-fg-3 hover:text-fg group-focus-within:block group-hover:block" aria-label={isMain ? "Clear history" : "Delete"}>
+        <button onClick={onDelete} title={isMain ? "Clear history" : "Delete"} className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-fg-3 opacity-0 transition-state hover:bg-danger/15 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100" aria-label={isMain ? "Clear history" : "Delete"}>
           <Trash2 size={16} strokeWidth={1.5} />
         </button>
       )}
@@ -1083,18 +1085,16 @@ function EmptyState({ onPick }: { onPick: (s: string) => void }) {
     "What do you remember about me?",
   ];
   return (
-    <div className="mt-8 text-center text-sm text-fg-3">
-      <div className="mx-auto mb-4 grid h-14 w-14 place-items-center text-fg">
-        <Sparkles size={16} strokeWidth={1.5} />
-      </div>
-      <p className="text-fg-2">At your service, sir.</p>
-      <p className="mt-1 text-xs">Ask anything, or describe a routine and I&apos;ll propose a Protocol.</p>
-      <div className="mx-auto mt-4 flex max-w-md flex-col items-stretch gap-2">
+    <div className="flex min-h-full flex-col items-center justify-center px-2 py-8 text-center">
+      <Orb phase="idle" size={64} />
+      <p className="mt-6 text-[22px] font-semibold tracking-tight text-fg">At your service, sir.</p>
+      <p className="mt-1.5 text-[13px] text-fg-3">Ask for anything, or describe a routine and I&apos;ll set it up.</p>
+      <div className="mt-7 grid w-full max-w-xl grid-cols-1 gap-2 sm:grid-cols-2">
         {suggestions.map((s) => (
           <button
             key={s}
             onClick={() => onPick(s)}
-            className="border border-rule px-3 py-2 text-left text-xs text-fg-2 transition-state hover:border-rule-strong hover:bg-bg-1"
+            className="glass rounded-2xl px-4 py-3 text-left text-[13px] leading-snug text-fg-2 transition-state hover:border-rule-strong hover:text-fg"
           >
             {s}
           </button>
@@ -1111,7 +1111,8 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
         <div className="flex justify-end">
           <div
             className={cn(
-              "max-w-[85%] whitespace-pre-wrap bg-bg-1 px-4 py-2.5 text-sm text-fg",
+              "max-w-[85%] whitespace-pre-wrap rounded-[20px] rounded-br-md border border-rule px-4 py-2.5 text-[15px] leading-relaxed text-fg [overflow-wrap:anywhere]",
+              "bg-[linear-gradient(180deg,rgb(255_255_255/0.12),rgb(255_255_255/0.06))] shadow-[inset_0_1px_0_rgb(255_255_255/0.1)]",
               item.pending && "opacity-70",
             )}
           >
@@ -1127,8 +1128,8 @@ function TranscriptRow({ item }: { item: TranscriptItem }) {
       return <DebriefCard protocolId={item.protocolId} />;
     case "error":
       return (
-        <div className="flex items-start gap-2 border border-signal px-3 py-2 text-xs text-fg">
-          <AlertTriangle size={16} strokeWidth={1.5} className="mt-0.5 shrink-0" /> {item.message}
+        <div className="flex items-start gap-2.5 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-[13px] text-fg">
+          <AlertTriangle size={16} strokeWidth={1.75} className="mt-0.5 shrink-0 text-danger" /> {item.message}
         </div>
       );
     default:
@@ -1140,25 +1141,27 @@ function AssistantBubble({ item }: { item: Extract<TranscriptItem, { kind: "assi
   const showStatus = item.status && item.status !== "succeeded";
   return (
     <div className="flex justify-start">
-      <div className="w-full max-w-[95%]">
+      <div className="w-full">
         {item.tools.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
+          <div className="mb-2.5 flex flex-wrap gap-1.5">
             {item.tools.map((t) => (
               <ToolChipView key={t.toolUseId} chip={t} />
             ))}
           </div>
         )}
         {item.thinking && !item.text && item.streaming && (
-          <div className="mb-1.5 text-xs italic text-fg-3">thinking…</div>
+          <div className="mb-1.5 flex items-center gap-2.5 text-[13px] text-fg-3">
+            <Orb phase="thinking" size={14} /> Thinking…
+          </div>
         )}
         {(item.text || item.streaming) && (
-          <div className="bg-bg-1 px-4 py-2.5 text-sm text-fg">
+          <div className="text-[15px] leading-relaxed text-fg [overflow-wrap:anywhere]">
             {item.text ? <Markdown text={item.text} /> : null}
-            {item.streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-fg-2 align-middle motion-reduce:animate-none" />}
+            {item.streaming && <span className="ml-0.5 inline-block h-4 w-[3px] animate-pulse rounded-full bg-signal align-middle motion-reduce:animate-none" />}
           </div>
         )}
         {(showStatus || item.error || item.usage) && (
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-fg-3">
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-fg-3">
             {showStatus && (
               <Pill tone={item.status === "failed" ? "red" : item.status === "refused" ? "amber" : "zinc"}>{item.status}</Pill>
             )}
@@ -1181,20 +1184,19 @@ function ToolChipView({ chip }: { chip: ToolChip }) {
   const [open, setOpen] = useState(false);
   const tone =
     chip.status === "running"
-      ? "border-rule-strong text-signal"
+      ? "border-signal/35 bg-signal/10 text-signal"
       : chip.status === "error"
-        ? "border-signal text-fg"
-        : "border-rule text-fg-2";
+        ? "border-danger/35 bg-danger/10 text-danger"
+        : "border-rule bg-bg-1 text-fg-2";
   return (
     <div className="max-w-full">
       <button
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className={cn("mono inline-flex h-6 max-w-full items-center gap-1.5 border px-2 text-[11px] transition-state hover:bg-bg-1", tone)}
+        className={cn("mono inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-state hover:border-rule-strong", tone)}
         title={chip.summary ?? chip.name}
       >
-        {chip.status === "running" ? <Spinner className="h-3 w-3" /> : chip.status === "ok" ? <Check size={16} strokeWidth={1.5} /> : <AlertTriangle size={16} strokeWidth={1.5} />}
-        <Wrench size={16} strokeWidth={1.5} className="shrink-0 opacity-70" />
+        {chip.status === "running" ? <Spinner className="h-3 w-3" /> : chip.status === "ok" ? <Check size={13} strokeWidth={2.25} className="text-ok" /> : <AlertTriangle size={13} strokeWidth={2} />}
         <span className="mono truncate">{chip.name}</span>
         {chip.durationMs != null && <span className="opacity-60">{fmtMs(chip.durationMs)}</span>}
       </button>
@@ -1203,7 +1205,7 @@ function ToolChipView({ chip }: { chip: ToolChip }) {
           <div
             className="overflow-hidden"
           >
-            <div className="mt-1.5 space-y-1.5 border border-rule bg-bg p-2.5 text-xs">
+            <div className="well mt-1.5 space-y-1.5 rounded-xl p-3 text-xs">
               {chip.summary && <div className={cn("whitespace-pre-wrap break-words", chip.status === "error" ? "text-fg" : "text-fg")}>{chip.summary}</div>}
               {chip.input !== undefined && (
                 <Expandable summary="input">

@@ -39,7 +39,7 @@ export function Drawer({
   if (!open) return null;
   return (
     <>
-      <div aria-hidden className="enter-fade fixed inset-0 z-40 bg-black/70" onClick={onClose} />
+      <div aria-hidden className="enter-fade fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
       <aside
         ref={panel}
         role="dialog"
@@ -47,13 +47,13 @@ export function Drawer({
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cn(
-          "enter-fade fixed z-50 flex min-w-0 flex-col bg-bg",
-          "inset-x-0 bottom-0 max-h-[92dvh] border-t border-rule-strong",
-          "md:inset-y-0 md:left-auto md:right-0 md:max-h-none md:w-full md:border-l md:border-t-0",
+          "glass-solid enter-pop fixed z-50 flex min-w-0 flex-col overflow-hidden",
+          "inset-x-0 bottom-0 max-h-[92dvh] rounded-t-3xl",
+          "md:inset-y-3 md:left-auto md:right-3 md:max-h-none md:w-full md:rounded-3xl",
           wide ? "md:max-w-[720px]" : "md:max-w-[520px]",
         )}
       >
-        <header className="safe-top flex items-start justify-between gap-3 border-b border-rule px-4 py-3">
+        <header className="flex items-start justify-between gap-3 border-b border-rule px-5 py-4">
           <div className="min-w-0">
             <h2 id={titleId} className="truncate text-[15px] font-semibold text-fg">
               {title}
@@ -64,13 +64,13 @@ export function Drawer({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="grid h-8 w-8 shrink-0 place-items-center text-fg-2 transition-state hover:bg-bg-1 hover:text-fg"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-fg-2 transition-state hover:bg-bg-2 hover:text-fg"
           >
             <X size={16} strokeWidth={1.5} />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
-        {footer && <footer className="safe-bottom border-t border-rule px-4 py-3">{footer}</footer>}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {footer && <footer className="safe-bottom border-t border-rule px-5 py-3">{footer}</footer>}
       </aside>
     </>
   );

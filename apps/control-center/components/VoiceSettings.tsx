@@ -177,7 +177,7 @@ export function VoiceSettingsCard({ s, put, onError }: VoiceCardProps) {
           <div>
             <Label>Kokoro voice</Label>
             {voicesErr && !voices ? (
-              <p className="text-xs text-fg"><span className="text-signal">[FAILED]</span> Voice list unavailable: {voicesErr}</p>
+              <p className="text-xs text-fg"><span className="text-danger">Failed:</span> Voice list unavailable: {voicesErr}</p>
             ) : (
               <Select value={kokoroVoice} onChange={(e) => setKokoroVoice(e.target.value)} aria-label="Kokoro voice" disabled={!voices}>
                 {!voices && <option value={kokoroVoice}>Loading voices…</option>}

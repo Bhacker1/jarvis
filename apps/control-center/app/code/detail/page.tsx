@@ -247,7 +247,7 @@ function EventRow({ ev }: { ev: JobEvent }) {
     case "error":
       return (
         <div role="alert" className="my-1 flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-          <span className="label shrink-0 text-signal">[FAILED]</span>
+          <span className="label shrink-0 text-danger">Failed</span>
           <span className="mono min-w-0 whitespace-pre-wrap break-words text-[11px]">{p.message || p.stderr || "error"}</span>
         </div>
       );

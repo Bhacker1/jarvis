@@ -48,11 +48,11 @@ export function Row({
         dense ? "min-h-8" : "min-h-10",
         onClick && "cursor-pointer hover:bg-bg-1",
         selected && "bg-bg-1",
-        fail && "outline outline-1 -outline-offset-1 outline-signal",
+        fail && "outline outline-1 -outline-offset-1 outline-danger/60",
         className,
       )}
     >
-      {selected && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-signal" />}
+      {selected && <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-signal" />}
       {children}
     </El>
   );

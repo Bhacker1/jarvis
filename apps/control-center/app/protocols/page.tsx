@@ -59,8 +59,8 @@ export default function ProtocolsPage() {
   return (
     <div className="mx-auto max-w-5xl min-w-0">
       <PageTitle
-        title="Protocols"
-        subtitle="Crafted solutions JARVIS proposed or you wrote — reviewed, scheduled, and run."
+        title="Automations"
+        subtitle="Protocols JARVIS proposed or you wrote: reviewed, scheduled, and run."
         action={
           <div className="flex items-center gap-2">
             {flashNode}
@@ -515,7 +515,7 @@ function ProtocolDrawer({ id, onClose, onChanged }: { id: string | null; onClose
                 />
                 {defErr ? (
                   <div role="alert" className="mono mt-1 text-[11px] text-fg">
-                    <span className="text-signal">[FAILED]</span> {defErr}
+                    <span className="text-danger">Failed:</span> {defErr}
                   </div>
                 ) : (
                   <div className="mt-1 text-[11px] text-fg-3">
@@ -637,7 +637,7 @@ function RunRow({ r, open, onToggle, onCancel, onRollback }: { r: ProtocolRun; o
         <div className="enter-fade flex min-w-0 flex-col gap-3 border-t border-rule px-3 py-3">
           {r.error && (
             <div role="alert" className="flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-              <span className="label shrink-0 text-signal">[FAILED]</span>
+              <span className="label shrink-0 text-danger">Failed</span>
               <span className="mono min-w-0 whitespace-pre-wrap break-words text-[11px]">{r.error}</span>
             </div>
           )}
@@ -664,7 +664,7 @@ function RunRow({ r, open, onToggle, onCancel, onRollback }: { r: ProtocolRun; o
               </div>
               {rbErr && (
                 <div role="alert" className="mono mt-1 text-[11px] text-fg">
-                  <span className="text-signal">[FAILED]</span> {rbErr}
+                  <span className="text-danger">Failed:</span> {rbErr}
                 </div>
               )}
               <ol className="mono mt-1 space-y-0.5 text-[11px] text-fg-2">
@@ -673,7 +673,7 @@ function RunRow({ r, open, onToggle, onCancel, onRollback }: { r: ProtocolRun; o
                     key={i}
                     className={cn("min-w-0 break-all", u.done && (u.ok ? "text-fg" : "outline outline-1 -outline-offset-1 outline-signal px-1 text-fg"))}
                   >
-                    {u.done ? (u.ok ? "[OK]" : "[FAILED]") : "[ ]"} {u.tool} <span className="text-fg-3">[{u.step}]</span>
+                    {u.done ? (u.ok ? "✓" : "✕") : "·"} {u.tool} <span className="text-fg-3">[{u.step}]</span>
                     {u.summary ? <span className="text-fg-3"> — {u.summary}</span> : null}
                   </li>
                 ))}
@@ -851,7 +851,7 @@ export function TriggerEditor({ value, onChange }: { value: ProtocolTrigger; onC
               className="mono"
             />
             <div className={cn("mono mt-1 text-[11px]", cronParts === 5 ? "text-fg-3" : "text-fg")}>
-              {cronParts !== 5 && <span className="text-signal">[FAILED] </span>}
+              {cronParts !== 5 && <span className="text-danger">Failed: </span>}
               {cronParts === 5 ? cronDesc || "5-field cron in your timezone" : "Needs 5 fields: minute hour day-of-month month day-of-week"}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1">
@@ -945,7 +945,7 @@ function EventFilterInput({ id, value, onChange }: { id?: string; value?: Record
       />
       {bad && (
         <div role="alert" className="mono mt-1 text-[11px] text-fg">
-          <span className="text-signal">[FAILED]</span> Must be a JSON object.
+          <span className="text-danger">Failed:</span> Must be a JSON object.
         </div>
       )}
     </div>
@@ -1016,7 +1016,7 @@ function CreateProtocolDrawer({ open, onClose, onCreated }: { open: boolean; onC
         <div className="flex items-center justify-between gap-2">
           {err ? (
             <span role="alert" className="mono min-w-0 truncate text-[11px] text-fg" title={err}>
-              <span className="text-signal">[FAILED]</span> {err}
+              <span className="text-danger">Failed:</span> {err}
             </span>
           ) : (
             <span />
@@ -1078,7 +1078,7 @@ function CreateProtocolDrawer({ open, onClose, onCreated }: { open: boolean; onC
           />
           {defErr && (
             <div role="alert" className="mono mt-1 text-[11px] text-fg">
-              <span className="text-signal">[FAILED]</span> {defErr}
+              <span className="text-danger">Failed:</span> {defErr}
             </div>
           )}
         </div>

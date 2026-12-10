@@ -162,7 +162,7 @@ export default function CodePage() {
             </div>
             {err && (
               <div role="alert" className="flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-                <span className="label shrink-0 text-signal">[FAILED]</span>
+                <span className="label shrink-0 text-danger">Failed</span>
                 <span className="min-w-0 break-words">{err}</span>
               </div>
             )}

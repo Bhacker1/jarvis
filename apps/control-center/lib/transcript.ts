@@ -98,6 +98,9 @@ function updateAssistant(
 }
 
 /** Fold one event. `at` is the envelope timestamp; `seq` the envelope seq. */
+/** A text with all whitespace removed, for comparing what was streamed with the final text. */
+const squash = (t: string) => t.replace(/\s+/g, "");
+
 export function reduceTurnEvent(
   st: TranscriptState,
   ev: AgentTurnEvent,
@@ -249,10 +252,13 @@ export function reduceTurnEvent(
       if (idx !== -1 && st.busy) {
         // The final message can be only the last round of a multi-step turn. When what
         // was streamed already ends with it, keep the streamed text: replacing it made
-        // everything said before the last tool call vanish as the turn ended.
+        // everything said before the last tool call vanish as the turn ended. Whitespace is
+        // ignored in the comparison: turns recorded before text blocks were separated carry
+        // a final text with its sentences run together ("…the answer.Correct, sir."), and
+        // the streamed text, which has the paragraph breaks, is the one worth keeping.
         const s2 = updateAssistant(st, idx, (a) => ({
           ...a,
-          text: !ev.text ? a.text : a.text.trimEnd().endsWith(ev.text.trim()) ? a.text : ev.text,
+          text: !ev.text ? a.text : squash(a.text).endsWith(squash(ev.text)) ? a.text : ev.text,
           streaming: false,
           at: ev.createdAt ?? a.at,
         }));
@@ -358,6 +364,26 @@ export function settleTranscript(st: TranscriptState): TranscriptState {
     return it;
   });
   return { ...st, items, inFlightId: null, busy: false };
+}
+
+/**
+ * Replies recorded before text blocks were kept apart sit in the event log with their
+ * sentences run together ("…the answer.Correct, sir."). The message store repairs them
+ * when read, so a reply here that differs from a stored one only in whitespace is shown
+ * with the stored text.
+ */
+export function repairSpacing(st: TranscriptState, stored: readonly string[]): TranscriptState {
+  if (!stored.length) return st;
+  const bySquash = new Map(stored.map((t) => [squash(t), t]));
+  let changed = false;
+  const items = st.items.map((it) => {
+    if (it.kind !== "assistant" || it.streaming || !it.text) return it;
+    const fixed = bySquash.get(squash(it.text));
+    if (!fixed || fixed === it.text) return it;
+    changed = true;
+    return { ...it, text: fixed };
+  });
+  return changed ? { ...st, items } : st;
 }
 
 /** Pending approvals currently visible in the transcript. */

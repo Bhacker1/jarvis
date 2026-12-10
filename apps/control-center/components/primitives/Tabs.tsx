@@ -4,7 +4,7 @@ import { cn } from "./cn";
 
 export type TabOption<T extends string> = { value: T; label: ReactNode; count?: number; disabled?: boolean };
 
-/** Underlined mono tabs (role=tablist) or a segmented control (role=radiogroup).
+/** Pill tabs (role=tablist) or a segmented control with a raised thumb (role=radiogroup).
  *  Arrow keys / Home / End move the selection; only the active item is tabbable. */
 export function Tabs<T extends string>({
   value,
@@ -63,7 +63,7 @@ export function Tabs<T extends string>({
         role={radio ? "radiogroup" : "tablist"}
         aria-label={ariaLabel}
         onKeyDown={onKey}
-        className={cn("flex min-w-0 shrink-0", radio ? "border border-rule-strong" : "w-full border-b border-rule")}>
+        className={cn("flex min-w-0 shrink-0", radio ? "well gap-0.5 rounded-[11px] p-[3px]" : "w-full gap-1")}>
       {options.map((o, i) => {
         const active = i === cur;
         return (
@@ -82,16 +82,19 @@ export function Tabs<T extends string>({
             disabled={o.disabled}
             onClick={() => onChange(o.value)}
             className={cn(
-              "label relative shrink-0 whitespace-nowrap transition-state disabled:opacity-40",
-              size === "sm" ? "h-6 px-2" : "h-8 px-3",
+              "label relative shrink-0 whitespace-nowrap rounded-lg transition-state first-letter:uppercase disabled:opacity-40",
+              size === "sm" ? "h-7 px-2.5" : "h-8 px-3",
               radio
-                ? cn("border-r border-rule-strong last:border-r-0", active ? "bg-fg text-bg" : "text-fg-2 hover:bg-bg-1 hover:text-fg")
-                : cn("-mb-px", active ? "text-fg" : "text-fg-3 hover:text-fg"),
+                ? active
+                  ? "bg-[rgb(255_255_255/0.14)] text-fg shadow-[inset_0_1px_0_rgb(255_255_255/0.14),0_1px_2px_rgb(0_0_0/0.5)]"
+                  : "text-fg-2 hover:text-fg"
+                : active
+                  ? "bg-bg-2 text-fg shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]"
+                  : "text-fg-3 hover:bg-bg-1 hover:text-fg",
             )}
           >
             {o.label}
             {o.count != null && <span className="ml-1.5 num text-fg-3">{o.count}</span>}
-            {!radio && active && <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-fg" />}
           </button>
         );
       })}

@@ -9,6 +9,8 @@ export { Tabs, TabPanel, type TabOption } from "./Tabs";
 export { Toggle } from "./Toggle";
 export { Drawer } from "./Drawer";
 export { Kbd } from "./Kbd";
+export { Orb, type OrbPhase } from "./Orb";
+export { Popover } from "./Popover";
 export { StateLabel, stateLabelInfo } from "./StateLabel";
 export { JsonView, toJsonText } from "./JsonView";
 export { Skeleton, LoadingRows, Spinner } from "./Skeleton";

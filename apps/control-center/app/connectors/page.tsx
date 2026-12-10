@@ -541,7 +541,7 @@ function ConnectorDrawer({ c, onClose, onUpdated, flash }: { c: ConnectorInfoFul
                 stateOf(cur) === "error" ? "border border-signal text-fg" : cn("border-l-2 bg-bg-1", stateOf(cur) === "ready" ? "border-rule-strong text-fg-2" : "border-fg text-fg"),
               )}
             >
-              {stateOf(cur) === "error" && <span className="label mr-2 text-signal">[FAILED]</span>}
+              {stateOf(cur) === "error" && <span className="label mr-2 text-danger">Failed</span>}
               {detailOf(cur)}
               {cur.missing && cur.missing.length > 0 && (
                 <div className="mt-1 text-fg-2">

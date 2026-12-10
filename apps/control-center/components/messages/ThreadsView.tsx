@@ -310,7 +310,7 @@ function MessageRow({ it, now, isGroup, onChanged, onOpenQueue }: { it: Timeline
       {out && it.status === "unconfirmed" && <p className="mono mt-1 break-words text-[11px] text-fg">{UNCONFIRMED_HINT}</p>}
       {err && (
         <p role="alert" className="mono mt-1 break-words text-[11px] text-fg">
-          <span className="text-signal">[FAILED] </span>
+          <span className="text-danger">Failed: </span>
           {err}
         </p>
       )}

@@ -86,7 +86,7 @@ export function ApprovalCard({
           )}
           {err && (
             <div role="alert" className="mono mt-2 text-[11px] text-fg">
-              <span className="text-signal">[FAILED]</span> {err}
+              <span className="text-danger">Failed:</span> {err}
             </div>
           )}
         </div>

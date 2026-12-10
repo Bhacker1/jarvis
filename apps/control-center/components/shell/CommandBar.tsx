@@ -79,10 +79,10 @@ function buildItems(q: string, pending: Approval[], extra: Item[] = []): Item[] 
   }
   items.push(...extra);
   for (const p of ALL_PAGES) {
-    const label = `Go to ${p.label}`;
-    if (query && !`${label} ${p.href}`.toLowerCase().includes(query)) continue;
+    // The row already carries a "Go to" tag, so the label is just the page's name.
+    if (query && !`go to ${p.label} ${p.href}`.toLowerCase().includes(query)) continue;
     if (items.some((i) => i.kind === "nav" && i.href === p.href)) continue;
-    items.push({ kind: "nav", id: `nav-${p.href}`, href: p.href, label, hint: p.href });
+    items.push({ kind: "nav", id: `nav-${p.href}`, href: p.href, label: p.label, hint: "" });
   }
   return items;
 }
@@ -156,7 +156,7 @@ export function CommandBar({
         input.current?.focus();
         return;
       }
-      router.push(`/?text=${encodeURIComponent(it.handle)}`);
+      router.push(`/inbox/?text=${encodeURIComponent(it.handle)}`);
       onClose();
       return;
     }
@@ -217,16 +217,16 @@ export function CommandBar({
 
   return (
     <>
-      <div aria-hidden className="enter-fade fixed inset-0 z-[60] bg-black/70" onClick={onClose} />
+      <div aria-hidden className="enter-fade fixed inset-0 z-[60] bg-black/55 backdrop-blur-[3px]" onClick={onClose} />
       <div
         ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label="Command bar"
-        className="enter-fade fixed inset-x-0 top-0 z-[70] mx-auto flex max-h-[80dvh] w-full max-w-[640px] flex-col border-b border-rule-strong bg-bg md:top-[12dvh] md:border"
+        className="glass-solid enter-pop fixed inset-x-2 top-2 z-[70] mx-auto flex max-h-[80dvh] max-w-[640px] flex-col overflow-hidden rounded-3xl md:inset-x-0 md:top-[12dvh] md:w-full"
       >
-        <div className="safe-top flex h-12 shrink-0 items-center gap-3 border-b border-rule px-3">
-          <Search size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-fg-3" />
+        <div className="flex h-14 shrink-0 items-center gap-3 border-b border-rule px-4">
+          <Search size={18} strokeWidth={1.75} aria-hidden className="shrink-0 text-fg-3" />
           <input
             ref={input}
             role="combobox"
@@ -241,10 +241,10 @@ export function CommandBar({
               setActive(0);
             }}
             onKeyDown={onKey}
-            placeholder="Go to a page, or: approve 7K2F / deny 7K2F"
+            placeholder="Go to a page, or approve a request by its code"
             spellCheck={false}
             autoComplete="off"
-            className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-fg placeholder:text-fg-3 focus-visible:outline-none"
+            className="no-ring h-full min-w-0 flex-1 bg-transparent text-[15px] text-fg placeholder:text-fg-3"
           />
           <button type="button" onClick={onClose} aria-label="Close command bar" className="shrink-0">
             <Kbd>Esc</Kbd>
@@ -255,16 +255,15 @@ export function CommandBar({
           <div
             role="status"
             className={cn(
-              "mono shrink-0 border-b px-3 py-2 text-[11px]",
-              result.ok ? "border-rule text-fg-2" : "border-signal text-fg outline outline-1 -outline-offset-1 outline-signal",
+              "shrink-0 border-b px-4 py-2 text-[12px]",
+              result.ok ? "border-rule text-fg-2" : "border-danger/35 bg-danger/10 text-fg",
             )}
           >
-            {result.ok ? null : <span className="text-signal">[FAILED] </span>}
             {result.text}
           </div>
         )}
 
-        <ul id={listId} role="listbox" aria-label="Commands" className="min-h-0 flex-1 overflow-y-auto">
+        <ul id={listId} role="listbox" aria-label="Commands" className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {items.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-fg-3">No matches.</li>}
           {items.map((it, i) => {
             const sel = i === idx;
@@ -277,22 +276,21 @@ export function CommandBar({
                 onMouseMove={() => setActive(i)}
                 onClick={() => run(it)}
                 className={cn(
-                  "relative flex h-10 min-w-0 cursor-pointer items-center gap-3 border-b border-rule px-3",
-                  sel && "bg-bg-1",
+                  "relative flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-xl px-3",
+                  sel && "bg-bg-2 shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]",
                 )}
               >
-                {sel && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-signal" />}
-                <Tag tone={it.kind === "approval" || (it.kind === "kill" && !it.enable) ? "signal" : "muted"} className="w-[88px] shrink-0">
-                  {it.kind === "approval" ? (it.decision === "approve" ? "APPROVE" : "DENY") : it.kind === "text" ? "TEXT" : it.kind === "kill" ? (it.enable ? (armRelease ? "CONFIRM" : "RELEASE") : "KILL") : "GO"}
+                <Tag tone={it.kind === "approval" || (it.kind === "kill" && !it.enable) ? "signal" : "muted"} className="w-[76px] shrink-0 justify-center">
+                  {it.kind === "approval" ? (it.decision === "approve" ? "Approve" : "Deny") : it.kind === "text" ? "Text" : it.kind === "kill" ? (it.enable ? (armRelease ? "Confirm" : "Release") : "Stop") : "Go to"}
                 </Tag>
-                <span className="shrink-0 text-[13px] text-fg">{it.label}</span>
-                <span className="mono min-w-0 flex-1 truncate text-[11px] text-fg-3">{it.hint}</span>
+                <span className="shrink-0 text-[13px] font-medium text-fg">{it.label}</span>
+                <span className="min-w-0 flex-1 truncate text-[12px] text-fg-3">{it.hint}</span>
                 {sel && <CornerDownLeft size={16} strokeWidth={1.5} aria-hidden className="shrink-0 text-fg-3" />}
               </li>
             );
           })}
         </ul>
-        <div className="label flex h-8 shrink-0 items-center gap-3 border-t border-rule px-3 text-fg-3">
+        <div className="flex h-10 shrink-0 items-center gap-4 border-t border-rule px-4 text-[12px] text-fg-3">
           <span>
             <Kbd>↑</Kbd> <Kbd>↓</Kbd> move
           </span>

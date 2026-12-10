@@ -360,7 +360,7 @@ function PulseSettingsDrawer({ open, onClose, onSaved }: { open: boolean; onClos
       subtitle="How often JARVIS checks in, and when it must stay silent."
       footer={
         <div className="flex items-center justify-between gap-2">
-          {err ? <span className="mono truncate text-[11px] text-fg"><span className="text-signal">[FAILED]</span> {err}</span> : <span />}
+          {err ? <span className="mono truncate text-[11px] text-fg"><span className="text-danger">Failed:</span> {err}</span> : <span />}
           <div className="flex gap-2">
             <Button variant="ghost" onClick={onClose}>
               Cancel
@@ -466,7 +466,7 @@ function InjectEventDrawer({ open, onClose, onInjected }: { open: boolean; onClo
       subtitle="Push a synthetic event onto the bus to see how JARVIS reacts."
       footer={
         <div className="flex items-center justify-between gap-2">
-          {err ? <span className="mono truncate text-[11px] text-fg"><span className="text-signal">[FAILED]</span> {err}</span> : <span />}
+          {err ? <span className="mono truncate text-[11px] text-fg"><span className="text-danger">Failed:</span> {err}</span> : <span />}
           <AsyncButton onClick={inject} onError={setErr} disabled={!type.trim() || !title.trim()}>
             Inject
           </AsyncButton>
@@ -580,11 +580,11 @@ function SummaryStrip() {
   ];
 
   return (
-    <section aria-label="Summary" className="mb-6 border-y border-rule">
+    <section aria-label="Summary" className="mb-6 overflow-hidden rounded-2xl border border-rule">
       <ul className="grid grid-cols-2 gap-px bg-rule sm:grid-cols-3 lg:grid-cols-6">
         {cells.map((c) => (
           <li key={c.label} className="min-w-0 bg-bg">
-            <Link href={c.href} className="block min-w-0 px-3 py-2 transition-state hover:bg-bg-1">
+            <Link href={c.href} className="block min-w-0 px-4 py-3 transition-state hover:bg-bg-1">
               <div className="label truncate text-fg-3">{c.label}</div>
               <div className={`num truncate text-[20px] font-semibold leading-[1.35] ${c.hot ? "text-signal" : "text-fg"}`}>{c.value}</div>
               {c.sub && <div className="mono truncate text-[11px] text-fg-3">{c.sub}</div>}
@@ -592,7 +592,7 @@ function SummaryStrip() {
           </li>
         ))}
       </ul>
-      <div className="flex min-w-0 items-center gap-3 border-t border-rule px-3 py-1.5">
+      <div className="flex min-w-0 items-center gap-3 border-t border-rule bg-bg px-4 py-2">
         <span className="label shrink-0 text-fg-3">Provider</span>
         {provider ? (
           provider.ready ? (

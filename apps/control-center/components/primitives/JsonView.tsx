@@ -29,7 +29,7 @@ export function JsonView({
       <pre
         tabIndex={0}
         className={cn(
-          "mono overflow-auto whitespace-pre-wrap break-words border border-rule bg-bg px-3 py-2 text-[11px] text-fg-2",
+          "mono well overflow-auto whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-[11px] text-fg-2",
           maxHeight,
         )}
       >

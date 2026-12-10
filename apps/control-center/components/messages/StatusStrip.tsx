@@ -13,15 +13,15 @@ export function healthChecks(s: IMessageStatus): Health[] {
     {
       key: "fda",
       ok: s.fullDiskAccess.ok,
-      okLabel: "FULL DISK ACCESS",
-      badLabel: "NO FULL DISK ACCESS",
+      okLabel: "Full Disk Access",
+      badLabel: "No Full Disk Access",
       hint: `${s.fullDiskAccess.reason}. System Settings → Privacy & Security → Full Disk Access: enable the process running the daemon (bun, Terminal or JARVIS.app), then restart the daemon.`,
     },
     {
       key: "messages",
       ok: s.messagesRunning,
-      okLabel: "MESSAGES RUNNING",
-      badLabel: s.messagesRunning === null ? "MESSAGES UNKNOWN" : "MESSAGES CLOSED",
+      okLabel: "Messages running",
+      badLabel: s.messagesRunning === null ? "Messages unknown" : "Messages closed",
       hint:
         s.messagesRunning === null
           ? `Cannot check Messages.app on ${s.platform}; the daemon must run on the Mac signed in to Messages.`
@@ -30,8 +30,8 @@ export function healthChecks(s: IMessageStatus): Health[] {
     {
       key: "inbound",
       ok: s.inbound,
-      okLabel: "INBOUND ON",
-      badLabel: "INBOUND OFF",
+      okLabel: "Inbound on",
+      badLabel: "Inbound off",
       hint: "Set channels.imessage.inbound = true in Connectors → Channels → iMessage. Until then no texts are read.",
     },
   ];
@@ -92,14 +92,14 @@ export function StatusStrip({
           />
           {status ? (
             enabled ? (
-              <Tag tone="strong">IMESSAGE ENABLED</Tag>
+              <Tag tone="ok">Messages on</Tag>
             ) : (
-              <Tag tone="signal">DISABLED · KILL SWITCH ENGAGED</Tag>
+              <Tag tone="signal">Messages off · kill switch engaged</Tag>
             )
           ) : loading ? (
             <Spinner label="Loading iMessage status" />
           ) : (
-            <Tag tone="muted">STATUS UNKNOWN</Tag>
+            <Tag tone="muted">Status unknown</Tag>
           )}
           {busy && <Spinner label="Updating kill switch" />}
         </div>
@@ -157,7 +157,7 @@ export function StatusStrip({
 
       {msg && (
         <p role={msg.ok ? "status" : "alert"} className={cn("mono border-t border-rule px-3 py-1 text-[11px]", msg.ok ? "text-fg-2" : "text-fg outline outline-1 -outline-offset-1 outline-signal")}>
-          {!msg.ok && <span className="text-signal">[FAILED] </span>}
+          {!msg.ok && <span className="text-danger">Failed: </span>}
           {msg.text}
         </p>
       )}

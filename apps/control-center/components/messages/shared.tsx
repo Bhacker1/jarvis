@@ -177,7 +177,7 @@ export function Flash({ msg }: { msg: { ok: boolean; text: string } | null }) {
       role={msg.ok ? "status" : "alert"}
       className={cn("mono px-3 py-2 text-[11px] break-words", msg.ok ? "text-fg-2" : "text-fg outline outline-1 -outline-offset-1 outline-signal")}
     >
-      {!msg.ok && <span className="text-signal">[FAILED] </span>}
+      {!msg.ok && <span className="text-danger">Failed: </span>}
       {msg.text}
     </p>
   );

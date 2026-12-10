@@ -8,6 +8,7 @@ import {
   addPendingUser,
   pendingApprovals,
   settleTranscript,
+  repairSpacing,
 } from "../transcript";
 
 let seq = 0;
@@ -182,6 +183,33 @@ describe("transcript reducer: multi-step turns and dropped connections", () => {
     expect(lastAssistant(st).text).toBe("I'll check your calendar.\n\nYou have three meetings.");
     expect(st.busy).toBe(false);
     expect(st.turns).toBe(1);
+  });
+
+  test("an old turn whose recorded final text ran its sentences together keeps the streamed paragraphs", () => {
+    const st = fold([
+      ["turn_start"],
+      ["text_delta", { text: "Just confirming before I give you the answer." }],
+      ["tool_use_start", { toolUseId: "t1", name: "get_settings", input: {} }],
+      ["tool_result", { toolUseId: "t1", name: "get_settings", isError: false, summary: "ok", durationMs: 12 }],
+      ["text_delta", { text: "Correct, sir." }],
+      ["assistant_message", { text: "Just confirming before I give you the answer.Correct, sir." }],
+      ["turn_end", { status: "succeeded" }],
+    ]);
+    expect(lastAssistant(st).text).toBe("Just confirming before I give you the answer.\n\nCorrect, sir.");
+  });
+
+  test("a replayed reply with run-together sentences takes the stored text; anything else is left alone", () => {
+    const st = fold([
+      ["user_message", { text: "is the listener on?" }],
+      ["assistant_message", { text: "Checking the setting first.Correct, sir." }],
+      ["user_message", { text: "thanks" }],
+      ["assistant_message", { text: "Any time." }],
+    ]);
+    const fixed = repairSpacing(st, ["Checking the setting first.\n\nCorrect, sir.", "Any time.", "A reply that is not on screen."]);
+    const texts = fixed.items.flatMap((it) => (it.kind === "assistant" ? [it.text] : []));
+    expect(texts).toEqual(["Checking the setting first.\n\nCorrect, sir.", "Any time."]);
+    expect(repairSpacing(st, [])).toBe(st);
+    expect(repairSpacing(fixed, ["Any time."])).toBe(fixed);
   });
 
   test("a provider that already separated the blocks is not double-spaced; a different final text still wins", () => {

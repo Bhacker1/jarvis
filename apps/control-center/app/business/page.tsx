@@ -17,7 +17,7 @@ const STAGE_LABEL: Record<DealStage, string> = {
 function FailBox({ children }: { children: React.ReactNode }) {
   return (
     <div role="alert" className="flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-      <span className="label shrink-0 text-signal">[FAILED]</span>
+      <span className="label shrink-0 text-danger">Failed</span>
       <span className="min-w-0 break-words">{children}</span>
     </div>
   );
@@ -372,7 +372,7 @@ function EmailComposer({ google, contacts }: { google: GoogleStatus | null; cont
         {msg &&
           (msg.ok ? (
             <div role="status" className="mono text-[11px] text-fg-2">
-              <span className="text-fg">[OK]</span> {msg.text}
+              <span className="text-ok">Done:</span> {msg.text}
             </div>
           ) : (
             <FailBox>{msg.text}</FailBox>

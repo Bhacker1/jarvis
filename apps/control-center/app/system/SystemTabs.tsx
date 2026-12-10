@@ -21,8 +21,8 @@ const SUBTITLE: Record<SystemTab, string> = {
 };
 
 const OPTIONS: TabOption<SystemTab>[] = [
-  { value: "connectors", label: "Connectors" },
-  { value: "settings", label: "Settings" },
+  { value: "settings", label: "General" },
+  { value: "connectors", label: "Connections" },
   { value: "agent", label: "Agent" },
 ];
 
@@ -69,12 +69,12 @@ export function SystemHeader({
     <header className="mb-6 min-w-0">
       <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2 pb-4">
         <div className="min-w-0">
-          <h1 className="text-[28px] font-semibold leading-[1.2] tracking-tight text-fg">System</h1>
+          <h1 className="text-[26px] font-semibold leading-[1.2] tracking-tight text-fg">Settings</h1>
           <p className="mt-1 text-[13px] text-fg-2">{SUBTITLE[tab]}</p>
         </div>
         {action && <div className="flex min-w-0 max-w-full items-center gap-2">{action}</div>}
       </div>
-      <Tabs<SystemTab> idPrefix="system" ariaLabel="System sections" value={tab} onChange={select} options={OPTIONS} />
+      <Tabs<SystemTab> idPrefix="system" ariaLabel="Settings sections" value={tab} onChange={select} options={OPTIONS} />
     </header>
   );
 }
@@ -103,9 +103,9 @@ export function ResultLine({ ok, children, className }: { ok: boolean; children:
   return (
     <div
       role="status"
-      className={cn("flex min-w-0 items-start gap-2 text-[13px]", ok ? "text-fg-2" : "border border-signal px-2 py-1 text-fg", className)}
+      className={cn("flex min-w-0 items-start gap-2 text-[13px]", ok ? "text-fg-2" : "rounded-xl border border-danger/35 bg-danger/10 px-3 py-2 text-fg", className)}
     >
-      <span className={cn("label shrink-0", ok ? "text-fg-2" : "text-signal")}>{ok ? "[OK]" : "[FAILED]"}</span>
+      <span className={cn("label shrink-0", ok ? "text-ok" : "text-danger")}>{ok ? "Done" : "Failed"}</span>
       <div className="min-w-0 flex-1 break-words">{children}</div>
     </div>
   );
@@ -114,7 +114,7 @@ export function ResultLine({ ok, children, className }: { ok: boolean; children:
 /** Mono name chip (tool names etc.): 1px rule, no fill. */
 export function Chip({ children, title, strong }: { children: ReactNode; title?: string; strong?: boolean }) {
   return (
-    <span title={title} className={cn("mono inline-block max-w-full truncate border border-rule px-1 text-[11px]", strong ? "text-fg" : "text-fg-2")}>
+    <span title={title} className={cn("mono inline-block max-w-full truncate rounded-md border border-rule bg-bg-1 px-1.5 py-px text-[11px]", strong ? "text-fg" : "text-fg-2")}>
       {children}
     </span>
   );

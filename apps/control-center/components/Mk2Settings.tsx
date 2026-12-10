@@ -458,7 +458,7 @@ function ShellCard({ s, put, onError }: CardProps) {
       />
       {bad.length > 0 && (
         <p role="alert" className="mt-1 text-[13px] text-fg">
-          <span className="label mr-2 text-signal">[FAILED]</span>
+          <span className="label mr-2 text-danger">Failed</span>
           Invalid regex: <span className="mono text-[11px]">{bad.join(", ")}</span>
         </p>
       )}

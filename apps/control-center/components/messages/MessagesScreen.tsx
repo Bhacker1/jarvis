@@ -126,9 +126,10 @@ export function MessagesScreen({ compose, initialTab }: { compose?: string | nul
 
   return (
     <div
-      // Fill the viewport under the sticky header exactly: cancel <main>'s padding
-      // (mobile keeps room for the 56px bottom tabs + safe area).
-      className="-mx-4 -mt-6 mb-[calc(env(safe-area-inset-bottom)-40px)] flex h-[calc(100dvh-96px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-[420px] min-w-0 flex-col overflow-hidden md:-mx-8 md:-mb-10 md:h-[calc(100dvh-var(--header-h)-env(safe-area-inset-top))]"
+      // One glass panel filling the space the shell leaves: under the phone top bar and
+      // above the bottom tabs, or the full height beside the sidebar. The negative bottom
+      // margin cancels <main>'s tab-bar padding so the page itself never scrolls.
+      className="glass -mb-24 flex h-[calc(100dvh-8.75rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] min-h-[420px] min-w-0 flex-col overflow-hidden rounded-2xl md:mb-0 md:h-[calc(100dvh-4rem)]"
     >
       <h1 className="sr-only">Messages</h1>
       <p className="sr-only" aria-live="polite" aria-atomic="true">

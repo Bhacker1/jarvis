@@ -17,9 +17,9 @@ import {
 
 export { cn };
 
-/** A ruled region: 1px rule, square, flat. */
+/** A glass panel. */
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("min-w-0 border border-rule bg-bg p-4", className)}>{children}</div>;
+  return <div className={cn("glass min-w-0 rounded-2xl p-4", className)}>{children}</div>;
 }
 
 type BtnProps = {
@@ -88,18 +88,15 @@ export function Label({ children }: { children: ReactNode }) {
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="border border-dashed border-rule-strong px-4 py-8 text-center text-[13px] text-fg-3">
-      <div className="label mb-1 text-fg-3">[EMPTY]</div>
-      {children}
-    </div>
+    <div className="rounded-2xl border border-dashed border-rule-strong px-4 py-10 text-center text-[13px] text-fg-3">{children}</div>
   );
 }
 
 export function PageTitle({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {
   return (
-    <div className="mb-6 flex min-w-0 flex-wrap items-end justify-between gap-4 border-b border-rule pb-4">
+    <div className="mb-6 flex min-w-0 flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
-        <h1 className="text-[28px] font-semibold leading-[1.2] tracking-tight text-fg">{title}</h1>
+        <h1 className="text-[26px] font-semibold leading-[1.2] tracking-tight text-fg">{title}</h1>
         {subtitle && <p className="mt-1 text-[13px] text-fg-2">{subtitle}</p>}
       </div>
       {action && <div className="flex shrink-0 flex-wrap items-center gap-2">{action}</div>}

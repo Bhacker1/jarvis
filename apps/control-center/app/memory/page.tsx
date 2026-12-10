@@ -380,7 +380,7 @@ function MemoryEditor({ memory, open, onClose, onSaved }: { memory: Memory | nul
         <div className="flex items-center justify-between gap-2">
           {err ? (
             <span role="alert" className="mono min-w-0 truncate text-[11px] text-fg" title={err}>
-              <span className="text-signal">[FAILED]</span> {err}
+              <span className="text-danger">Failed:</span> {err}
             </span>
           ) : (
             <span />
@@ -646,7 +646,7 @@ function KnowledgeTab({ flash }: { flash: (msg: string, kind?: "err") => void })
                         {s.status.detail && <div className="mt-1 truncate text-[11px] text-fg-3" title={s.status.detail}>{s.status.detail}</div>}
                         {s.lastIngest?.error && (
                           <div className="mono mt-1 truncate text-[11px] text-fg" title={s.lastIngest.error}>
-                            <span className="text-signal">[FAILED]</span> {s.lastIngest.error}
+                            <span className="text-danger">Failed:</span> {s.lastIngest.error}
                           </div>
                         )}
                       </div>

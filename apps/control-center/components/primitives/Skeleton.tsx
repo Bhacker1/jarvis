@@ -1,31 +1,29 @@
 import { cn } from "./cn";
 
-/** Flat placeholder block (no rounding; static under reduced motion). */
+/** Soft placeholder block (static under reduced motion). */
 export function Skeleton({ className }: { className?: string }) {
-  return <div aria-hidden className={cn("animate-pulse bg-bg-1 motion-reduce:animate-none", className)} />;
+  return <div aria-hidden className={cn("animate-pulse rounded-lg bg-bg-1 motion-reduce:animate-none", className)} />;
 }
 
-/** N ruled placeholder rows. `h` is a Tailwind height class. */
+/** N placeholder rows. `h` is a Tailwind height class. */
 export function LoadingRows({ n = 3, h = "h-10" }: { n?: number; h?: string }) {
   return (
-    <div role="status" aria-label="Loading" className="flex flex-col border-t border-rule">
+    <div role="status" aria-label="Loading" className="flex flex-col gap-2">
       {Array.from({ length: n }).map((_, i) => (
-        <div key={i} className="border-b border-rule py-1">
-          <Skeleton className={h} />
-        </div>
+        <Skeleton key={i} className={h} />
       ))}
     </div>
   );
 }
 
-/** Square spinner (a rotating ruled box). */
+/** Ring spinner. */
 export function Spinner({ className, label = "Loading" }: { className?: string; label?: string }) {
   return (
     <span
       role="status"
       aria-label={label}
       className={cn(
-        "inline-block h-3 w-3 shrink-0 animate-spin border-2 border-fg-3 border-t-fg motion-reduce:animate-none",
+        "inline-block h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[rgb(255_255_255/0.18)] border-t-fg motion-reduce:animate-none",
         className,
       )}
     />

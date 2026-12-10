@@ -89,6 +89,15 @@ start_daemon() {
   fi
 }
 
+# macOS decides what the daemon may read (Messages, Mail, Safari data) from the app that
+# launched it. Started from somewhere without Full Disk Access (an agent session, a
+# scheduled job), JARVIS comes up unable to read Messages, and every protocol that needs
+# them fails until it is started again from Terminal.
+has_disk_access() {
+  [[ "$(uname)" == Darwin && -e "$HOME/Library/Messages" ]] || return 0
+  ls "$HOME/Library/Messages" >/dev/null 2>&1
+}
+
 wait_healthy() {
   local i
   for i in {1..120}; do
@@ -250,6 +259,7 @@ case "${1:-open}" in
     if ! healthy; then
       # A daemon that is already booting gets waited for, not started twice.
       if [[ -z "$(pgrep -f 'bun run .*daemon/src/index\.ts' 2>/dev/null)" ]]; then
+        has_disk_access || info "warning: no Full Disk Access here, so JARVIS won't be able to read Messages. Run 'jarvis restart' in Terminal to fix that."
         info "starting..."
         start_daemon
       fi
@@ -264,6 +274,9 @@ case "${1:-open}" in
     ;;
   stop) stop_daemon ;;
   restart)
+    if ! has_disk_access && [[ "${2:-}" != --force ]]; then
+      die "this shell has no Full Disk Access, so a daemon started here couldn't read Messages. Run 'jarvis restart' in Terminal instead (or 'jarvis restart --force' to restart anyway)."
+    fi
     stop_daemon
     info "starting..."
     start_daemon

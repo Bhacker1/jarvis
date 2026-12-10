@@ -1,18 +1,19 @@
 "use client";
-// App shell: 56px nav rail | header + main | 360px collapsible trace rail.
-// Mobile: four bottom tabs + More. Cmd/Ctrl+K opens the command bar.
+// App shell. Desktop: a floating glass sidebar (brand + status, search, navigation,
+// usage) and the page; no top bar. Phones: a slim top bar and four bottom tabs + More.
+// The live trace is a panel on the right, off by default. Cmd/Ctrl+K opens search.
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Command, PanelRightOpen } from "lucide-react";
+import { Search } from "lucide-react";
 import { findModel, type SubscriptionUsage, type SystemInfo } from "@jarvis/shared";
 import { api } from "@/lib/api";
 import { useGlobalEvents } from "@/lib/ws";
 import { registerSW } from "@/lib/push";
 import { useAgentState } from "@/lib/agent-state";
-import { cn, Kbd } from "./primitives";
-import { NavRail, MobileTabs } from "./shell/NavRail";
-import { AgentState } from "./shell/AgentState";
+import { cn, Orb, type OrbPhase } from "./primitives";
+import { Sidebar, MobileTabs } from "./shell/NavRail";
+import { AgentState, agentStateText } from "./shell/AgentState";
 import { CommandBar } from "./shell/CommandBar";
 import { TraceRail } from "./shell/TraceRail";
 
@@ -65,11 +66,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   });
 
-  // Trace rail: remembered on wide screens; always starts closed on narrow ones.
+  // The trace is opt-in: it opens only if it was left open on a wide screen.
   useEffect(() => {
     const wide = window.matchMedia(WIDE).matches;
-    const pref = localStorage.getItem(TRACE_KEY);
-    setTraceOpen(wide && pref !== "0");
+    setTraceOpen(wide && localStorage.getItem(TRACE_KEY) === "1");
   }, []);
   const toggleTrace = useCallback((v?: boolean) => {
     setTraceOpen((cur) => {
@@ -103,164 +103,133 @@ export function Shell({ children }: { children: React.ReactNode }) {
 
   // Prefer the live WS-derived count; fall back to the polled system count.
   const pending = Math.max(agent.pendingCount, agent.pending.length ? 0 : sys?.pendingApprovals ?? 0);
+  const phase: OrbPhase = down ? "offline" : pending > 0 ? "waiting" : agent.phase;
+  const status = down ? (
+    <div role="status" className="text-[12px] leading-none text-danger">
+      Offline
+    </div>
+  ) : (
+    <AgentState
+      phase={pending > 0 ? "waiting" : agent.phase}
+      label={agentStateText(agent.phase, agent.tool, pending)}
+      elapsedMs={agent.elapsedMs}
+      onOpenApprovals={() => openCommand("")}
+    />
+  );
 
   return (
     <div className="flex min-h-dvh w-full min-w-0">
-      <NavRail pathname={pathname} pending={pending} />
+      <Sidebar
+        pathname={pathname}
+        pending={pending}
+        phase={phase}
+        status={status}
+        usage={down ? null : <UsageCard sys={sys} />}
+        onCommand={() => openCommand("")}
+        traceOpen={traceOpen}
+        onToggleTrace={() => toggleTrace()}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="safe-top sticky top-0 z-20 border-b border-rule bg-bg">
-          <div className="flex h-10 min-w-0 items-center gap-3 px-3 md:px-4">
-            <Link href="/" className="mono shrink-0 text-[13px] font-semibold text-fg md:hidden" aria-label="JARVIS home">
-              J/2
+        {/* Phones only: the sidebar carries all of this on larger screens. */}
+        <header className="safe-top sticky top-0 z-20 px-3 pt-2 md:hidden">
+          <div className="glass flex h-12 min-w-0 items-center gap-3 rounded-2xl px-3">
+            <Link href="/" aria-label="JARVIS home" className="flex shrink-0 items-center gap-2.5">
+              <Orb phase={phase} size={24} />
+              <span className="text-[13px] font-semibold tracking-[0.16em] text-fg">JARVIS</span>
             </Link>
-            <div className="min-w-0 flex-1">
-              {down ? (
-                <span className="label text-signal" role="status">
-                  [OFFLINE]
-                </span>
-              ) : (
-                <AgentState
-                  phase={pending > 0 ? "waiting" : agent.phase}
-                  label={pending > 0 && agent.phase !== "waiting" ? `WAITING FOR APPROVAL (${pending})` : agent.label}
-                  elapsedMs={agent.elapsedMs}
-                  onOpenApprovals={() => openCommand("")}
-                />
-              )}
-            </div>
-            {!down && <UsageMeter usage={sys?.subscriptionUsage} />}
-            {!down && <SystemBadge sys={sys} />}
+            <div className="min-w-0 flex-1">{status}</div>
             <button
               type="button"
               onClick={() => openCommand("")}
-              aria-label="Open command bar"
-              aria-keyshortcuts="Meta+K Control+K"
-              className="flex h-8 shrink-0 items-center gap-2 border border-rule-strong px-2 text-fg-2 transition-state hover:bg-bg-1 hover:text-fg"
+              aria-label="Search and commands"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-fg-2 transition-state hover:bg-bg-2 hover:text-fg"
             >
-              <Command size={16} strokeWidth={1.5} aria-hidden />
-              <span className="hidden items-center gap-1 sm:flex">
-                <Kbd>⌘</Kbd>
-                <Kbd>K</Kbd>
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleTrace()}
-              aria-label={traceOpen ? "Hide trace" : "Show trace"}
-              aria-pressed={traceOpen}
-              title="Trace"
-              className={cn(
-                "flex h-8 shrink-0 items-center gap-2 border px-2 transition-state hover:bg-bg-1",
-                traceOpen ? "border-fg-3 text-fg" : "border-rule-strong text-fg-2",
-              )}
-            >
-              <PanelRightOpen size={16} strokeWidth={1.5} aria-hidden />
-              <span className="label hidden lg:inline">Trace</span>
+              <Search size={18} strokeWidth={1.75} aria-hidden />
             </button>
           </div>
-          {down && (
-            <div role="alert" className="border-t border-signal px-3 py-1.5 text-[12px] text-fg md:px-4">
-              The JARVIS daemon is not answering, so what is on screen may be out of date. Retrying every 5 seconds. To start it, run <span className="mono">jarvis</span> in Terminal.
-            </div>
-          )}
         </header>
 
-        <main className="min-w-0 flex-1 px-4 py-6 pb-24 md:px-8 md:pb-10">{children}</main>
+        {down && (
+          <div role="alert" className="mx-4 mt-4 rounded-xl border border-danger/35 bg-danger/10 px-4 py-2.5 text-[13px] text-fg md:mx-8 md:mt-6">
+            JARVIS is not answering, so what is on screen may be out of date. Retrying every 5 seconds. To start it, run <span className="mono">jarvis</span> in Terminal.
+          </div>
+        )}
+
+        <main className="min-w-0 flex-1 px-4 pb-28 pt-4 md:px-8 md:py-8">{children}</main>
       </div>
 
       <TraceRail open={traceOpen} onClose={() => toggleTrace(false)} overlay />
 
-      <MobileTabs pathname={pathname} pending={pending} />
+      <MobileTabs pathname={pathname} pending={pending} onToggleTrace={() => toggleTrace()} />
 
       <CommandBar open={cmdOpen} onClose={() => setCmdOpen(false)} pending={agent.pending} initialQuery={cmdQuery} />
     </div>
   );
 }
 
-function SystemBadge({ sys }: { sys: SystemInfo | null }) {
-  if (!sys)
-    return (
-      <span className="label hidden shrink-0 text-fg-3 sm:inline" role="status">
-        [CONNECTING]
-      </span>
-    );
+const USAGE_WINDOWS: Array<[key: string, label: string]> = [
+  ["five_hour", "5-hour"],
+  ["seven_day", "7-day"],
+];
+
+/** Foot of the sidebar: which model is answering, and how much of the Claude allowance
+ *  is used (one bar per window; accent from 90%, where scheduled heartbeats stand down). */
+function UsageCard({ sys }: { sys: SystemInfo | null }) {
+  if (!sys) return <div className="px-3 py-2 text-[12px] text-fg-3">Connecting…</div>;
   const provider = sys.provider;
   const ready = provider ? provider.ready : sys.claudeOk;
-  const label = provider
-    ? provider.ready
-      ? provider.model
-        ? `${findModel(provider.model)?.label ?? shortModel(provider.model)} · ${provider.label}`
-        : provider.label
-      : "No provider"
-    : sys.claudeOk
-      ? "Claude Code"
-      : "Claude offline";
-  const title = [provider?.detail ?? provider?.reason ?? "", `${(sys.freeMemBytes / 1e9).toFixed(1)} GB free`, `${sys.runningJobs} running · ${sys.queuedJobs} queued`]
-    .filter(Boolean)
-    .join(" · ");
+  const model = provider?.model ? findModel(provider.model)?.label ?? provider.model.replace(/^claude-/, "") : provider?.label ?? "Claude Code";
+  const rows = usageRows(sys.subscriptionUsage);
   return (
     <Link
       href="/settings/#agent"
-      title={title}
-      aria-label={`Provider: ${label}${ready ? "" : " (not ready)"}. Open settings.`}
-      className={cn(
-        "label hidden h-8 min-w-0 max-w-[260px] shrink items-center gap-2 px-2 transition-state hover:bg-bg-1 sm:flex",
-        ready ? "text-fg-2" : "text-fg outline outline-1 -outline-offset-1 outline-signal",
-      )}
+      title={provider?.detail ?? provider?.reason ?? "Model settings"}
+      aria-label={
+        ready
+          ? `Model: ${model}. ${rows.map((r) => `${r.label} allowance ${r.pct} percent used`).join(". ")}. Open model settings.`
+          : "No model is connected. Open settings."
+      }
+      className="block rounded-xl px-3 py-2.5 transition-state hover:bg-bg-1"
     >
-      <span aria-hidden className={cn("inline-block h-2 w-2 shrink-0", ready ? "bg-fg-2" : "bg-signal")} />
-      <span className="min-w-0 truncate">{label}</span>
-      <span className="hidden shrink-0 text-fg-3 lg:inline">{(sys.freeMemBytes / 1e9).toFixed(1)}GB</span>
+      <div className="flex items-center gap-2">
+        <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", ready ? "bg-ok shadow-[0_0_8px_var(--ok)]" : "bg-danger")} />
+        <span className={cn("min-w-0 flex-1 truncate text-[12px] font-medium", ready ? "text-fg" : "text-danger")}>{ready ? model : "No model connected"}</span>
+      </div>
+      {ready && rows.length > 0 && (
+        <div className="mt-2.5 flex flex-col gap-2">
+          {rows.map((r) => (
+            <div key={r.key} className="flex items-center gap-2 text-[11px] text-fg-3" title={r.title}>
+              <span className="w-11 shrink-0">{r.label}</span>
+              <span aria-hidden className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[rgb(0_0_0/0.4)] shadow-[inset_0_1px_1px_rgb(0_0_0/0.6)]">
+                <span
+                  className={cn("block h-full rounded-full", r.pct >= 90 ? "bg-signal" : "bg-[linear-gradient(90deg,rgb(255_255_255/0.35),rgb(255_255_255/0.7))]")}
+                  style={{ width: `${Math.min(100, Math.max(r.pct > 0 ? 4 : 0, r.pct))}%` }}
+                />
+              </span>
+              <span className={cn("num w-8 shrink-0 text-right", r.pct >= 90 ? "text-signal" : "text-fg-2")}>{r.pct}%</span>
+            </div>
+          ))}
+        </div>
+      )}
     </Link>
   );
 }
 
-const USAGE_WINDOWS: Array<[key: string, label: string, name: string]> = [
-  ["five_hour", "5H", "5-hour"],
-  ["seven_day", "7D", "7-day"],
-];
-
-/** Claude subscription allowance, as the CLI last reported it: one bar per window.
- *  Grey while there is room, signal from 90% (where scheduled heartbeats stand down). */
-function UsageMeter({ usage }: { usage: SubscriptionUsage | null | undefined }) {
-  if (!usage) return null;
+function usageRows(usage: SubscriptionUsage | null | undefined) {
+  if (!usage) return [];
   const now = Date.now();
-  const rows = USAGE_WINDOWS.flatMap(([key, label, name]) => {
-    const w = usage.windows[key];
-    if (!w) return [];
-    // A window whose reset time has passed is a fresh window: the old figure no longer applies.
-    const pct = w.resetsAt !== null && w.resetsAt <= now ? 0 : Math.round(w.utilization * 100);
-    return [{ key, label, name, pct, resetsAt: w.resetsAt !== null && w.resetsAt > now ? w.resetsAt : null }];
-  });
-  if (!rows.length) return null;
   const until = (t: number) => {
     const m = Math.max(1, Math.round((t - now) / 60_000));
     return m < 90 ? `${m} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
   };
-  const title = [
-    ...rows.map((r) => `${r.name} allowance: ${r.pct}% used${r.resetsAt ? `, resets in ${until(r.resetsAt)}` : ""}`),
-    `Read ${until(now + (now - usage.observedAt))} ago, from the last turn JARVIS ran.`,
-  ].join("\n");
-  return (
-    <Link
-      href="/settings/#agent"
-      title={title}
-      aria-label={`Claude subscription usage. ${rows.map((r) => `${r.name}: ${r.pct} percent used`).join(". ")}. Open settings.`}
-      className="mono flex h-8 shrink-0 items-center gap-3 px-1 text-[11px] text-fg-3 transition-state hover:bg-bg-1"
-    >
-      {rows.map((r) => (
-        <span key={r.key} className={cn("flex items-center gap-1.5", r.pct >= 90 && "text-signal")}>
-          <span>{r.label}</span>
-          <span aria-hidden className="hidden h-2 w-10 border border-rule-strong sm:block">
-            <span className={cn("block h-full", r.pct >= 90 ? "bg-signal" : "bg-fg-3")} style={{ width: `${Math.min(100, r.pct)}%` }} />
-          </span>
-          <span className={r.pct >= 90 ? "text-signal" : "text-fg-2"}>{r.pct}%</span>
-        </span>
-      ))}
-    </Link>
-  );
-}
-
-function shortModel(m: string) {
-  return m.replace(/^claude-/, "").replace(/-\d{8}$/, "");
+  return USAGE_WINDOWS.flatMap(([key, label]) => {
+    const w = usage.windows[key];
+    if (!w) return [];
+    // A window whose reset time has passed is a fresh window: the old figure no longer applies.
+    const live = w.resetsAt === null || w.resetsAt > now;
+    const pct = live ? Math.round(w.utilization * 100) : 0;
+    const title = `${label} allowance: ${pct}% used${live && w.resetsAt ? `, resets in ${until(w.resetsAt)}` : ""}`;
+    return [{ key, label, pct, title }];
+  });
 }

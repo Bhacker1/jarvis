@@ -8,29 +8,28 @@ export type ButtonSize = "sm" | "md" | "lg";
 export type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
-  /** Leading icon (lucide 16 / stroke 1.5). */
+  /** Leading icon (lucide 16 / stroke 1.75). */
   icon?: ReactNode;
-  /** Icon-only square button. Requires `aria-label`. */
+  /** Icon-only button. Requires `aria-label`. */
   iconOnly?: boolean;
   type?: "button" | "submit" | "reset";
 };
 
+// Materials live in globals.css (.btn-*): lit from above, they sink a hair when pressed.
 const VARIANT: Record<ButtonVariant, string> = {
-  // the one primary action: signal fill, near-black text
-  primary: "border border-signal bg-signal text-on-signal hover:opacity-90",
-  secondary: "border border-rule-strong bg-transparent text-fg hover:bg-bg-1 hover:border-fg-3",
-  ghost: "border border-transparent bg-transparent text-fg-2 hover:bg-bg-1 hover:text-fg",
-  // destructive: no new hue; fg text on a signal outline
-  danger: "border border-signal bg-transparent text-fg hover:bg-bg-1",
+  primary: "btn-primary", // the one primary action on a screen
+  secondary: "btn-secondary",
+  ghost: "btn-ghost",
+  danger: "btn-danger", // destructive, or stop
 };
 const SIZE: Record<ButtonSize, string> = {
-  sm: "h-6 px-2 text-[11px] gap-1",
-  md: "h-8 px-3 text-[13px] gap-2",
-  lg: "h-10 px-4 text-[15px] gap-2",
+  sm: "h-7 rounded-lg px-2.5 text-[12px] gap-1.5",
+  md: "h-9 rounded-[10px] px-3.5 text-[13px] gap-2",
+  lg: "h-11 rounded-xl px-5 text-[15px] gap-2",
 };
-const ICON_SIZE: Record<ButtonSize, string> = { sm: "h-6 w-6", md: "h-8 w-8", lg: "h-10 w-10" };
+const ICON_SIZE: Record<ButtonSize, string> = { sm: "h-7 w-7 rounded-lg", md: "h-9 w-9 rounded-[10px]", lg: "h-11 w-11 rounded-xl" };
 
-/** Square, flat button. Variants: primary (signal) / secondary (outlined) / ghost / danger. */
+/** Tactile button. Variants: primary (accent) / secondary (raised glass) / ghost / danger. */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { variant = "secondary", size = "md", icon, iconOnly, className, children, type = "button", ...rest },
   ref,
@@ -47,7 +46,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-label={rest["aria-label"] ?? (iconOnly ? rest.title : undefined)}
       className={cn(
         "inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap font-medium leading-none transition-state",
-        "disabled:cursor-not-allowed disabled:opacity-40",
+        "disabled:cursor-not-allowed disabled:opacity-45",
         VARIANT[variant],
         iconOnly ? cn(ICON_SIZE[size], "px-0") : SIZE[size],
         className,

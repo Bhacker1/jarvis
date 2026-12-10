@@ -1,31 +1,40 @@
 @import "tailwindcss";
 
 /* ==========================================================================
-   JARVIS Mark II — brutalist tokens (single source of truth).
-   Dark only. One hue: --signal. Flat surfaces, square corners, 1px rules.
+   JARVIS — "graphite glass" tokens (single source of truth).
+   Dark only. Frosted glass panels over a softly lit graphite backdrop, tactile
+   controls, and one warm accent (--signal) that marks the primary action and
+   anything that needs attention. To change the accent, change the --signal*
+   values here; nothing else names a hue.
    ========================================================================== */
 
 :root {
   color-scheme: dark;
-  --bg: #0a0a0a;
-  --bg-1: #141414; /* raised rows / hover */
-  --rule: #262626; /* decorative lines */
-  --rule-strong: #3a3a3a; /* control borders */
-  --fg: #ededed;
-  --fg-2: #a3a3a3;
-  --fg-3: #8a8a8a; /* smallest allowed text colour */
-  --signal: #ff5a1f; /* ACTING, WAITING FOR APPROVAL, focus, primary action */
-  --on-signal: #0a0a0a;
-  --dur: 120ms;
-  --nav-w: 56px;
+  --bg: #0b0c10; /* page; solid surfaces (wells, code) */
+  --bg-1: rgb(255 255 255 / 0.05); /* raised fill / hover */
+  --bg-2: rgb(255 255 255 / 0.09); /* selected / stronger raised */
+  --rule: rgb(255 255 255 / 0.08); /* hairlines */
+  --rule-strong: rgb(255 255 255 / 0.15); /* control borders */
+  --fg: #f4f5f7;
+  --fg-2: #b4b9c4;
+  --fg-3: #878d9a; /* smallest allowed text colour (5.7:1 on --bg) */
+  --signal: #ff8a3d; /* primary action, focus, working, needs approval */
+  --signal-hi: #ffab6b;
+  --signal-lo: #ff6a24;
+  --on-signal: #1d0f05;
+  --ok: #56d98a; /* ready / done */
+  --danger: #ff6b6b; /* failed / destructive */
+  --dur: 180ms;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --nav-w: 252px;
   --trace-w: 360px;
-  --header-h: 40px;
 }
 
 @theme inline {
   /* colours -> bg-bg, text-fg-2, border-rule, bg-signal, text-on-signal ... */
   --color-bg: var(--bg);
   --color-bg-1: var(--bg-1);
+  --color-bg-2: var(--bg-2);
   --color-rule: var(--rule);
   --color-rule-strong: var(--rule-strong);
   --color-fg: var(--fg);
@@ -33,19 +42,21 @@
   --color-fg-3: var(--fg-3);
   --color-signal: var(--signal);
   --color-on-signal: var(--on-signal);
+  --color-ok: var(--ok);
+  --color-danger: var(--danger);
 
   /* type families (next/font/local variables set on <html>) */
   --font-sans: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
 
   /* type scale 11/13/15/20/28/40 — named steps plus the stock names remapped
-     so pages that still use text-xs/sm/base/... land on the scale. */
+     so pages that use text-xs/sm/base/... land on the scale. */
   --text-label: 11px;
   --text-label--line-height: 1.5;
   --text-ui: 13px;
-  --text-ui--line-height: 1.35;
+  --text-ui--line-height: 1.4;
   --text-body: 15px;
-  --text-body--line-height: 1.35;
+  --text-body--line-height: 1.5;
   --text-h3: 20px;
   --text-h3--line-height: 1.35;
   --text-h2: 28px;
@@ -55,11 +66,11 @@
   --text-xs: 11px;
   --text-xs--line-height: 1.5;
   --text-sm: 13px;
-  --text-sm--line-height: 1.35;
+  --text-sm--line-height: 1.4;
   --text-base: 15px;
-  --text-base--line-height: 1.35;
+  --text-base--line-height: 1.5;
   --text-lg: 15px;
-  --text-lg--line-height: 1.35;
+  --text-lg--line-height: 1.5;
   --text-xl: 20px;
   --text-xl--line-height: 1.35;
   --text-2xl: 20px;
@@ -69,16 +80,13 @@
   --text-4xl: 40px;
   --text-4xl--line-height: 1.1;
 
-  --tracking-label: 0.06em;
+  --tracking-label: 0.01em;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Radius 0 and no blur: drop the stock scales so legacy utilities in
-   not-yet-restyled pages render square and sharp. (2px for inputs is applied
-   with an arbitrary value in the Field primitive.) */
-@theme {
-  --radius-*: initial;
-  --blur-*: initial;
-}
+/* --------------------------------------------------------------------------
+   Base
+   -------------------------------------------------------------------------- */
 
 html,
 body {
@@ -90,49 +98,92 @@ body {
   color: var(--fg);
   font-family: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
   font-size: 13px;
-  line-height: 1.35;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
+/* The backdrop the glass sits on: graphite with a warm light top-right and a cool
+   one on the left. Fixed, behind everything, never animated. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(46rem 32rem at 90% -10%, rgb(255 138 61 / 0.14), transparent 62%),
+    radial-gradient(44rem 36rem at -8% 10%, rgb(86 120 255 / 0.13), transparent 62%),
+    radial-gradient(60rem 40rem at 50% 120%, rgb(140 96 255 / 0.08), transparent 60%),
+    linear-gradient(180deg, #0e0f14 0%, #090a0d 100%);
+}
+
 ::selection {
-  background: var(--signal);
-  color: var(--on-signal);
+  background: color-mix(in srgb, var(--signal) 55%, transparent);
+  color: var(--fg);
 }
 
 /* One focus treatment everywhere (unlayered, so it beats utilities). */
 :focus-visible {
-  outline: 2px solid var(--signal);
-  outline-offset: 1px;
+  outline: 2px solid color-mix(in srgb, var(--signal) 80%, transparent);
+  outline-offset: 2px;
 }
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--rule-strong);
+  background: rgb(255 255 255 / 0.12);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--fg-3);
+  background: rgb(255 255 255 / 0.22);
+  border: 3px solid transparent;
+  background-clip: padding-box;
 }
 
-/* Monospace data: IDs, timestamps, labels, traces. */
+@layer base {
+  /* Anything drawn as a full 1px box is a soft-cornered box. Pages written for the
+     old square system pick this up without edits; any rounded-* utility overrides it. */
+  [class~="border"]:not(table, td, th, tr) {
+    border-radius: 12px;
+  }
+  button,
+  [role="button"],
+  a,
+  summary,
+  select,
+  label[for] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+/* Monospace data: IDs, timestamps, code, traces. */
 .mono {
   font-family: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
 
+/* Small UI label: field names, section names, tab text. Sentence case, never shouted. */
 @utility label {
-  font-family: var(--font-jetbrains-mono), ui-monospace, "SF Mono", monospace;
-  font-size: 11px;
-  line-height: 1.5;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-family: var(--font-inter-tight), ui-sans-serif, system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -140,11 +191,181 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* State changes: 120ms linear. Layout never animates. */
+/* State changes ease out; layout never animates. */
 @utility transition-state {
-  transition-property: color, background-color, border-color, outline-color, opacity;
+  transition-property: color, background-color, border-color, outline-color, opacity, box-shadow, filter, transform;
   transition-duration: var(--dur);
-  transition-timing-function: linear;
+  transition-timing-function: var(--ease);
+}
+
+/* --------------------------------------------------------------------------
+   Materials. Three, used consistently:
+     glass        panels that sit on the page (sidebar, cards, composer)
+     glass-solid  things that float over content (menus, sheets, dialogs)
+     well         things you type into or that are recessed (inputs, tracks)
+   -------------------------------------------------------------------------- */
+@layer components {
+  .glass {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.075), rgb(255 255 255 / 0.035));
+    border: 1px solid var(--rule);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      0 1px 2px rgb(0 0 0 / 0.3),
+      0 16px 40px -18px rgb(0 0 0 / 0.6);
+    -webkit-backdrop-filter: blur(22px) saturate(140%);
+    backdrop-filter: blur(22px) saturate(140%);
+  }
+  .glass-solid {
+    background: linear-gradient(180deg, rgb(30 32 41 / 0.94), rgb(19 20 27 / 0.94));
+    border: 1px solid var(--rule-strong);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      0 2px 6px rgb(0 0 0 / 0.4),
+      0 28px 70px -18px rgb(0 0 0 / 0.8);
+    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    backdrop-filter: blur(28px) saturate(150%);
+  }
+  .well {
+    background: rgb(0 0 0 / 0.3);
+    border: 1px solid var(--rule);
+    box-shadow:
+      inset 0 1px 2px rgb(0 0 0 / 0.5),
+      0 1px 0 rgb(255 255 255 / 0.045);
+  }
+
+  /* Tactile buttons: lit from above, they sink a hair when pressed. */
+  .btn-primary {
+    color: var(--on-signal);
+    background: linear-gradient(180deg, var(--signal-hi), var(--signal-lo));
+    border: 1px solid rgb(255 205 170 / 0.5);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.45),
+      inset 0 -1px 0 rgb(120 40 0 / 0.35),
+      0 1px 2px rgb(0 0 0 / 0.4),
+      0 8px 22px -8px rgb(255 122 46 / 0.65);
+  }
+  .btn-primary:hover:not(:disabled) {
+    filter: brightness(1.07);
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: translateY(0.5px);
+    filter: brightness(0.95);
+    box-shadow:
+      inset 0 1px 3px rgb(120 40 0 / 0.55),
+      0 1px 1px rgb(0 0 0 / 0.4);
+  }
+  .btn-secondary {
+    color: var(--fg);
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.045));
+    border: 1px solid var(--rule-strong);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      0 1px 2px rgb(0 0 0 / 0.35);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.07));
+  }
+  .btn-secondary:active:not(:disabled) {
+    transform: translateY(0.5px);
+    background: rgb(255 255 255 / 0.05);
+    box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.5);
+  }
+  .btn-ghost {
+    color: var(--fg-2);
+    background: transparent;
+    border: 1px solid transparent;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    color: var(--fg);
+    background: var(--bg-1);
+  }
+  .btn-ghost:active:not(:disabled) {
+    background: var(--bg-2);
+  }
+  .btn-danger {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--danger) 18%, transparent);
+  }
+  .btn-danger:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  /* The one object in the interface: JARVIS as a lit glass bead. It is the status
+     light too — dim when idle, breathing while it thinks, quick while it works,
+     ringing when it needs you, grey when the daemon is unreachable. */
+  .orb {
+    position: relative;
+    display: inline-block;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: radial-gradient(circle at 34% 28%, #fff8f0 0%, #ffd2aa 13%, var(--signal) 42%, #a53d0c 74%, #2c1205 100%);
+    box-shadow:
+      inset 0 -2px 4px rgb(0 0 0 / 0.45),
+      inset 0 1px 1px rgb(255 255 255 / 0.55),
+      0 0 0 1px rgb(255 255 255 / 0.16),
+      0 0 0 4px rgb(255 138 61 / 0.1),
+      0 0 22px rgb(255 138 61 / 0.45);
+    transition:
+      filter 400ms var(--ease),
+      box-shadow 400ms var(--ease);
+  }
+  .orb[data-phase="idle"] {
+    filter: saturate(0.6) brightness(0.82);
+    box-shadow:
+      inset 0 -2px 4px rgb(0 0 0 / 0.45),
+      inset 0 1px 1px rgb(255 255 255 / 0.5),
+      0 0 0 1px rgb(255 255 255 / 0.14),
+      0 0 14px rgb(255 138 61 / 0.2);
+  }
+  .orb[data-phase="thinking"],
+  .orb[data-phase="listening"] {
+    animation: orbBreathe 2.2s ease-in-out infinite;
+  }
+  .orb[data-phase="acting"] {
+    animation: orbBreathe 1.1s ease-in-out infinite;
+  }
+  .orb[data-phase="waiting"]::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 999px;
+    border: 1.5px solid var(--signal);
+    animation: orbRing 1.6s ease-out infinite;
+  }
+  .orb[data-phase="offline"] {
+    filter: grayscale(1) brightness(0.5);
+    box-shadow:
+      inset 0 -2px 4px rgb(0 0 0 / 0.45),
+      inset 0 1px 1px rgb(255 255 255 / 0.3),
+      0 0 0 1px rgb(255 255 255 / 0.12);
+  }
+}
+
+@keyframes orbBreathe {
+  0%,
+  100% {
+    filter: brightness(0.95);
+    transform: scale(1);
+  }
+  50% {
+    filter: brightness(1.2);
+    transform: scale(1.05);
+  }
+}
+@keyframes orbRing {
+  from {
+    opacity: 0.9;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.55);
+  }
 }
 
 @keyframes fadeIn {
@@ -156,7 +377,20 @@ body {
   }
 }
 .enter-fade {
-  animation: fadeIn var(--dur) linear;
+  animation: fadeIn var(--dur) var(--ease);
+}
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.enter-pop {
+  animation: popIn 220ms var(--ease);
 }
 
 @keyframes pulseDot {
@@ -169,7 +403,7 @@ body {
   }
 }
 .pulse-dot {
-  animation: pulseDot 1.2s linear infinite;
+  animation: pulseDot 1.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -195,11 +429,28 @@ body {
 }
 
 /* iOS Safari zooms the whole page when a focused control's text is under 16px, and never
-   zooms back. Touch devices get 16px controls; pointer devices keep the dense 13px. */
+   zooms back. Touch devices get 16px controls; pointer devices keep the 13px. */
 @media (hover: none) and (pointer: coarse) {
   input,
   textarea,
   select {
     font-size: 16px !important;
   }
+}
+
+/* Native selects, drawn as a well with our own chevron. */
+select.select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23878d9a' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  padding-right: 30px;
+  text-overflow: ellipsis;
+}
+
+/* A field that sits inside a container which shows the focus itself (the chat composer,
+   the search dialog): no ring of its own. Unlayered and more specific than the global rule. */
+.no-ring:focus-visible {
+  outline: none;
 }

@@ -163,7 +163,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, {
       )}
       {err && (
         <p role="alert" className="mono px-3 py-2 text-[11px] text-fg outline outline-1 -outline-offset-1 outline-signal">
-          <span className="text-signal">[FAILED] </span>
+          <span className="text-danger">Failed: </span>
           {err}
         </p>
       )}

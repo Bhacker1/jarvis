@@ -260,7 +260,7 @@ function GeneralSettings() {
           </Button>
           {pushMsg && (
             <span role="status" className={cn("min-w-0 text-[13px]", pushFailed ? "border border-signal px-2 py-1 text-fg" : "text-fg-2")}>
-              {pushFailed && <span className="label mr-2 text-signal">[FAILED]</span>}
+              {pushFailed && <span className="label mr-2 text-danger">Failed</span>}
               {pushFailed ? pushMsg.replace(/^⚠️\s*/, "") : pushMsg}
             </span>
           )}

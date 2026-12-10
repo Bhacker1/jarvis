@@ -118,7 +118,7 @@ export default function HealthPage() {
         </div>
         {uploadErr && !uploading && (
           <div role="alert" className="mt-3 flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-            <span className="label shrink-0 text-signal">[FAILED]</span>
+            <span className="label shrink-0 text-danger">Failed</span>
             <span className="min-w-0 break-words">{uploadErr}</span>
           </div>
         )}
@@ -158,7 +158,7 @@ export default function HealthPage() {
             </div>
             {insightsErr ? (
               <div role="alert" className="flex min-w-0 gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-                <span className="label shrink-0 text-signal">[FAILED]</span>
+                <span className="label shrink-0 text-danger">Failed</span>
                 <span className="min-w-0 break-words">{insightsErr}</span>
               </div>
             ) : insights ? (

@@ -32,7 +32,7 @@ const TONE_MAP: Record<LegacyTone, TagTone> = {
   zinc: "muted",
   indigo: "default",
   violet: "default",
-  emerald: "default",
+  emerald: "ok",
   amber: "strong",
   red: "fail",
   blue: "default",
@@ -114,8 +114,8 @@ export function Drawer(props: {
 /** Failure block: fg text in a signal outline, labelled [FAILED]. */
 export function ErrorBox({ children, onRetry }: { children: ReactNode; onRetry?: () => void }) {
   return (
-    <div role="alert" className="flex min-w-0 items-start gap-3 border border-signal px-3 py-2 text-[13px] text-fg">
-      <span className="label shrink-0 text-signal">[FAILED]</span>
+    <div role="alert" className="flex min-w-0 items-start gap-3 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-[13px] text-fg">
+      <span className="label shrink-0 text-danger">Failed</span>
       <div className="min-w-0 flex-1 break-words">{children}</div>
       {onRetry && (
         <button type="button" onClick={onRetry} className="label shrink-0 text-fg underline underline-offset-2 hover:text-signal">
@@ -130,8 +130,8 @@ export function Notice({ children, tone = "indigo" }: { children: ReactNode; ton
   return (
     <div
       className={cn(
-        "min-w-0 border-l-2 bg-bg-1 px-3 py-2 text-[13px]",
-        tone === "amber" ? "border-fg text-fg" : "border-rule-strong text-fg-2",
+        "min-w-0 rounded-xl border px-3.5 py-2.5 text-[13px]",
+        tone === "amber" ? "border-signal/35 bg-signal/10 text-fg" : "border-rule bg-bg-1 text-fg-2",
       )}
     >
       {children}
@@ -149,8 +149,8 @@ export function LoadingRows({ n = 3, h = "h-16" }: { n?: number; h?: string }) {
 
 export function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <div className="mb-3 flex min-w-0 items-center justify-between gap-3 border-b border-rule pb-2">
-      <h2 className="label min-w-0 truncate text-fg-2">{children}</h2>
+    <div className="mb-3 flex min-w-0 items-center justify-between gap-3">
+      <h2 className="min-w-0 truncate text-[13px] font-semibold text-fg first-letter:uppercase">{children}</h2>
       {action}
     </div>
   );
@@ -212,7 +212,7 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
           })
           .catch(() => {})
       }
-      className="inline-flex h-6 shrink-0 items-center gap-1 border border-rule-strong px-1.5 text-fg-2 transition-state hover:bg-bg-1 hover:text-fg"
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-rule-strong bg-bg-1 px-2 text-fg-2 transition-state hover:bg-bg-2 hover:text-fg"
     >
       {done ? <Check size={16} strokeWidth={1.5} aria-hidden /> : <Copy size={16} strokeWidth={1.5} aria-hidden />}
       <span className="label">{done ? "Copied" : label}</span>
@@ -338,8 +338,8 @@ export function useFlash(ms = 1800) {
     [ms],
   );
   const node = msg ? (
-    <span role="status" className={cn("mono text-[11px]", msg.tone === "ok" ? "text-fg-2" : "text-fg")}>
-      {msg.tone === "err" && <span className="text-signal">[FAILED] </span>}
+    <span role="status" className={cn("text-[12px]", msg.tone === "ok" ? "text-ok" : "text-danger")}>
+      {msg.tone === "err" && "Failed: "}
       {msg.text}
     </span>
   ) : null;
