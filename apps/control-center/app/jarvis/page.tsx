@@ -65,6 +65,7 @@ import {
   type TranscriptItem,
   type ToolChip,
 } from "@/lib/transcript";
+import { useStickToBottom } from "@/lib/stick-to-bottom";
 
 const SPEAK_KEY = "jarvis.speak";
 
@@ -160,8 +161,6 @@ export default function JarvisPage() {
   const spokenRef = useRef<string | null>(null);
   /** True once a turn has run while this page was watching the current conversation. */
   const liveTurnRef = useRef(false);
-  /** Follow the stream: true while the reader is at the bottom of the transcript. */
-  const stickRef = useRef(true);
   const lastSendRef = useRef(0);
 
   // Presence: instant ack, barge-in, phone ears ("Listen for 'Jarvis'").
@@ -203,6 +202,11 @@ export default function JarvisPage() {
     return echoed ? base : addPendingUser(base, pending.text, pending.at);
   }, [base, pending]);
   const awaitingApproval = useMemo(() => pendingApprovals(transcript)[0] ?? null, [transcript]);
+
+  // Follow the newest message while the reader is at the bottom, however the transcript
+  // grows (history replay, streaming, late layout); never pull them back down once they
+  // scroll up. `followLatest()` sticks again.
+  const followLatest = useStickToBottom(listRef, transcript);
 
   const busy = transcript.busy || sending || serverBusy;
   busyRef.current = busy;
@@ -256,7 +260,7 @@ export default function JarvisPage() {
     setIdleAtTurn(null);
     liveTurnRef.current = false;
     spokenRef.current = null;
-    stickRef.current = true;
+    followLatest();
     setStoredTexts([]);
     let alive = true;
     api
@@ -270,7 +274,7 @@ export default function JarvisPage() {
     return () => {
       alive = false;
     };
-  }, [activeId]);
+  }, [activeId, followLatest]);
 
   // Settle local flags when the stream says the turn is over.
   useEffect(() => {
@@ -366,18 +370,6 @@ export default function JarvisPage() {
     }
   }, []);
 
-  // Follow the stream while the reader is at the bottom; never pull them back down once
-  // they scroll up. "At the bottom" is decided when the reader scrolls, not after the
-  // content has already grown past the threshold.
-  const onListScroll = useCallback(() => {
-    const el = listRef.current;
-    if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  }, []);
-  useEffect(() => {
-    const el = listRef.current;
-    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
-  }, [transcript]);
-
   // Stale-busy check: ask the daemon whether a turn is really running — when the socket
   // (re)connects, when the tab becomes visible again, and every 15 s while busy.
   useEffect(() => {
@@ -425,7 +417,7 @@ export default function JarvisPage() {
         }
         return;
       }
-      stickRef.current = true;
+      followLatest();
       lastSendRef.current = Date.now();
       setIdleAtTurn(null);
       const payloadText = text || "(image)";
@@ -455,7 +447,7 @@ export default function JarvisPage() {
         if (voice) stopSpeaking();
       }
     },
-    [input, images, busy, activeId],
+    [input, images, busy, activeId, followLatest],
   );
   const sendRef = useRef<((t?: string, opts?: { voice?: boolean }) => Promise<void>) | null>(null);
   sendRef.current = send;
@@ -803,7 +795,7 @@ export default function JarvisPage() {
         )}
 
         {/* Transcript */}
-        <div ref={listRef} onScroll={onListScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden pb-4 pr-1">
+        <div ref={listRef} className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden pb-4 pr-1">
           {standaloneApprovals.length > 0 && (
             <div className="space-y-2">
               <div className="px-1 text-[12px] font-medium text-signal">Needs your decision</div>
